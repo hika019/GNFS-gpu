@@ -1,0 +1,120 @@
+"""Safety of the CADO handoff: damaged exports must not become verified factors."""
+import argparse
+import gzip
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from tools.finish import (cado_command, checked_shard, prepare, prime32,
+                          read_job, run_cado)
+
+
+class HandoffTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.rels = self.root / 'rels'
+        self.rels.mkdir()
+        self.work = self.root / 'work'
+        self.work.mkdir()
+        self.poly = self.root / 'job.poly'
+        self.poly.write_text('n: 10763\nY0: -13\nY1: 2\nc0: -5\nc1: 3\nc2: -1\nc3: 5\n')
+        manifest = ('GNFS029 10763 degree=3 m=5388 Y0=-13 Y1=2 skew_log2=0 '
+                    'coefficients=-5,3,-1,5, '
+                    '100 300 2 64 16 4096 0 0 0 1 16 0 0 1000 4 100 0 raw-v1\n')
+        (self.rels / 'manifest.txt').write_text(manifest)
+        self.job = read_job(self.rels, self.poly)
+        # (a,b)=(2,1): g=-9, f=37; (3,1): g=-7, f=130.
+        self.valid = ('# GNFS-GPU tile 0 q=0 root=0 a0=1 b0=0 a1=0 b1=1 '
+                      'lo=-32 j0=1 w=64 h=16\n'
+                      '2,1:3,3:25\n3,1:7:2,5,d\n'
+                      '# Total 2 reports [0s/r, 2r/sq]\n')
+        self.shard = self.rels / 'tile-0.rels'
+        self.shard.write_text(self.valid)
+
+    def test_full_certificates_and_immutable_incremental_bundles(self):
+        self.assertEqual(prepare(self.rels, self.work, self.job), (2, 1))
+        state = json.loads((self.work / 'imports.json').read_text())
+        self.assertEqual(len(state['bundles']), 1)
+        bundle = self.work / state['bundles'][0]
+        saved_bundle = bundle.read_bytes()
+        with gzip.open(bundle, 'rt') as source:
+            text = source.read()
+        self.assertNotIn('tile 0', text)
+        self.assertEqual(text.count('# Total'), 1)
+        self.assertEqual(prepare(self.rels, self.work, self.job), (2, 1))
+        (self.rels / 'tile-1.rels').write_text(self.valid.replace('tile 0', 'tile 1'))
+        self.assertEqual(prepare(self.rels, self.work, self.job), (4, 1))
+        state = json.loads((self.work / 'imports.json').read_text())
+        self.assertEqual(len(state['bundles']), 2)
+        self.assertEqual(saved_bundle, bundle.read_bytes())
+        self.shard.write_text(self.valid.replace('3,3', '3,5'))
+        with self.assertRaisesRegex(ValueError, 'shard changed'):
+            prepare(self.rels, self.work, self.job)
+
+    def test_bad_certificates_and_truncated_shards(self):
+        for invalid in (self.valid.replace('3,3', '9'),  # composite factor, same product
+                        self.valid.replace('3,3', '3'),  # missing factor
+                        self.valid.replace('Total 2', 'Total 3'),
+                        self.valid.replace('2,1:', '2,0:'),
+                        self.valid.replace('tile 0', 'tile 1'),
+                        self.valid.split('# Total')[0],
+                        self.valid.rstrip('\n'),
+                        self.valid + '2,1:3,3:25\n'):
+            with self.subTest(invalid=invalid):
+                self.shard.write_text(invalid)
+                with self.assertRaises(ValueError):
+                    checked_shard(self.shard, self.job, io.BytesIO(), set())
+
+    def test_mismatched_polynomial(self):
+        self.poly.write_text(self.poly.read_text().replace('c3: 5', 'c3: 7'))
+        with self.assertRaisesRegex(ValueError, 'polynomial does not match'):
+            read_job(self.rels, self.poly)
+
+    def test_prime_boundaries(self):
+        for n in (2, 3, 37, 4294967291):
+            self.assertTrue(prime32(n))
+        for n in (0, 1, 9, 3215031751, 4294967295, 4294967311):
+            self.assertFalse(prime32(n))
+
+    def test_no_cpu_work_in_gpu_or_filter_only_mode(self):
+        args = argparse.Namespace(work_dir=self.work, image='cado-nfs-local', threads=2,
+                                  gpu_binary=None, filter_only=False)
+        self.assertNotIn('tasks.sieve.qmax=751', cado_command(args, self.job, 751))
+        self.assertIn('slaves.hostnames=localhost', cado_command(args, self.job, 751))
+        for gpu, only in ((Path('gnfs'), False), (None, True)):
+            args.gpu_binary, args.filter_only = gpu, only
+            self.assertIn('tasks.sieve.qmax=751', cado_command(args, self.job, 751))
+
+    def fake_cado(self, output, rc):
+        fake = unittest.mock.Mock()
+        fake.stdout = io.StringIO(output)
+        fake.wait.return_value = rc
+        return patch('tools.finish.subprocess.Popen', return_value=fake)
+
+    def test_factor_result_requires_product_and_success(self):
+        for output, rc in (('101 103\n', 0), ('factor 83 97\n', 0), ('83 97\n', 1), ('', 0)):
+            with self.subTest(output=output, rc=rc), self.fake_cado(output, rc):
+                with self.assertRaises(RuntimeError):
+                    run_cado([], self.work / 'test.log', 8051)
+        with self.fake_cado('83 97\n', 0):
+            self.assertEqual(run_cado([], self.work / 'test.log', 8051), ([83, 97], False))
+        with self.fake_cado('Total number of relations: 2\n'
+                            '2 unique relations remain in total\n'
+                            'After purge, 1 relations with 4 primes remain with excess -3\n'
+                            'Could not reach target of 20 relations, we only have 2 '
+                            '-- sieving has failed\n', 1):
+            self.assertEqual(run_cado([], self.work / 'test.log', 8051), (None, True))
+        summary = json.loads((self.work / 'filtering.json').read_text())
+        self.assertEqual(summary['cado_raw_reports'], 2)
+        self.assertEqual(summary['unique_relations'], 2)
+        self.assertEqual(summary['excess'], -3)
+        self.assertFalse(summary['product_verified'])
+
+
+if __name__ == '__main__':
+    unittest.main()

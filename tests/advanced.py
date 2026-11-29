@@ -23,7 +23,8 @@ with tempfile.TemporaryDirectory() as temp:
         poly=temp/f'{n}.poly';poly.write_text(f'n: {n}\nY0: {y0}\nY1: {y1}\nskew: 1\n'+''.join(f'c{i}: {x}\n' for i,x in enumerate(c)))
         base=['--poly-file',poly,'--B',100,'--lp',300,'--width',256,'--height',32,'--tiles',32]
         factor(n,run(n,*base))
-        out=temp/f'{n}.rels';opts=['--poly-file',poly,'--B',100,'--lp',300,'--width',64,'--height',16,'--sieve-only','--relation-dir',out,'--all']
+        # --relation-dir selects raw export without a redundant --sieve-only.
+        out=temp/f'{n}.rels';opts=['--poly-file',poly,'--B',100,'--lp',300,'--width',64,'--height',16,'--relation-dir',out,'--all']
         run(n,*opts,'--tiles',2)
         saved=(out/'tile-0.rels').read_bytes();time=(out/'tile-0.rels').stat().st_mtime_ns
         run(n,*opts,'--tiles',3)

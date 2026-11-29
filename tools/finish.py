@@ -1,0 +1,391 @@
+#!/usr/bin/env python3
+"""Finish GNFS-GPU raw shards with CADO filtering, block Wiedemann and sqrt.
+
+Requires the image built by tools/cado/Dockerfile. With --gpu-binary, collect
+additional GPU tiles only when CADO filtering actually needs more relations.
+Without it, CADO's CPU siever supplies any missing relations. No known factors
+are used. All paths passed to this tool may be absolute (recommended with Bazel).
+"""
+import argparse
+import gzip
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import time
+import uuid
+
+
+FIELDS = ('B lp k width height power q q_min q_max q_tiles chars slack all '
+          'rho curves ecm_b1 ecm_b2').split()
+
+
+def atomic_json(path, value):
+    tmp = path.with_suffix('.tmp')
+    tmp.write_text(json.dumps(value, indent=2) + '\n', encoding='utf-8')
+    tmp.replace(path)
+
+
+def read_job(directory, polynomial):
+    manifest = (directory / 'manifest.txt').read_text(encoding='utf-8').strip()
+    match = re.fullmatch(r'GNFS029 (\d+) degree=(\d+) m=(\d+) Y0=(-?\d+) '
+                         r'Y1=(\d+) skew_log2=(-?\d+) coefficients=([-\d,]+) '
+                         r'([\d ]+) raw-v1', manifest)
+    if not match:
+        raise ValueError('unsupported relation manifest (expected GNFS029 raw-v1)')
+    n, degree, _, y0, y1, _, coefficients, settings = match.groups()
+    values = list(map(int, settings.split()))
+    if len(values) != len(FIELDS):
+        raise ValueError('invalid manifest settings')
+    job = dict(zip(FIELDS, values))
+    job.update(n=int(n), degree=int(degree), y0=int(y0), y1=int(y1),
+               coefficients=list(map(int, coefficients.rstrip(',').split(','))),
+               manifest=manifest)
+    parsed = {}
+    for line in polynomial.read_text(encoding='utf-8').splitlines():
+        line = line.split('#', 1)[0]
+        if ':' in line:
+            key, value = map(str.strip, line.split(':', 1))
+            if key in ('n', 'Y0', 'Y1') or re.fullmatch(r'c\d+', key):
+                if key in parsed:
+                    raise ValueError(f'duplicate polynomial key: {key}')
+                parsed[key] = int(value)
+    expected = {'n': job['n'], 'Y0': job['y0'], 'Y1': job['y1']}
+    expected.update({f'c{i}': c for i, c in enumerate(job['coefficients'])})
+    if parsed != expected or len(job['coefficients']) != job['degree'] + 1:
+        raise ValueError('polynomial does not match relation manifest')
+    return job
+
+
+def prime32(n):
+    if not 2 <= n <= 0xffffffff:
+        return False
+    for p in (2, 3, 5, 7, 11):
+        if n % p == 0:
+            return n == p
+    d, s = n - 1, 0
+    while d % 2 == 0:
+        d //= 2
+        s += 1
+    # Deterministic for the uint32 factors exported by this project.
+    for a in (2, 3, 5, 7, 11):
+        x = pow(a, d, n)
+        if x in (1, n - 1):
+            continue
+        for _ in range(s - 1):
+            x = x * x % n
+            if x == n - 1:
+                break
+        else:
+            return False
+    return True
+
+
+def checked_shard(path, job, out, primes):
+    """Check the complete certificate, header and terminal count; strip comments.
+
+    Memory is bounded by one line and a prime cache, independent of raw count.
+    CADO performs global deduplication; raw reports are never called unique.
+    """
+    count, footer, q = 0, None, None
+    digest = hashlib.sha256()
+    with path.open('rb') as source:
+        for number, raw in enumerate(source, 1):
+            digest.update(raw)
+            if not raw.endswith(b'\n'):
+                raise ValueError(f'{path}:{number}: incomplete line')
+            line = raw.decode('ascii').rstrip('\r\n')
+            if number == 1:
+                m = re.fullmatch(r'# GNFS-GPU tile (\d+) q=(\d+) root=(\d+) .*', line)
+                if not m or int(m[1]) != int(path.stem.split('-')[1]):
+                    raise ValueError(f'{path}: invalid shard header')
+                q = int(m[2])
+                continue
+            if footer is not None:
+                raise ValueError(f'{path}: content after footer')
+            if line.startswith('# Total '):
+                m = re.fullmatch(r'# Total (\d+) reports \[.*\]', line)
+                if not m or int(m[1]) != count:
+                    raise ValueError(f'{path}: incorrect relation count')
+                footer = count
+                continue
+            if not line or line.startswith('#'):
+                raise ValueError(f'{path}:{number}: unexpected content')
+            if not re.fullmatch(r'-?\d+,\d+:[0-9a-f,]*:[0-9a-f,]*', line):
+                raise ValueError(f'{path}:{number}: invalid relation format')
+            ab, *sides = line.split(':')
+            a, b = map(int, ab.split(','))
+            if b <= 0 or math.gcd(a, b) != 1:
+                raise ValueError(f'{path}:{number}: nonprimitive coordinates')
+            alg = job['coefficients'][-1]
+            bp = 1
+            for c in reversed(job['coefficients'][:-1]):
+                bp *= b
+                alg = alg * a + c * bp
+            for text, norm in zip(sides, (job['y1'] * a + job['y0'] * b, alg)):
+                product = 1
+                for token in text.split(',') if text else ():
+                    p = int(token, 16)
+                    if p not in primes:
+                        if not prime32(p):
+                            raise ValueError(f'{path}:{number}: nonprime factor {p}')
+                        # Bound cache memory even for very large jobs.
+                        if len(primes) < 1000000:
+                            primes.add(p)
+                    product *= p
+                if product != abs(norm):
+                    raise ValueError(f'{path}:{number}: factor product != norm')
+            out.write((line + '\n').encode('ascii'))
+            count += 1
+    if footer is None:
+        raise ValueError(f'{path}: missing terminal count')
+    return dict(sha256=digest.hexdigest(), count=count, q=q)
+
+
+def prepare(directory, work, job):
+    imports = work / 'imports'
+    imports.mkdir(exist_ok=True)
+    inventory = work / 'imports.json'
+    state = json.loads(inventory.read_text()) if inventory.exists() else {
+        'manifest': job['manifest'], 'sources': {}, 'bundles': []}
+    if state['manifest'] != job['manifest']:
+        raise ValueError('work directory belongs to a different job')
+    paths = sorted(directory.glob('tile-*.rels'), key=lambda p: int(p.stem.split('-')[1]))
+    if not paths:
+        raise ValueError('no completed relation shards')
+    names = {p.name for p in paths}
+    if set(state['sources']) - names:
+        raise ValueError('previously imported source shards are missing')
+    pending = []
+    for path in paths:
+        previous = state['sources'].get(path.name)
+        if previous:
+            # Always hash again: size/mtime alone cannot detect corruption.
+            with path.open('rb') as source:
+                digest = hashlib.file_digest(source, 'sha256').hexdigest()
+            if digest != previous['sha256']:
+                raise ValueError(f'previously imported shard changed: {path}')
+        else:
+            pending.append(path)
+    primes = set()
+    for start in range(0, len(pending), 128):
+        batch = pending[start:start + 128]
+        tmp = imports / 'bundle.tmp'
+        records, count = {}, 0
+        with gzip.open(tmp, 'wb', compresslevel=1) as out:
+            for path in batch:
+                record = checked_shard(path, job, out, primes)
+                records[path.name] = record
+                count += record['count']
+            out.write(f'# Total {count} reports [0.00s/r, 0.00r/sq]\n'.encode())
+        identity = hashlib.sha256(json.dumps(records, sort_keys=True).encode()).hexdigest()
+        bundle = f'imports/{identity}.rels.gz'
+        tmp.replace(work / bundle)
+        (work / (bundle + '.stats.txt')).write_text(
+            f'# Total {count} reports [0.00s/r, 0.00r/sq]\n', encoding='ascii')
+        state['sources'].update(records)
+        state['bundles'].append(bundle)
+        atomic_json(inventory, state)
+        print(f'validated raw reports={sum(r["count"] for r in records.values())} '
+              f'shards={len(batch)}', file=sys.stderr, flush=True)
+    # All paths are container paths, independent of Windows host spelling.
+    (work / 'relations.list').write_text(''.join('/work/' + b + '\n' for b in state['bundles']),
+                                        encoding='utf-8')
+    total = sum(r['count'] for r in state['sources'].values())
+    qnext = max(r['q'] for r in state['sources'].values()) + 1
+    print(f'available raw reports={total} shards={len(paths)}; unique count is determined '
+          'by CADO filtering', file=sys.stderr, flush=True)
+    return total, qnext
+
+
+def cado_command(args, job, qnext):
+    # Match the actual symmetric export bounds, rather than silently using c130's
+    # different side-1 parameters. CADO can still append compatible relations.
+    lpb = (job['lp'] - 1).bit_length()
+    cmd = ['docker', 'run', '--rm', '--name', 'gnfs-finish-' + uuid.uuid4().hex[:12],
+           '--hostname', 'buildkitsandbox',
+           '--mount', f'type=bind,source={args.work_dir},target=/work',
+           args.image, '/cado/cado-nfs.py', '--nfs', '--no-colors',
+           '-t', str(args.threads)]
+    if len(str(job['n'])) < 30:
+        cmd += ['--parameters', '/cado/parameters/factor/params.c30']
+    if args.gpu_binary or args.filter_only:
+        cmd += ['--server']
+    cmd += [str(job['n']),
+           'tasks.workdir=/work/cado', 'tasks.name=gnfs',
+           'tasks.polyselect.import=/work/job.poly',
+           'tasks.sieve.import=@/work/relations.list',
+           'tasks.sieve.rels_wanted=1', f'tasks.qmin={qnext}',
+           f'tasks.lim0={job["B"]}', f'tasks.lim1={job["B"]}',
+           f'tasks.lpb0={lpb}', f'tasks.lpb1={lpb}',
+           f'tasks.sieve.mfb0={lpb * job["k"]}',
+           f'tasks.sieve.mfb1={lpb * job["k"]}',
+           'tasks.filter.add_ratio=0.10']
+    if args.gpu_binary or args.filter_only:
+        # No CPU sieve jobs: CADO attempts filtering on available reports, then
+        # requests more if necessary. qmax=qmin makes that request return failure.
+        cmd += [f'tasks.sieve.qmax={qnext}']
+    else:
+        # Explicit parameter files (including the small-input c30 fallback) do
+        # not automatically start local clients. Never leave CPU mode waiting
+        # forever on a work queue without any workers.
+        cmd += ['slaves.hostnames=localhost']
+    return cmd
+
+
+def run_cado(cmd, logfile, n):
+    print('running CADO filtering / linear algebra / sqrt', file=sys.stderr, flush=True)
+    factors, needs_more, summary = None, False, {}
+    with logfile.open('w', encoding='utf-8') as log:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, encoding='utf-8', errors='replace')
+        try:
+            for line in proc.stdout:
+                log.write(line)
+                log.flush()
+                print(line, end='', file=sys.stderr, flush=True)
+                if ' -- sieving has failed' in line and 'Could not reach target' in line:
+                    needs_more = True
+                m = re.search(r'Total number of relations: (\d+)', line)
+                if m:
+                    summary['cado_raw_reports'] = int(m[1])
+                m = re.search(r'(\d+) unique relations remain in total', line)
+                if m:
+                    summary['unique_relations'] = int(m[1])
+                m = re.search(r'After purge, (\d+) relations with (\d+) primes remain.* '
+                              r'excess (-?\d+)', line)
+                if m:
+                    summary.update(purged_relations=int(m[1]), purged_ideals=int(m[2]),
+                                   excess=int(m[3]))
+                if re.fullmatch(r'\s*\d+(?:\s+\d+)+\s*', line):
+                    values = list(map(int, line.split()))
+                    if all(1 < f < n for f in values) and math.prod(values) == n:
+                        factors = values
+            rc = proc.wait()
+        except BaseException:
+            if '--name' in cmd:
+                # Terminating only the Docker client can leave the writer alive.
+                # Stop this invocation's uniquely named container before unlock.
+                subprocess.run(['docker', 'stop', '-t', '10', cmd[cmd.index('--name') + 1]],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               timeout=30, check=False)
+            proc.terminate()
+            proc.wait()
+            raise
+    summary.update(cado_exit_code=rc, needs_more_relations=needs_more,
+                   product_verified=bool(rc == 0 and factors))
+    atomic_json(logfile.with_name('filtering.json'), summary)
+    # A successful early stop or an imported relation count is not factorization.
+    if rc == 0 and factors:
+        return factors, False
+    if needs_more and rc != 0:
+        return None, True
+    raise RuntimeError(f'CADO exited {rc} without verified factors; see {logfile}')
+
+
+def collect(args, job, target):
+    cmd = [str(args.gpu_binary), str(job['n']), '--poly-file', str(args.poly_file),
+           '--relation-dir', str(args.relation_dir), '--sieve-only', '--tiles', str(target)]
+    for key in FIELDS:
+        value = job[key]
+        if key == 'all':
+            if value:
+                cmd.append('--all')
+        elif key == 'q':
+            if value or not job['q_min']:
+                cmd += ['--q', str(value)]
+        elif key in ('q_min', 'q_max'):
+            if value:
+                cmd += ['--' + key.replace('_', '-'), str(value)]
+        else:
+            cmd += ['--' + key.replace('_', '-'), str(value)]
+    subprocess.run(cmd, check=True)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--poly-file', type=Path, required=True)
+    p.add_argument('--relation-dir', type=Path, required=True)
+    p.add_argument('--work-dir', type=Path, required=True)
+    p.add_argument('--image', default='cado-nfs-local')
+    p.add_argument('--threads', type=int, default=os.cpu_count() or 1)
+    p.add_argument('--gpu-binary', type=Path,
+                   help='continue GPU collection when filtering needs more reports')
+    p.add_argument('--tiles-per-round', type=int, default=10000)
+    p.add_argument('--max-tiles', type=int, default=0, help='0 = unlimited GPU tile budget')
+    p.add_argument('--filter-only', action='store_true', help='do not collect missing reports')
+    p.add_argument('--prepare-only', action='store_true')
+    args = p.parse_args()
+    if args.threads < 1 or args.tiles_per_round < 1 or args.max_tiles < 0:
+        p.error('threads and tiles-per-round must be positive; max-tiles must be >=0')
+    if args.filter_only and args.gpu_binary:
+        p.error('--filter-only and --gpu-binary are mutually exclusive')
+    for key in ('poly_file', 'relation_dir', 'work_dir', 'gpu_binary'):
+        value = getattr(args, key)
+        if value is not None:
+            setattr(args, key, value.resolve())
+    args.work_dir.mkdir(parents=True, exist_ok=True)
+    lock = args.work_dir / 'finish.lock'
+    # Keep work and imports immutable to other instances throughout CADO's run.
+    fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    started = time.monotonic()
+    try:
+        os.write(fd, f'{os.getpid()}\n'.encode())
+        job = read_job(args.relation_dir, args.poly_file)
+        dest = args.work_dir / 'job.poly'
+        if dest.exists() and dest.read_bytes() != args.poly_file.read_bytes():
+            raise ValueError('polynomial differs from the existing work directory')
+        if not dest.exists():
+            shutil.copyfile(args.poly_file, dest)
+        total, qnext = prepare(args.relation_dir, args.work_dir, job)
+        if args.prepare_only:
+            return 0
+        # Fail before any expensive work if Docker or the image is unavailable.
+        image_id = subprocess.check_output(
+            ['docker', 'image', 'inspect', '--format', '{{.Id}}', args.image], text=True).strip()
+        while True:
+            factors, needs_more = run_cado(cado_command(args, job, qnext),
+                                           args.work_dir / 'finish.log', job['n'])
+            if factors:
+                atomic_json(args.work_dir / 'factors.json', {
+                    'n': str(job['n']), 'factors': list(map(str, factors)),
+                    'product_verified': True, 'source': 'CADO-NFS computation',
+                    'cado_image_id': image_id, 'imported_raw_reports': total,
+                    'manifest_sha256': hashlib.sha256(job['manifest'].encode()).hexdigest(),
+                    'wall_seconds': time.monotonic() - started})
+                print('factor ' + ' '.join(map(str, factors)), flush=True)
+                return 0
+            if not needs_more:
+                raise RuntimeError('unexpected CADO state')
+            if not args.gpu_binary:
+                print('insufficient relations after filtering; no factors found', file=sys.stderr)
+                return 1
+            inventory = json.loads((args.work_dir / 'imports.json').read_text())
+            next_tile = max(int(Path(s).stem.split('-')[1]) for s in inventory['sources']) + 1
+            target = next_tile + args.tiles_per_round
+            if args.max_tiles:
+                target = min(target, args.max_tiles)
+            if target <= next_tile:
+                print('GPU tile budget exhausted; no factors found', file=sys.stderr)
+                return 1
+            collect(args, job, target)
+            previous = total
+            total, qnext = prepare(args.relation_dir, args.work_dir, job)
+            if total <= previous:
+                raise RuntimeError('GPU collection produced no new reports; q range may be exhausted')
+    finally:
+        os.close(fd)
+        lock.unlink()
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        print(f'error: {error}', file=sys.stderr)
+        sys.exit(2)

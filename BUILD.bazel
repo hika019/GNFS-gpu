@@ -1,5 +1,38 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
-load("@rules_python//python:defs.bzl", "py_test")
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
+
+py_library(
+    name = "finish_lib",
+    srcs = ["//tools:finish.py"],
+)
+
+py_binary(
+    name = "finish",
+    srcs = ["//tools:finish.py"],
+    main = "//tools:finish.py",
+    python_version = "3.12",
+)
+
+py_test(
+    name = "finish_unit",
+    srcs = ["tests/finish_unit.py"],
+    main = "tests/finish_unit.py",
+    deps = [":finish_lib"],
+    python_version = "3.12",
+)
+
+py_test(
+    name = "finish_e2e",
+    srcs = ["tests/finish_e2e.py"],
+    main = "tests/finish_e2e.py",
+    deps = [":finish_lib", "@rules_python//python/runfiles"],
+    args = ["$(rlocationpath :gnfs_cpu)", "$(rlocationpath :gnfs)"],
+    data = [":gnfs_cpu", ":gnfs"],
+    tags = ["manual", "requires-gpu", "requires-docker", "no-remote-exec", "no-cache"],
+    size = "large",
+    timeout = "long",
+    python_version = "3.12",
+)
 
 config_setting(
     name = "windows",

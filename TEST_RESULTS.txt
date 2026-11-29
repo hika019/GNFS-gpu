@@ -11,3 +11,29 @@ NOTE: scale_cpu and scale_gpu cannot run in one bazel invocation (pre-existing d
 NOTE: the journal-resume case in tests/scale.py now uses a 32x16 tile; with b<0 lattice points kept, one 128x16 tile already factors 8051
 NOT ACHIEVED: RSA-129 complete factorization (native filtering / linear algebra / square root do not scale to ~3e7 relations)
 NOT TESTED: CADO-NFS import of the relation shards, Linux build of these changes, Lean recheck
+
+2026-11-30 JST: CADO finish workflow (working tree based on 37fabf7e26f48f58375f07dd111c7fe435b4262c)
+Environment: Windows x64, Bazel 8.5.0, RTX 4090; existing cado-nfs-local image d835a781c610,
+  CADO commit 692ecb7e62f0f3bdab88ee44cc60b8ded0ea1a1b (Docker, hostname buildkitsandbox).
+PASS (rerun): //:unit //:wide_unit //:advanced_unit //:cpu_e2e //:gpu_e2e //:advanced_cpu //:nvrtc_smoke
+PASS: //:finish_unit (6 tests: certificates, truncation, wrong polynomial, immutable import/resume,
+  prime boundaries, false-success rejection, no CPU sieving in GPU/filter-only mode).
+PASS: //:finish_e2e (21.2 s test wall time on final regression run; includes setup and multiple CADO invocations).
+  Input 1000000016000000063, initial 3 CPU tiles = 6694 raw / 6689 unique reports.
+  CADO purge reported 2302 rows / 2307 ideals / excess -5, requesting more relations.
+  The finish tool collected 10 additional GPU tiles with the original manifest settings.
+  26970 raw / 26879 unique reports; purge 834 rows / 674 ideals / excess 160; merge 309 rows.
+  CADO block Wiedemann, characters and sqrt produced 1000000007 * 1000000009.
+  The wrapper independently verified nontrivial factors and their product before success.
+PASS (expected insufficient result, exit 1): bazel run //:finish -- ... --filter-only on RSA-129.
+  All 2300 existing shards / 371734 raw reports passed full norm products and prime checks.
+  CADO imported the bundles and found 368592 unique reports (3142 duplicates, 0.8452%).
+  With 121650 free relations, purge left 7 rows / 1325 ideals / excess -1318.
+  out/rsa129/filtering.json correctly records product_verified=false, needs_more_relations=true.
+  No factors were claimed by that computation. Source shards were not modified.
+The CADO import/small E2E results above supersede the earlier NOT TESTED line for that scope.
+PASS: CPU-siever supplementation mode (manual, same 60-bit input and initial 6694 raw reports).
+  Explicit localhost clients collected missing relations; CADO reported 226867 total raw reports
+  and produced 1000000007 * 1000000009. Wrapper wall time 24.6 s including preparation.
+NOT RUN: RSA-129 collection to completion and its final LA/sqrt, Linux build, Lean recheck.
+No GPU kernel speedup is claimed by this change.
