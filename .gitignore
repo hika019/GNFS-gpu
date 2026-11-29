@@ -1,0 +1,6 @@
+/bazel-*
+/gnfs
+/gnfs_cpu
+/gnfs_unit
+*.olean
+__pycache__/

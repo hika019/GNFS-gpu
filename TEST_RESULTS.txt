@@ -1,0 +1,62 @@
+CPU tests executed in generation environment; GPU, nvcc, Bazel, Lean not installed.
+g++ (Debian 14.2.0-19) 14.2.0
+$ g++ -O2 -std=c++17 -DCPU_ONLY tests/unit.cpp src/cpu.cpp -o /tmp/gnfs_unit
+unit tests OK
+$ python3 tests/run.py /tmp/gnfs_cpu --cpu
+f=x^3+0x^2+2x+11 m=20 backend=CPU
+tile=0 q=0:0 points=2048 candidates=923 verified=160 total=160 unresolved_sides=0 overflow_sides=0
+filter: 159 rows, 72 columns
+dependencies=64
+seconds=0.0339338
+factor 97 83
+f=x^3+2x^2+12x+8 m=21 backend=CPU
+tile=0 q=0:0 points=2048 candidates=925 verified=53 total=53 unresolved_sides=0 overflow_sides=0
+filter: 43 rows, 51 columns
+dependencies=10
+seconds=0.0293909
+factor 101 103
+f=x^3+0x^2+2x+11 m=20 backend=CPU
+tile=0 q=11:0 points=2048 candidates=272 verified=27 total=27 unresolved_sides=0 overflow_sides=0
+tile=0 q=11:3 points=2048 candidates=137 verified=12 total=39 unresolved_sides=0 overflow_sides=0
+tile=0 q=11:8 points=2048 candidates=478 verified=50 total=89 unresolved_sides=0 overflow_sides=0
+filter: 86 rows, 68 columns
+dependencies=35
+seconds=0.0671312
+factor 83 97
+f=x^3+2x^2+21x+17 m=100 backend=CPU
+tile=0 q=0:0 points=2048 candidates=1094 verified=104 total=104 unresolved_sides=0 overflow_sides=0
+filter: 85 rows, 77 columns
+dependencies=26
+seconds=0.0244143
+factor 1009 1013
+f=x^3+1x^2+102x+95 m=464 backend=CPU
+tile=0 q=0:0 points=8192 candidates=2636 verified=103 total=103 unresolved_sides=0 overflow_sides=0
+filter: 92 rows, 97 columns
+dependencies=12
+seconds=0.189676
+factor 10007 10009
+5 end-to-end tests OK
+$ /tmp/gnfs_cpu 100160063 --cpu --B 100 --lp 300 --width 256 --height 32 --tiles 12 --rho 0 --curves 8 --all
+f=x^3+1x^2+102x+95 m=464 backend=CPU
+tile=0 q=0:0 points=8192 candidates=5085 verified=102 total=102 unresolved_sides=3 overflow_sides=0
+filter: 91 rows, 97 columns
+dependencies=11
+factor 10009 10007
+seconds=0.137935
+$ UBSan CPU unit and end-to-end case
+unit tests OK
+f=x^3+1x^2+102x+95 m=464 backend=CPU
+tile=0 q=0:0 points=8192 candidates=2636 verified=103 total=103 unresolved_sides=0 overflow_sides=0
+filter: 92 rows, 97 columns
+dependencies=12
+factor 10007 10009
+seconds=0.108649
+
+=== Bzlmod packaging revision 0.2.0 ===
+Native C++17 reference build (build_native.sh): PASS.
+Native unit test (10,000 random arithmetic cases plus other checks): PASS.
+Native CPU end-to-end test (all 5 cases): PASS.
+Bazel dependency resolution, lockfile generation, Bazel builds/tests, nvcc compilation,
+GPU execution and Lean recheck: NOT RUN (Bazel/nvcc/GPU unavailable, no network in build environment).
+Source inspection: rules_cuda v0.4.0-beta1 supports redist_json and CUDA 13 CCCL header layout.
+Host C++ compiler/sysroot and NVIDIA driver remain OS dependencies.

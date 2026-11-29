@@ -1,0 +1,8 @@
+#include "core.hpp"
+#include <algorithm>
+namespace gnfs {
+static U eval(Poly f,U r,U p,int side){if(!side)return sub(r,mod(f.m,p),p);U x=1%p;for(int i=2;i>=0;i--)x=add(mul(x,r,p),mod(f.c[i],p),p);return x;}
+std::vector<Entry> entries(Poly f,Tile t,int side,V B,V power){std::vector<Entry> es;for(V p=2;p<=B;p++)if(prime(p)){std::vector<V> roots; if(!side)roots.push_back(V(mod(f.m,p)));else for(V r=0;r<p;r++)if(!eval(f,r,p,side))roots.push_back(r); U m=p;while(!roots.empty()){for(V r:roots){U A=sub(mod(t.a0,m),mul(r,mod(t.b0,m),m),m),C=sub(mod(t.a1,m),mul(r,mod(t.b1,m),m),m),d=gcd(A,m),step=m/d,g=0,sl=step==1?0:sub(0,inv(A/d,step,g),step);if(step>1&&g!=1)throw std::logic_error("inverse");es.push_back({p,V(m),r,weight(p),V(step),V(sl),V(d),V(C)});}if(m>power/p)break;U next=m*p;std::vector<V> lifted;for(V r:roots)for(V k=0;k<p;k++){U rr=r+m*k;if(!eval(f,rr,next,side))lifted.push_back(V(rr));}roots.swap(lifted);m=next;}}
+return es;}
+Batch cpu_batch(Poly f,Tile t,const std::array<std::vector<Entry>,2>& es,Options o){Batch b;b.points=U(t.w)*t.h;for(V pos=0;pos<b.points;pos++){V sc[2]={};for(int s=0;s<2;s++)for(auto e:es[s])if(hit(e,t,pos))sc[s]+=e.weight;if(!keep(f,t,pos,sc[0],sc[1],o))continue;++b.candidates;Result r{};r.c=point(t,pos);for(int s=0;s<2;s++){auto &v=r.s[s];init(v,f,r.c,s);for(auto e:es[s])if(hit(e,t,pos))strip(v,e.p);classify(v,o);split_stage(v,o,false,pos+31*s+1);split_stage(v,o,true,pos+31*s+1);}for(auto &v:r.s){b.unresolved+=v.status==3;b.overflow+=v.status==4;} if(o.audit||((r.s[0].status==1||r.s[0].status==4)&&(r.s[1].status==1||r.s[1].status==4)))b.results.push_back(r);}return b;}
+}

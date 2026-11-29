@@ -1,0 +1,36 @@
+$ /tmp/gnfs-lean-tools/lean-4.19.0-linux/bin/lean --version
+Lean (version 4.19.0, x86_64-unknown-linux-gnu, commit 6caaee842e94, Release)
+$ /tmp/gnfs-lean-tools/lean-4.19.0-linux/bin/lean -o GNFS.olean GNFS.lean
+'GNFSGPU.lattice_hit_iff' depends on axioms: [propext, Quot.sound]
+'GNFSGPU.linear_row_residue' depends on axioms: [propext, Quot.sound]
+'GNFSGPU.progression_exact' depends on axioms: [propext]
+'GNFSGPU.progression_unique' depends on axioms: [propext]
+'GNFSGPU.rowHits_exact' depends on axioms: [propext, Quot.sound]
+'GNFSGPU.rowHits_nodup' depends on axioms: [propext, Classical.choice, Quot.sound]
+'GNFSGPU.row_score_exact' depends on axioms: [propext, Classical.choice, Quot.sound]
+'GNFSGPU.sortedBucket_exact' depends on axioms: [propext, Quot.sound]
+'GNFSGPU.gpu_score_exact' depends on axioms: [propext, Quot.sound]
+'GNFSGPU.gpu_threshold_exact' depends on axioms: [propext, Quot.sound]
+'GNFSGPU.accumulator_bound' depends on axioms: [propext, Quot.sound]
+$ /tmp/gnfs-lean-tools/lean-4.19.0-linux/bin/lean -o Postprocess.olean Postprocess.lean
+'GNFSPost.pack_values' depends on axioms: [propext]
+'GNFSPost.pack_indices' depends on axioms: [propext]
+'GNFSPost.pack_no_collisions' depends on axioms: [propext, Classical.choice, Quot.sound]
+'GNFSPost.both_sides_exact' depends on axioms: [propext]
+'GNFSPost.queue_filter_perm' depends on axioms: [propext, Quot.sound]
+'GNFSPost.two_queues_preserve' depends on axioms: [propext]
+'GNFSPost.strip_product' depends on axioms: [propext, Quot.sound]
+'GNFSPost.strip_complete' depends on axioms: [propext, Quot.sound]
+'GNFSPost.trial_product' depends on axioms: [propext, Quot.sound]
+'GNFSPost.checkedSplit_sound' depends on axioms: [propext, Quot.sound]
+'GNFSPost.split_preserves_product' depends on axioms: [propext, Quot.sound]
+'GNFSPost.primeCheck_exact' depends on axioms: [propext, Quot.sound]
+'GNFSPost.verifyResidual_exact' depends on axioms: [propext, Quot.sound]
+'GNFSPost.accepted_side_product' depends on axioms: [propext, Quot.sound]
+'GNFSPost.residual_bound' depends on axioms: [propext]
+'GNFSPost.reject_too_large' depends on axioms: [propext, Quot.sound]
+'GNFSPost.verifySide_exact' depends on axioms: [propext, Quot.sound]
+'GNFSPost.verifyRelation_sound' depends on axioms: [propext, Quot.sound]
+$ /tmp/gnfs-lean-tools/lean-4.19.0-linux/bin/lean Pipeline.lean
+'GNFSPipeline.sieve_to_compact_exact' depends on axioms: [propext, Quot.sound]
+PASS: all three Lean files checked; no sorryAx dependency.

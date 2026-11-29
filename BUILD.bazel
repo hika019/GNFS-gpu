@@ -1,0 +1,64 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
+load("@rules_cuda//cuda:defs.bzl", "cuda_library")
+load("@rules_python//python:defs.bzl", "py_test")
+
+cc_library(
+    name = "core",
+    srcs = ["src/cpu.cpp"],
+    hdrs = ["src/core.hpp"],
+)
+
+cuda_library(
+    name = "gpu_kernels",
+    srcs = ["src/gpu.cu"],
+    hdrs = ["src/core.hpp"],
+    copts = ["-std=c++17"],
+    deps = ["@cuda//:cub"],
+)
+
+cc_binary(
+    name = "gnfs",
+    srcs = ["src/main.cpp"],
+    deps = [":core", ":gpu_kernels", "@boost.multiprecision"],
+)
+
+alias(name = "cuda", actual = ":gnfs")
+
+cc_binary(
+    name = "gnfs_cpu",
+    srcs = ["src/main.cpp"],
+    local_defines = ["CPU_ONLY"],
+    deps = [":core", "@boost.multiprecision"],
+)
+
+alias(name = "cpu", actual = ":gnfs_cpu")
+
+cc_test(
+    name = "unit",
+    srcs = ["tests/unit.cpp"],
+    copts = ["-UNDEBUG"],
+    deps = [":core"],
+)
+
+py_test(
+    name = "cpu_e2e",
+    srcs = ["tests/run.py"],
+    main = "tests/run.py",
+    args = ["$(rootpath :gnfs_cpu)", "--cpu"],
+    data = [":gnfs_cpu"],
+    size = "large",
+    timeout = "long",
+    python_version = "3.12",
+)
+
+py_test(
+    name = "gpu_e2e",
+    srcs = ["tests/run.py"],
+    main = "tests/run.py",
+    args = ["$(rootpath :gnfs)"],
+    data = [":gnfs"],
+    tags = ["manual", "requires-gpu", "no-remote-exec", "no-cache"],
+    size = "large",
+    timeout = "long",
+    python_version = "3.12",
+)

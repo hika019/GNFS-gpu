@@ -1,0 +1,10 @@
+build --compilation_mode=opt
+build --cxxopt=-std=c++17
+build --flag_alias=cuda_archs=@rules_cuda//cuda:archs
+build --@rules_cuda//cuda:version=13.0.2
+build --@rules_cuda//cuda:compiler=nvcc
+build --@rules_cuda//cuda:runtime=@cuda//:cuda_runtime_static
+build --cuda_archs=sm_89;sm_120;sm_121
+build:ada --cuda_archs=sm_89
+build:blackwell --cuda_archs=sm_120
+build:dgx-spark --cuda_archs=sm_121
