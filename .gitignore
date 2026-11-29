@@ -1,6 +1,56 @@
+# Bazel convenience symlinks and local output directories
 /bazel-*
+/.bazel-cache/
+/.bazel-user-root/
+*.bazelrc.local
+/.bazelrc.user
+
+# Native build outputs
+/build/
+/out/
 /gnfs
 /gnfs_cpu
 /gnfs_unit
-*.olean
+/gnfs.exe
+/gnfs_cpu.exe
+/gnfs_unit.exe
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dll
+*.dylib
+*.exe
+*.pdb
+*.ilk
+*.exp
+
+# CUDA intermediate and profiling outputs
+*.ptx
+*.cubin
+*.fatbin
+*.nvvp
+*.nsys-rep
+*.ncu-rep
+
+# Python
 __pycache__/
+*.py[cod]
+/.venv/
+.pytest_cache/
+
+# Lean
+.lake/
+*.olean
+*.ilean
+
+# IDE / OS
+.vs/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Keep MODULE.bazel.lock, MODULE.bazel, BUILD.bazel and .bazelrc tracked.

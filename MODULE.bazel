@@ -1,21 +1,12 @@
-module(name = "gnfs_cuda", version = "0.2.0")
-
-bazel_dep(name = "rules_cc", version = "0.2.14")
-bazel_dep(name = "rules_cuda", version = "0.4.0-beta1")
+module(name = "gnfs_cuda", version = "0.2.7")
+bazel_dep(name = "platforms", version = "1.1.0")
+bazel_dep(name = "rules_cc", version = "0.2.25")
+bazel_dep(name = "llvm", version = "0.8.22")
+register_toolchains("@llvm//toolchain:all")
 bazel_dep(name = "boost.multiprecision", version = "1.90.0.bcr.1")
 bazel_dep(name = "rules_python", version = "1.9.3")
-
-# NVIDIA redistributable components, fetched by Bazel on first use.
-cuda = use_extension("@rules_cuda//cuda:extensions.bzl", "toolchain")
-cuda.redist_json(
-    name = "cuda_13_0_2",
-    version = "13.0.2",
-    platforms = ["linux-x86_64", "linux-sbsa"],
-)
-cuda.toolkit(name = "cuda")
-use_repo(cuda, "cuda")
-register_toolchains("@cuda//toolchain/...")
-
+nvrtc = use_repo_rule("//tools:nvrtc.bzl", "nvrtc_repository")
+nvrtc(name = "nvrtc13")
 python = use_extension("@rules_python//python/extensions:python.bzl", "python")
 python.toolchain(python_version = "3.12", is_default = True)
 use_repo(python, "python_3_12")

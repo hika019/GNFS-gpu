@@ -1,11 +1,15 @@
 #include "../src/core.hpp"
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <cassert>
+#include <boost/multiprecision/cpp_int.hpp>
 #include <iostream>
 #include <random>
 using namespace gnfs;
 int main(){
  std::mt19937_64 rng(42);
- for(int i=0;i<10000;i++){U n=rng()|1;if(n==1)n=3;U a=rng()%n,b=rng()%n;assert(mul(a,b,n)==U((__uint128_t(a)*b)%n));U g;U x=inv(a,n,g);assert(g==gcd(a,n));if(g==1)assert(mul(a,x,n)==1);}
+ for(int i=0;i<10000;i++){U n=rng()|1;if(n==1)n=3;U a=rng()%n,b=rng()%n;assert(mul(a,b,n)==((boost::multiprecision::cpp_int(a)*b)%n).convert_to<U>());U g;U x=inv(a,n,g);assert(g==gcd(a,n));if(g==1)assert(mul(a,x,n)==1);}
  Poly f{{8,12,2,1},21};
  for(Tile t: {Tile{1,0,0,1,-32,1,64,13},Tile{2,0,1,1,-32,-3,64,13},Tile{5,2,0,1,-31,0,63,17}}){for(int s=0;s<2;s++)for(auto e:entries(f,t,s,40,1024))for(V i=0;i<t.w*t.h;i++){auto c=point(t,i);assert(hit(e,t,i)==(mod(c.a-I(e.r)*c.b,e.mod)==0));}}
  Side s{};s.n=s.rem=2520;strip(s,2);strip(s,3);strip(s,5);assert(s.rem==7&&s.small==6);Options o;o.lp=100;classify(s,o);assert(s.status==1&&s.size==7);U n=1;for(V i=0;i<s.size;i++)n*=s.factors[i];assert(n==2520);
