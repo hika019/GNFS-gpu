@@ -13,8 +13,9 @@ if not binary.is_file():
         raise FileNotFoundError(f"Cannot resolve test binary: {a.binary}")
     binary=Path(resolved)
 cases=[(8051,40,100,0,128,16),(10403,40,100,0,128,16),(8051,40,100,11,128,16),(1022117,70,200,0,128,16),(100160063,100,300,0,256,32)]
-for n,B,L,q,w,h in cases:
-    cmd=[str(binary.resolve()),str(n),'--B',str(B),'--lp',str(L),'--q',str(q),'--width',str(w),'--height',str(h),'--tiles','12','--audit']+(['--cpu'] if a.cpu else [])
+cases=[(*c,3) for c in cases]+[(8051,100,300,0,256,32,5),(10403,100,300,0,256,32,5)]
+for n,B,L,q,w,h,d in cases:
+    cmd=[str(binary.resolve()),str(n),'--B',str(B),'--lp',str(L),'--q',str(q),'--width',str(w),'--height',str(h),'--tiles','32','--degree',str(d),'--audit']+(['--cpu'] if a.cpu else [])
     r=subprocess.run(cmd,text=True,capture_output=True,timeout=180)
     print(r.stderr,end=''); print(r.stdout,end='')
     assert r.returncode==0,(cmd,r.returncode)

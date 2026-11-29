@@ -54,3 +54,7 @@ Thumbs.db
 Desktop.ini
 
 # Keep MODULE.bazel.lock, MODULE.bazel, BUILD.bazel and .bazelrc tracked.
+
+# Local long-running search checkpoints
+*.journal
+*.checkpoint

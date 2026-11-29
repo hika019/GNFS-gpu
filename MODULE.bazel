@@ -1,4 +1,4 @@
-module(name = "gnfs_cuda", version = "0.2.7")
+module(name = "gnfs_cuda", version = "0.2.8")
 bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "rules_cc", version = "0.2.25")
 bazel_dep(name = "llvm", version = "0.8.22")

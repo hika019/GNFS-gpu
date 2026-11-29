@@ -1,88 +1,16 @@
-v0.2.5 validation (Linux, direct GCC, NOT Bazel)
-g++ (Debian 14.2.0-19) 14.2.0
-unit tests OK
-f=x^3+0x^2+2x+11 m=20 backend=CPU
-tile=0 q=0:0 points=2048 candidates=923 verified=160 total=160 unresolved_sides=0 overflow_sides=0
-filter: 159 rows, 72 columns
-dependencies=64
-seconds=0.00918699
-factor 97 83
-f=x^3+2x^2+12x+8 m=21 backend=CPU
-tile=0 q=0:0 points=2048 candidates=925 verified=53 total=53 unresolved_sides=0 overflow_sides=0
-filter: 43 rows, 51 columns
-dependencies=10
-seconds=0.00803273
-factor 101 103
-f=x^3+0x^2+2x+11 m=20 backend=CPU
-tile=0 q=11:0 points=2048 candidates=272 verified=27 total=27 unresolved_sides=0 overflow_sides=0
-tile=0 q=11:3 points=2048 candidates=137 verified=12 total=39 unresolved_sides=0 overflow_sides=0
-tile=0 q=11:8 points=2048 candidates=478 verified=50 total=89 unresolved_sides=0 overflow_sides=0
-filter: 86 rows, 68 columns
-dependencies=35
-seconds=0.0183549
-factor 83 97
-f=x^3+2x^2+21x+17 m=100 backend=CPU
-tile=0 q=0:0 points=2048 candidates=1094 verified=104 total=104 unresolved_sides=0 overflow_sides=0
-filter: 85 rows, 77 columns
-dependencies=26
-seconds=0.0130627
-factor 1009 1013
-f=x^3+1x^2+102x+95 m=464 backend=CPU
-tile=0 q=0:0 points=8192 candidates=2636 verified=103 total=103 unresolved_sides=0 overflow_sides=0
-filter: 92 rows, 97 columns
-dependencies=12
-seconds=0.0369535
-factor 10007 10009
-5 end-to-end tests OK
-f=x^3+0x^2+2x+11 m=20 backend=CPU
-tile=0 q=0:0 points=2048 candidates=923 verified=160 total=160 unresolved_sides=0 overflow_sides=0
-filter: 159 rows, 72 columns
-dependencies=64
-seconds=0.00874006
-factor 97 83
-f=x^3+2x^2+12x+8 m=21 backend=CPU
-tile=0 q=0:0 points=2048 candidates=925 verified=53 total=53 unresolved_sides=0 overflow_sides=0
-filter: 43 rows, 51 columns
-dependencies=10
-seconds=0.00845487
-factor 101 103
-f=x^3+0x^2+2x+11 m=20 backend=CPU
-tile=0 q=11:0 points=2048 candidates=272 verified=27 total=27 unresolved_sides=0 overflow_sides=0
-tile=0 q=11:3 points=2048 candidates=137 verified=12 total=39 unresolved_sides=0 overflow_sides=0
-tile=0 q=11:8 points=2048 candidates=478 verified=50 total=89 unresolved_sides=0 overflow_sides=0
-filter: 86 rows, 68 columns
-dependencies=35
-seconds=0.0193885
-factor 83 97
-f=x^3+2x^2+21x+17 m=100 backend=CPU
-tile=0 q=0:0 points=2048 candidates=1094 verified=104 total=104 unresolved_sides=0 overflow_sides=0
-filter: 85 rows, 77 columns
-dependencies=26
-seconds=0.0135435
-factor 1009 1013
-f=x^3+1x^2+102x+95 m=464 backend=CPU
-tile=0 q=0:0 points=8192 candidates=2636 verified=103 total=103 unresolved_sides=0 overflow_sides=0
-filter: 92 rows, 97 columns
-dependencies=12
-seconds=0.0381244
-factor 10007 10009
-5 end-to-end tests OK
-CPU simulation of device scan/sort/reduction PASS
-
-GPU host object compilation PASS. No Bazel, NVRTC or GPU available. Windows untested.
-
-v0.2.6 regression (Linux direct GCC, NOT Bazel):
-- CPU unit and all five CPU E2E tests PASS.
-- GPU host binary compilation and link PASS.
-- Python mock of repository-rule directory selection: Windows bin/x64, bin; Linux lib, lib64; missing runtime rejected. PASS. This is not a real Bazel execution or archive inspection.
-- User-provided Windows Bazel v0.2.5 log: CPU unit and all five E2E cases PASS; GPU blocked at NVRTC glob analysis.
-- v0.2.6 Bazel, actual NVRTC archive layout, Windows compilation and GPU execution not validated here.
-
-v0.2.7 regression (Linux direct GCC 14.2, NOT Bazel):
-- CPU unit PASS; all five CPU E2E PASS.
-- GPU host binary compilation/link PASS; all five E2E in CPU mode PASS.
-- New nvrtc_smoke host executable compilation/link PASS.
-- nvrtc_smoke with fake NVRTC shared library returning an ELF marker PASS; missing library correctly exits nonzero. This exercises host API plumbing only, not real GPU compilation or Windows DLL loading.
-- Python mock of repository rule: four Windows directories with both DLLs accepted; missing builtins rejected; two Linux directories accepted. Not a Bazel test.
-- User-provided Windows Bazel v0.2.6 log: GPU executable build PASS; test reaches nvrtcCompileProgram but fails to load nvrtc-builtins64_130.dll.
-- v0.2.7 actual Windows DLL loading, Bazel, NVRTC device compilation and GPU execution remain untested in this environment.
+v0.2.8 verification, Linux container
+Compiler: g++ (Debian 14.2.0-19) 14.2.0
+CPU native C++17 build: PASS
+Legacy unit (10000 modular arithmetic tests, lattice/ECM checks): PASS
+Wide unit: 10000 arbitrary width limb arithmetic + 2500 signed norm cases, PASS
+CPU E2E: 7/7 PASS (5 cubic + 2 quintic, includes special-q)
+GPU host executable native build/link: PASS
+GPU host executable --cpu E2E: 7/7 PASS (NO GPU execution)
+RSA-129 + 512/1024/2048/4096-bit input: plan and actual one-tile CPU search PASS (not factorization success)
+Checkpoint incomplete-tail recovery, resume, settings mismatch rejection: PASS
+UBSan CPU E2E + wide arithmetic tests: PASS
+Bazel/Windows/NVRTC/GPU device execution: NOT RUN (Bazel, NVRTC and GPU unavailable here)
+GPU performance: NOT MEASURED
+Lean recheck / new implementation proof: NOT RUN
+See test_logs/ for commands' output. Legacy v0.2.7 validation in TEST_RESULTS_V027.txt.
+NVRTC smoke host binary build: PASS (actual NVRTC not run)

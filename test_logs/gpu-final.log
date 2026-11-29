@@ -1,0 +1,52 @@
+N_bits=13 degree=3 m=20 coefficients=11,2,0,1, backend=CPU
+B=40 lp=100 k=2 width=128 height=16 tiles=32 q=0 q-range=0:0
+tile=0 q=0:0 limbs=1 points=2048 residual_candidates=751 rejected=405 gpu_cofactor_sides=0 cpu_cofactor_sides=1502 verified=160 total=160 backend_seconds=0.000414653 audit_verify_seconds=0.0015323
+filter: 159 rows, rank=55 dependencies=64
+seconds=0.00294092
+factor 97 83
+N_bits=14 degree=3 m=21 coefficients=8,12,2,1, backend=CPU
+B=40 lp=100 k=2 width=128 height=16 tiles=32 q=0 q-range=0:0
+tile=0 q=0:0 limbs=1 points=2048 residual_candidates=750 rejected=375 gpu_cofactor_sides=0 cpu_cofactor_sides=1500 verified=53 total=53 backend_seconds=0.000405239 audit_verify_seconds=0.00132294
+filter: 43 rows, rank=33 dependencies=10
+seconds=0.00208903
+factor 101 103
+N_bits=13 degree=3 m=20 coefficients=11,2,0,1, backend=CPU
+B=40 lp=100 k=2 width=128 height=16 tiles=32 q=11 q-range=0:0
+tile=0 q=11:0 limbs=1 points=2048 residual_candidates=196 rejected=190 gpu_cofactor_sides=0 cpu_cofactor_sides=392 verified=27 total=27 backend_seconds=0.000305168 audit_verify_seconds=0.000641785
+tile=1 q=11:3 limbs=1 points=2048 residual_candidates=96 rejected=102 gpu_cofactor_sides=0 cpu_cofactor_sides=192 verified=12 total=39 backend_seconds=0.000169806 audit_verify_seconds=0.000348003
+filter: 23 rows, rank=23 dependencies=0
+tile=2 q=11:8 limbs=1 points=2048 residual_candidates=356 rejected=294 gpu_cofactor_sides=0 cpu_cofactor_sides=712 verified=50 total=89 backend_seconds=0.00041287 audit_verify_seconds=0.000997219
+filter: 86 rows, rank=51 dependencies=35
+seconds=0.00404951
+factor 83 97
+N_bits=20 degree=3 m=100 coefficients=17,21,2,1, backend=CPU
+B=70 lp=200 k=2 width=128 height=16 tiles=32 q=0 q-range=0:0
+tile=0 q=0:0 limbs=1 points=2048 residual_candidates=957 rejected=296 gpu_cofactor_sides=0 cpu_cofactor_sides=1914 verified=104 total=104 backend_seconds=0.000481914 audit_verify_seconds=0.00170169
+filter: 85 rows, rank=59 dependencies=26
+seconds=0.00297746
+factor 1009 1013
+N_bits=27 degree=3 m=464 coefficients=95,102,1,1, backend=CPU
+B=100 lp=300 k=2 width=256 height=32 tiles=32 q=0 q-range=0:0
+tile=0 q=0:0 limbs=1 points=8192 residual_candidates=2028 rejected=1517 gpu_cofactor_sides=0 cpu_cofactor_sides=4056 verified=103 total=103 backend_seconds=0.00169599 audit_verify_seconds=0.00328633
+filter: 92 rows, rank=80 dependencies=12
+seconds=0.00640177
+factor 10007 10009
+N_bits=13 degree=5 m=6 coefficients=5,3,1,1,0,1, backend=CPU
+B=100 lp=300 k=2 width=256 height=32 tiles=32 q=0 q-range=0:0
+tile=0 q=0:0 limbs=2 points=8192 residual_candidates=687 rejected=615 gpu_cofactor_sides=0 cpu_cofactor_sides=1374 verified=86 total=86 backend_seconds=0.0014471 audit_verify_seconds=0.00175924
+filter: 61 rows, rank=53 dependencies=8
+seconds=0.00390315
+factor 83 97
+N_bits=14 degree=5 m=6 coefficients=5,5,0,0,2,1, backend=CPU
+B=100 lp=300 k=2 width=256 height=32 tiles=32 q=0 q-range=0:0
+tile=0 q=0:0 limbs=2 points=8192 residual_candidates=503 rejected=521 gpu_cofactor_sides=0 cpu_cofactor_sides=1006 verified=68 total=68 backend_seconds=0.0013201 audit_verify_seconds=0.00132074
+filter: 25 rows, rank=25 dependencies=0
+tile=1 q=0:0 limbs=2 points=8192 residual_candidates=133 rejected=281 gpu_cofactor_sides=0 cpu_cofactor_sides=266 verified=8 total=76 backend_seconds=0.00116234 audit_verify_seconds=0.000341574
+filter: 48 rows, rank=48 dependencies=0
+tile=2 q=0:0 limbs=2 points=8192 residual_candidates=36 rejected=116 gpu_cofactor_sides=0 cpu_cofactor_sides=72 verified=2 total=78 backend_seconds=0.00181976 audit_verify_seconds=0.000227262
+filter: 50 rows, rank=50 dependencies=0
+tile=3 q=0:0 limbs=2 points=8192 residual_candidates=21 rejected=50 gpu_cofactor_sides=0 cpu_cofactor_sides=42 verified=1 total=79 backend_seconds=0.00131117 audit_verify_seconds=0.000162644
+filter: 53 rows, rank=52 dependencies=1
+seconds=0.009073
+factor 103 101
+7 end-to-end tests OK

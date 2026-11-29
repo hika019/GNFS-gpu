@@ -12,7 +12,7 @@ cc_library(
     name = "core",
     copts = CXX17,
     srcs = ["src/cpu.cpp"],
-    hdrs = ["src/core.hpp"],
+    hdrs = ["src/core.hpp", "src/wide.hpp", "src/limbs.hpp"],
 )
 
 cc_library(
@@ -85,4 +85,36 @@ cc_test(
     env = {"CUDA_CACHE_DISABLE": "1"},
     size = "medium",
     timeout = "moderate",
+)
+
+cc_test(
+    name = "wide_unit",
+    srcs = ["tests/wide_unit.cpp"],
+    copts = CXX17 + ["-UNDEBUG"],
+    deps = [":core", "@boost.multiprecision"],
+)
+
+py_test(
+    name = "scale_cpu",
+    srcs = ["tests/scale.py"],
+    main = "tests/scale.py",
+    deps = ["@rules_python//python/runfiles"],
+    args = ["$(rlocationpath :gnfs_cpu)"],
+    data = [":gnfs_cpu"],
+    size = "large",
+    timeout = "long",
+    python_version = "3.12",
+)
+
+py_test(
+    name = "scale_gpu",
+    srcs = ["tests/scale.py"],
+    main = "tests/scale.py",
+    deps = ["@rules_python//python/runfiles"],
+    args = ["$(rlocationpath :gnfs)", "--gpu"],
+    data = [":gnfs"],
+    tags = ["manual", "requires-gpu", "no-remote-exec", "no-cache"],
+    size = "large",
+    timeout = "long",
+    python_version = "3.12",
 )

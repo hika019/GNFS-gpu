@@ -1,5 +1,6 @@
 #include "core.hpp"
 #include "driver.hpp"
+#include "wide.hpp"
 #include "device_source.hpp"
 #include <algorithm>
 #include <type_traits>
@@ -32,15 +33,54 @@ Driver::Driver(){
 }
 static Driver& driver(){static Driver d;return d;}
 #define CK(x) driver().check(driver().x,#x)
-template<class T> struct Dev{CUdeviceptr p=0;size_t n;explicit Dev(size_t n_):n(n_){if(n)CK(cuMemAlloc_v2(&p,n*sizeof(T)));}~Dev(){if(p){driver().cuCtxSynchronize();driver().cuMemFree_v2(p);}}Dev(const Dev&)=delete;void upload(const T* a){if(n)CK(cuMemcpyHtoD_v2(p,a,n*sizeof(T)));}void zero(){if(n)CK(cuMemsetD8_v2(p,0,n*sizeof(T)));}T get(size_t i){T a;CK(cuMemcpyDtoH_v2(&a,p+i*sizeof(T),sizeof(T)));return a;}};
+template<class T> struct Dev{CUdeviceptr p=0;size_t n;explicit Dev(size_t n_):n(n_){if(n>SIZE_MAX/sizeof(T))throw std::runtime_error("device allocation size overflow");if(n)CK(cuMemAlloc_v2(&p,n*sizeof(T)));}~Dev(){if(p){driver().cuCtxSynchronize();driver().cuMemFree_v2(p);}}void release(){if(p){CK(cuCtxSynchronize());CK(cuMemFree_v2(p));p=0;n=0;}}Dev(const Dev&)=delete;void upload(const T* a){if(n)CK(cuMemcpyHtoD_v2(p,a,n*sizeof(T)));}void zero(){if(n)CK(cuMemsetD8_v2(p,0,n*sizeof(T)));}T get(size_t i){T a;CK(cuMemcpyDtoH_v2(&a,p+i*sizeof(T),sizeof(T)));return a;}};
 constexpr int BLOCK=128;
 inline int grid(U n){return int((n+BLOCK-1)/BLOCK);}
 #define K(name,n,...) driver().launch(#name,grid(n),BLOCK,__VA_ARGS__)
-template<class T> void scan(CUdeviceptr in,CUdeviceptr out,V n){if(!n)return;Dev<T> a(n),b(n);CK(cuMemcpyDtoD_v2(a.p,in,n*sizeof(T)));for(V s=1;s<n;s*=2){driver().launch(sizeof(T)==8?"scan_step64":"scan_step32",grid(n),BLOCK,a.p,b.p,n,s);std::swap(a.p,b.p);}CK(cuMemsetD8_v2(out,0,sizeof(T)));if(n>1)CK(cuMemcpyDtoD_v2(out+sizeof(T),a.p,(n-1)*sizeof(T)));}
-static void sort(CUdeviceptr k,CUdeviceptr v,CUdeviceptr ko,CUdeviceptr vo,V n){V total=1;while(total<n)total*=2;Dev<V> a(total),b(total);K(pad_pairs,total,k,v,a.p,b.p,n,total);for(V stage=2;stage<=total;stage*=2)for(V j=stage/2;j;j/=2)K(bitonic,total,a.p,b.p,total,j,stage);CK(cuMemcpyDtoD_v2(ko,a.p,n*sizeof(V)));CK(cuMemcpyDtoD_v2(vo,b.p,n*sizeof(V)));}
-static void events(CUdeviceptr e,V ne,Tile t,CUdeviceptr rank,CUdeviceptr score,CUdeviceptr results,V nc,int side){if(!ne)return;U tasks=U(ne)*t.h;if(tasks>=INT_MAX)throw std::runtime_error("task cap");Dev<U> cnt(tasks+1),off(tasks+1);cnt.zero();K(count_rows,tasks,e,ne,t,rank,cnt.p);scan<U>(cnt.p,off.p,int(tasks+1));U n=off.get(tasks);if(!n)return;if(n>INT_MAX||n>U(32)*1024*1024)throw std::runtime_error("event cap: reduce tile height or --batch");Dev<V> k(n),v(n),ko(n),vo(n);K(emit,tasks,e,ne,t,rank,off.p,k.p,v.p);sort(k.p,v.p,ko.p,vo.p,int(n));if(rank){Dev<V> begin(nc),end(nc);begin.zero();end.zero();K(index_events,n,ko.p,V(n),begin.p,end.p);K(trial,nc,results,nc,side,vo.p,begin.p,end.p);}else{K(reduce_scores,n,ko.p,vo.p,V(n),score);}}
-Batch gpu_batch(Poly f,Tile t,const std::array<std::vector<Entry>,2>& es,Options o){Batch b;V n=t.w*t.h;b.points=n;Dev<V> s0(n),s1(n);CUdeviceptr scores[]={s0.p,s1.p};std::array<std::vector<Entry>,2> large;for(int s=0;s<2;s++){std::vector<Entry> small;for(auto e:es[s])((e.mod<=o.small)?small:large[s]).push_back(e);Dev<Entry> d(small.size());d.upload(small.data());K(direct,n,d.p,V(small.size()),t,scores[s]);for(size_t i=0;i<large[s].size();i+=o.batch){V count=V(std::min<size_t>(o.batch,large[s].size()-i));Dev<Entry> e(count);e.upload(large[s].data()+i);events(e.p,count,t,CUdeviceptr(0),scores[s],CUdeviceptr(0),0,s);}if(o.audit){std::vector<V> got(n);CK(cuMemcpyDtoH_v2(got.data(),scores[s],n*sizeof(V)));for(V i=0;i<n;i++){V ref=0;for(auto e:es[s])if(hit(e,t,i))ref+=e.weight;if(ref!=got[i])throw std::runtime_error("GPU score mismatch");}}}
-Dev<V> mark(n+1),off(n+1),rank(n);mark.zero();K(flags,n,f,t,s0.p,s1.p,o,mark.p);scan<V>(mark.p,off.p,int(n+1));V nc=off.get(n);b.candidates=nc;if(!nc)return b;Dev<Result> r(nc);r.zero();K(pack,n,f,t,mark.p,off.p,rank.p,r.p);for(int s=0;s<2;s++)for(size_t i=0;i<es[s].size();i+=o.batch){V count=V(std::min<size_t>(o.batch,es[s].size()-i));Dev<Entry> e(count);e.upload(es[s].data()+i);events(e.p,count,t,rank.p,CUdeviceptr(0),r.p,nc,s);}
-K(classification,2*nc,r.p,nc,o);for(int stage=0;stage<2;stage++){Dev<V> m(2*nc+1),sc(2*nc+1),q(2*nc);m.zero();K(queue_flags,2*nc,r.p,nc,m.p);scan<V>(m.p,sc.p,int(2*nc+1));V count=sc.get(2*nc);if(count){K(queue_pack,2*nc,m.p,sc.p,nc,q.p);K(cofactor,count,r.p,q.p,count,o,stage==1);}}
-Dev<V> om(nc+1),oo(nc+1),stats(2);om.zero();stats.zero();K(output_flags,nc,r.p,nc,om.p,stats.p,o.audit);scan<V>(om.p,oo.p,int(nc+1));V count=oo.get(nc);b.unresolved=stats.get(0);b.overflow=stats.get(1);if(count){Dev<Result> out(count);K(output_pack,nc,r.p,nc,om.p,oo.p,out.p);b.results.resize(count);CK(cuMemcpyDtoH_v2(b.results.data(),out.p,count*sizeof(Result)));}return b;}
+template<class T> void scan(CUdeviceptr in,CUdeviceptr out,V n){if(!n)return;V blocks=V(grid(n));Dev<T> totals(blocks);driver().launch(sizeof(T)==8?"scan_block64":"scan_block32",blocks,BLOCK,in,out,totals.p,n);if(blocks>1){Dev<T> offsets(blocks);scan<T>(totals.p,offsets.p,blocks);driver().launch(sizeof(T)==8?"scan_add64":"scan_add32",blocks,BLOCK,out,offsets.p,n);}}
+static WideBatch gpu_wide_chunk(Tile t,const std::array<std::vector<Entry>,2>& es,Options o,WideSpec sp,const std::vector<V>& coeff,const std::vector<V>& signs,const std::vector<V>& bound){
+ WideBatch b;V n=t.w*t.h;b.points=n;V L=sp.limbs;
+ Dev<U> s0(n),s1(n);s0.zero();s1.zero();CUdeviceptr score[]={s0.p,s1.p};
+ for(int side=0;side<2;side++){
+   std::vector<Entry> small,large;for(auto e:es[side])(e.mod<=o.small?small:large).push_back(e);
+   if(!small.empty()){Dev<Entry> d(small.size());d.upload(small.data());K(wide_direct,n,d.p,V(small.size()),t,score[side]);}
+   if(!large.empty()){if(large.size()>UINT32_MAX)throw std::runtime_error("factor base exceeds entry index representation");Dev<Entry> d(large.size());d.upload(large.data());U tasks=U(large.size())*t.h;U batch=std::min<U>(U(o.batch)*t.h,U(1)<<27);for(U base=0;base<tasks;){U count=std::min(tasks-base,batch);K(wide_score,count,d.p,V(large.size()),t,base,count,score[side]);base+=count;}}
+ }
+ Dev<V> co(coeff.size()),sg(signs.size()),bd(bound.size()),norms(size_t(n)*2*L),scratch(size_t(n)*2*L),mark(n+1),off(n+1),error(1);co.upload(coeff.data());sg.upload(signs.data());bd.upload(bound.data());mark.zero();error.zero();
+ K(wide_norms,n,t,sp,co.p,sg.p,s0.p,s1.p,o,norms.p,scratch.p,mark.p,error.p);if(error.get(0))throw std::logic_error("GPU limb bound overflow");s0.release();s1.release();scratch.release();co.release();sg.release();error.release();scan<V>(mark.p,off.p,n+1);V nc=off.get(n);if(!nc)return b;
+ Dev<Candidate> cs(nc);Dev<V> res(size_t(nc)*2*L);K(wide_pack,n,t,L,mark.p,off.p,norms.p,cs.p,res.p);
+ Dev<V> rank(n);K(wide_rank,n,n,mark.p,off.p,rank.p);norms.release();mark.release();off.release();
+ for(int side=0;side<2;side++){
+   if(es[side].empty())continue;
+   if(es[side].size()>UINT32_MAX)throw std::runtime_error("factor base exceeds entry index representation");
+   Dev<Entry> d(es[side].size());d.upload(es[side].data());U tasks=U(es[side].size())*t.h;
+   Dev<U> cnt(nc+1),idx(nc+1);cnt.zero();
+   for(U base=0;base<tasks;){U count=std::min<U>(tasks-base,U(1)<<27);K(wide_hit_count,count,d.p,t,base,count,rank.p,cnt.p);base+=count;}
+   scan<U>(cnt.p,idx.p,nc+1);U hits=idx.get(nc);if(!hits)continue;
+   if(hits>SIZE_MAX/sizeof(V))throw std::runtime_error("resieve CSR size overflow; reduce tile dimensions");
+   Dev<V> primes(static_cast<size_t>(hits));cnt.zero();
+   for(U base=0;base<tasks;){U count=std::min<U>(tasks-base,U(1)<<27);K(wide_hit_emit,count,d.p,t,base,count,rank.p,idx.p,cnt.p,primes.p);base+=count;}
+   K(wide_strip_csr,nc,L,nc,res.p,side,idx.p,primes.p);
+ }
+ rank.release();Dev<V> m(nc+1),o2(nc+1);m.zero();K(wide_filter,nc,nc,L,res.p,bd.p,m.p);scan<V>(m.p,o2.p,nc+1);V no=o2.get(nc);b.rejected=nc-no;if(!no)return b;Dev<Candidate> out(no);Dev<V> ores(size_t(no)*2*L);K(wide_output,nc,nc,L,m.p,o2.p,cs.p,res.p,out.p,ores.p);cs.release();res.release();m.release();o2.release();bd.release();b.candidates.resize(no);b.residuals.resize(size_t(no)*2*L);CK(cuMemcpyDtoH_v2(b.candidates.data(),out.p,no*sizeof(Candidate)));CK(cuMemcpyDtoH_v2(b.residuals.data(),ores.p,b.residuals.size()*sizeof(V)));
+ // Residuals are bounded by lp^k, independent of the original N size. Default k=2
+ // and uint32 lp imply a 64-bit bound. Wider sides remain exact CPU fallback.
+ b.factor_stride=std::min<V>(o.k,64);Dev<V> statuses(size_t(no)*2),fac(size_t(no)*2*b.factor_stride);fac.zero();
+ K(wide_cofactor,U(no)*2,no,L,ores.p,out.p,o,b.factor_stride,statuses.p,fac.p);
+ b.factor_status.resize(size_t(no)*2);b.factors.resize(size_t(no)*2*b.factor_stride);
+ CK(cuMemcpyDtoH_v2(b.factor_status.data(),statuses.p,b.factor_status.size()*sizeof(V)));if(!b.factors.empty())CK(cuMemcpyDtoH_v2(b.factors.data(),fac.p,b.factors.size()*sizeof(V)));
+ return b;
+}
+// Split only when CUDA reports allocation exhaustion. Row splitting preserves
+// row-major candidate order and logical tile coordinates; at h=1 split columns.
+WideBatch gpu_wide_batch(Tile t,const std::array<std::vector<Entry>,2>& es,Options o,WideSpec sp,const std::vector<V>& coeff,const std::vector<V>& signs,const std::vector<V>& bound){
+ try{return gpu_wide_chunk(t,es,o,sp,coeff,signs,bound);}catch(const CudaError& e){if(e.code!=2||(t.h==1&&t.w==1))throw;}
+ Tile left=t,right=t;V offset;
+ if(t.h>1){left.h=t.h/2;right.h=t.h-left.h;right.j0+=left.h;offset=left.h*t.w;}
+ else{left.w=t.w/2;right.w=t.w-left.w;right.lo+=left.w;offset=left.w;}
+ auto a=gpu_wide_batch(left,es,o,sp,coeff,signs,bound),b=gpu_wide_batch(right,es,o,sp,coeff,signs,bound);
+ for(auto& c:b.candidates)c.pos+=offset;
+ a.points+=b.points;a.rejected+=b.rejected;a.candidates.insert(a.candidates.end(),b.candidates.begin(),b.candidates.end());a.residuals.insert(a.residuals.end(),b.residuals.begin(),b.residuals.end());a.factor_status.insert(a.factor_status.end(),b.factor_status.begin(),b.factor_status.end());a.factors.insert(a.factors.end(),b.factors.begin(),b.factors.end());a.factor_stride=std::max(a.factor_stride,b.factor_stride);return a;
+}
+
 }

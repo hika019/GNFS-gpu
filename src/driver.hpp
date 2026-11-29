@@ -50,6 +50,7 @@ struct Library{
 // Compile the real GNFS device source without creating a CUDA context.
 std::vector<char> compile_device_code(int major,int minor);
 using CUdeviceptr=unsigned long long;using Handle=void*;
+struct CudaError: std::runtime_error { int code; CudaError(int r,const std::string& s):std::runtime_error(s),code(r){} };
 struct Driver {
 #ifdef _WIN32
  Library lib{L"nvcuda.dll"};
@@ -59,7 +60,7 @@ struct Driver {
 #define API(name,signature) using name##_t=int(CUDA_CALL*)signature; name##_t name=lib.sym<name##_t>(#name)
  API(cuInit,(unsigned)); API(cuDeviceGet,(int*,int)); API(cuDeviceGetAttribute,(int*,int,int)); API(cuDevicePrimaryCtxRetain,(Handle*,int)); API(cuDevicePrimaryCtxRelease_v2,(int)); API(cuCtxSetCurrent,(Handle)); API(cuModuleLoadData,(Handle*,const void*)); API(cuModuleUnload,(Handle)); API(cuModuleGetFunction,(Handle*,Handle,const char*)); API(cuMemAlloc_v2,(CUdeviceptr*,size_t)); API(cuMemFree_v2,(CUdeviceptr)); API(cuMemcpyHtoD_v2,(CUdeviceptr,const void*,size_t)); API(cuMemcpyDtoH_v2,(void*,CUdeviceptr,size_t)); API(cuMemcpyDtoD_v2,(CUdeviceptr,CUdeviceptr,size_t)); API(cuMemsetD8_v2,(CUdeviceptr,unsigned char,size_t)); API(cuLaunchKernel,(Handle,unsigned,unsigned,unsigned,unsigned,unsigned,unsigned,unsigned,Handle,void**,void**)); API(cuCtxSynchronize,()); API(cuGetErrorString,(int,const char**));
 #undef API
- void check(int r,const char* n){if(r){const char* s=nullptr;cuGetErrorString(r,&s);throw std::runtime_error(std::string(n)+": "+(s?s:std::to_string(r)));}}
+ void check(int r,const char* n){if(r){const char* s=nullptr;cuGetErrorString(r,&s);throw CudaError(r,std::string(n)+": "+(s?s:std::to_string(r)));}}
  int dev=0;Handle ctx=nullptr,module=nullptr;
  Driver(); ~Driver(){if(module)cuModuleUnload(module);if(ctx){cuCtxSetCurrent(nullptr);cuDevicePrimaryCtxRelease_v2(dev);}}
  template<class... A>void launch(const char* name,unsigned blocks,unsigned threads,A... args){if(!blocks)return;Handle f=nullptr;check(cuModuleGetFunction(&f,module,name),name);void* params[]={static_cast<void*>(&args)...};check(cuLaunchKernel(f,blocks,1,1,threads,1,1,0,nullptr,params,nullptr),name);}

@@ -46,31 +46,67 @@ struct XZ{U x,z;};
 HD inline XZ dbl(XZ p,U a24,U n){U u=add(p.x,p.z,n),v=sub(p.x,p.z,n);u=mul(u,u,n);v=mul(v,v,n);U d=sub(u,v,n);return {mul(u,v,n),mul(d,add(v,mul(a24,d,n),n),n)};}
 HD inline XZ diffadd(XZ p,XZ q,XZ d,U n){U a=mul(add(p.x,p.z,n),sub(q.x,q.z,n),n),b=mul(sub(p.x,p.z,n),add(q.x,q.z,n),n);U s=add(a,b,n),t=sub(a,b,n);return {mul(d.z,mul(s,s,n),n),mul(d.x,mul(t,t,n),n)};}
 HD inline XZ ladder(XZ p,U k,U a24,U n){if(k==1)return p;XZ a=p,b=dbl(p,a24,n);int bit=63;while(bit>0&&!(k&(U(1)<<bit)))--bit;for(--bit;bit>=0;--bit){XZ c=diffadd(a,b,p,n);if(k&(U(1)<<bit)){a=c;b=dbl(b,a24,n);}else{b=c;a=dbl(a,a24,n);}}return a;}
-HD inline U ecm(U n,U sigma,V B){if(!(n&1))return 2;U s=sigma%n,u=sub(mul(s,s,n),5%n,n),v=mul(4%n,s,n);XZ p{mul(mul(u,u,n),u,n),mul(mul(v,v,n),v,n)};U t=sub(v,u,n),num=mul(mul(mul(t,t,n),t,n),add(mul(3%n,u,n),v,n),n),den=mul(16%n,mul(p.x,v,n),n),g;U di=inv(den,n,g);if(g>1)return g<n?g:0;U a24=mul(num,di,n);for(V q=2;q<=B;q++)if(prime(q)){U power=q;while(power<=B/q)power*=q;p=ladder(p,power,a24,n);g=gcd(p.z,n);if(g>1)return g<n?g:0;}return 0;}
+HD inline U ecm(U n,U sigma,V B){if(!(n&1))return 2;U s=sigma%n,u=sub(mul(s,s,n),5%n,n),v=mul(4%n,s,n);XZ p{mul(mul(u,u,n),u,n),mul(mul(v,v,n),v,n)};U t=sub(v,u,n),num=mul(mul(mul(t,t,n),t,n),add(mul(3%n,u,n),v,n),n),den=mul(16%n,mul(p.x,v,n),n),g;U di=inv(den,n,g);if(g>1)return g<n?g:0;U a24=mul(num,di,n);for(U q=2;q<=B;q++)if(prime(q)){U power=q;while(power<=B/q)power*=q;p=ladder(p,power,a24,n);g=gcd(p.z,n);if(g>1)return g<n?g:0;}return 0;}
 HD inline void split_stage(Side &s,Options o,bool use_ecm,U seed){if(s.status)return;U stack[MAXF],out[MAXF];int top=1,count=0;stack[0]=s.rem;while(top){U n=stack[--top];if(n==1)continue;if(prime(n)){if(n>o.lp||s.size-s.small+count>=o.k){s.status=2;return;}out[count++]=n;continue;}U d=0;for(V j=0;j<(use_ecm?o.curves:4)&&!d;j++)d=use_ecm?ecm(n,6+seed%100000+17*j,o.ecm_b1):rho(n,seed+2*j,o.rho);if(d<=1||d>=n||n%d){if(use_ecm)s.status=3;return;}if(top+2>MAXF){s.status=3;return;}stack[top++]=d;stack[top++]=n/d;}for(int i=0;i<count;i++)if(!append(s,out[i],o))return;s.status=1;}
 
 static_assert(sizeof(Poly)==40 && sizeof(Tile)==56 && sizeof(Entry)==32 && sizeof(Candidate)==24 && sizeof(Side)==544 && sizeof(Result)==1112 && sizeof(Options)==36, "device ABI mismatch");
-extern "C" __global__ void direct(const Entry* e,V ne,Tile t,V* scores){V x=blockIdx.x*blockDim.x+threadIdx.x;if(x>=t.w*t.h)return;V s=0;for(V j=0;j<ne;j++)if(hit(e[j],t,x))s+=e[j].weight;scores[x]=s;}
-// Count, exclusive scan, emit. When rank!=nullptr, resieve only compacted points.
-extern "C" __global__ void count_rows(const Entry* e,V ne,Tile t,const V* rank,U* cnt){V id=blockIdx.x*blockDim.x+threadIdx.x;if(id>=ne*t.h)return;V y=id%t.h;Row r=row(e[id/t.h],t,y);U c=0;if(!rank)c=r.count;else for(V k=0;k<r.count;k++)if(rank[y*t.w+r.first+k*r.step]!=UINT32_MAX)++c;cnt[id]=c;}
-extern "C" __global__ void emit(const Entry* e,V ne,Tile t,const V* rank,const U* off,V* keys,V* vals){V id=blockIdx.x*blockDim.x+threadIdx.x;if(id>=ne*t.h)return;V y=id%t.h;Entry v=e[id/t.h];Row r=row(v,t,y);U j=off[id];for(V k=0;k<r.count;k++){V pos=y*t.w+r.first+k*r.step;if(rank&&rank[pos]==UINT32_MAX)continue;keys[j]=rank?rank[pos]:pos;vals[j]=rank?v.p:v.weight;++j;}}
-extern "C" __global__ void scatter_scores(const V* keys,const V* sums,const V* n,V* scores){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<*n)scores[keys[i]]+=sums[i];}
-extern "C" __global__ void flags(Poly f,Tile t,const V* s0,const V* s1,Options o,V* mark){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<t.w*t.h)mark[i]=keep(f,t,i,s0[i],s1[i],o);}
-extern "C" __global__ void pack(Poly f,Tile t,const V* mark,const V* scan,V* rank,Result* r){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=t.w*t.h)return;rank[i]=mark[i]?scan[i]:UINT32_MAX;if(mark[i]){Result& x=r[scan[i]];x.c=point(t,i);init(x.s[0],f,x.c,0);init(x.s[1],f,x.c,1);}}
-extern "C" __global__ void index_events(const V* keys,V n,V* begin,V* end){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=n)return;V k=keys[i];if(!i||keys[i-1]!=k)begin[k]=i;if(i+1==n||keys[i+1]!=k)end[k]=i+1;}
-extern "C" __global__ void trial(Result* r,V n,int side,const V* p,const V* begin,const V* end){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=n)return;Side& s=r[i].s[side];for(V j=begin[i];j<end[i];j++)strip(s,p[j]);}
-extern "C" __global__ void classification(Result* r,V n,Options o){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<2*n)classify(r[i/2].s[i%2],o);}
-extern "C" __global__ void queue_flags(Result* r,V n,V* marks){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<2*n)marks[i]=r[i/2].s[i%2].status==0;}
-extern "C" __global__ void queue_pack(const V* m,const V* sc,V n,V* q){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<2*n&&m[i])q[sc[i]]=i;}
-extern "C" __global__ void cofactor(Result* r,const V* q,V n,Options o,bool ecm_stage){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n){V k=q[i];split_stage(r[k/2].s[k%2],o,ecm_stage,r[k/2].c.pos+31*(k%2)+1);}}
-extern "C" __global__ void output_flags(const Result* r,V n,V* m,V* stats,bool audit){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=n)return;V a=r[i].s[0].status,b=r[i].s[1].status;V u=(a==3)+(b==3),v=(a==4)+(b==4);if(u)atomicAdd(stats,u);if(v)atomicAdd(stats+1,v);m[i]=audit||((a==1||a==4)&&(b==1||b==4));}
-extern "C" __global__ void output_pack(const Result* r,V n,const V* m,const V* off,Result* out){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n&&m[i])out[off[i]]=r[i];}
 
-extern "C" __global__ void scan_step32(const V* in,V* out,V n,V stride){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n)out[i]=in[i]+(i>=stride?in[i-stride]:0);}
-extern "C" __global__ void scan_step64(const U* in,U* out,V n,V stride){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n)out[i]=in[i]+(i>=stride?in[i-stride]:0);}
-extern "C" __global__ void pad_pairs(const V* k,const V* v,V* ko,V* vo,V n,V total){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<total){ko[i]=i<n?k[i]:UINT32_MAX;vo[i]=i<n?v[i]:0;}}
-extern "C" __global__ void bitonic(V* k,V* v,V n,V j,V stage){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=n)return;V other=i^j;if(other<=i)return;bool up=(i&stage)==0;if((up&&k[i]>k[other])||(!up&&k[i]<k[other])){V t=k[i];k[i]=k[other];k[other]=t;t=v[i];v[i]=v[other];v[other]=t;}}
-extern "C" __global__ void reduce_scores(const V* keys,const V* vals,V n,V* scores){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=n||(i&&keys[i-1]==keys[i]))return;V sum=0,k=keys[i];for(V j=i;j<n&&keys[j]==k;++j)sum+=vals[j];scores[k]+=sum;}
+// Shared by CPU tests and the NVRTC source. All arrays have L little-endian limbs.
+
+HD inline void wz(V* a,V L){for(V i=0;i<L;i++)a[i]=0;}
+HD inline bool wzero(const V* a,V L){for(V i=0;i<L;i++)if(a[i])return false;return true;}
+HD inline void wcopy(V* a,const V* b,V L){for(V i=0;i<L;i++)a[i]=b[i];}
+HD inline int wcmp(const V* a,const V* b,V L){for(V i=L;i--;)if(a[i]!=b[i])return a[i]<b[i]?-1:1;return 0;}
+HD inline bool wadd(V* a,const V* b,V L){U c=0;for(V i=0;i<L;i++){U t=U(a[i])+b[i]+c;a[i]=V(t);c=t>>32;}return c!=0;}
+HD inline void wsub(V* a,const V* b,V L){U borrow=0;for(V i=0;i<L;i++){U x=a[i],y=U(b[i])+borrow;a[i]=V(x-y);borrow=x<y;}}
+HD inline bool wmul(V* a,U m,V L){U carry=0;if(m<=UINT32_MAX){for(V i=0;i<L;i++){U x=U(a[i])*m+carry;a[i]=V(x);carry=x>>32;}return carry!=0;}for(V i=0;i<L;i++){U x=a[i];U lo=x*V(m)+(carry&UINT32_MAX);U hi=x*(m>>32)+(carry>>32)+(lo>>32);a[i]=V(lo);carry=hi;}return carry!=0;}
+HD inline V wrem(const V* a,V p,V L){while(L&&!a[L-1])--L;U r=0;for(V i=L;i--;)r=((r<<32)|a[i])%p;return V(r);}
+HD inline void wdiv(V* a,V p,V L){while(L&&!a[L-1])--L;U r=0;for(V i=L;i--;){U x=(r<<32)|a[i];a[i]=V(x/p);r=x%p;}}
+HD inline U wfloorbits(const V* a,V L){for(V i=L;i--;)if(a[i]){V x=a[i];U k=0;while(x>>=1)++k;return U(i)*32+k;}return 0;}
+// abs homogeneous norm, with separate positive/negative accumulators.
+// No cancellation or intermediate growth can overflow the host-proven bound.
+HD inline bool wnorm(V* out,V* neg,V* temp,const V* co,const V* signs,V degree,V L,I a,I b){wz(out,L);wz(neg,L);for(V i=0;i<=degree;i++){wcopy(temp,co+U(i)*L,L);for(V j=0;j<i;j++)if(wmul(temp,mag(a),L))return false;for(V j=i;j<degree;j++)if(wmul(temp,mag(b),L))return false;bool minus=(signs[i]!=0)^((a<0)&&(i&1))^((b<0)&&((degree-i)&1));if(wadd(minus?neg:out,temp,L))return false;}if(wcmp(out,neg,L)<0){wsub(neg,out,L);wcopy(out,neg,L);}else wsub(out,neg,L);return true;}
+
+struct WideSpec { V limbs, degree; };
+// Exclusive scan: each block scans its own 128 elements, then host recursively scans block totals.
+template<class T> __device__ void scan_block(const T* in,T* out,T* totals,V n,T* a){
+ V lane=threadIdx.x,i=blockIdx.x*blockDim.x+lane;
+ a[lane]=i<n?in[i]:0;__syncthreads();
+ for(V step=1;step<blockDim.x;step*=2){V k=(lane+1)*2*step-1;if(k<blockDim.x)a[k]+=a[k-step];__syncthreads();}
+ if(lane==0){totals[blockIdx.x]=a[blockDim.x-1];a[blockDim.x-1]=0;}__syncthreads();
+ for(V step=blockDim.x/2;step;step/=2){V k=(lane+1)*2*step-1;if(k<blockDim.x){T x=a[k-step];a[k-step]=a[k];a[k]+=x;}__syncthreads();}
+ if(i<n)out[i]=a[lane];
+}
+extern "C" __global__ void scan_block32(const V* in,V* out,V* totals,V n){__shared__ V a[128];scan_block(in,out,totals,n,a);}
+extern "C" __global__ void scan_block64(const U* in,U* out,U* totals,V n){__shared__ U a[128];scan_block(in,out,totals,n,a);}
+extern "C" __global__ void scan_add32(V* out,const V* off,V n){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n)out[i]+=off[blockIdx.x];}
+extern "C" __global__ void scan_add64(U* out,const U* off,V n){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n)out[i]+=off[blockIdx.x];}
+// inside namespace gnfs in generated NVRTC source
+extern "C" __global__ void wide_direct(const Entry* es,V ne,Tile t,U* score){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=t.w*t.h)return;U v=0;for(V j=0;j<ne;j++)if(hit(es[j],t,i))v+=es[j].weight;score[i]=v;}
+extern "C" __global__ void wide_score(const Entry* es,V ne,Tile t,U base,U count,U* score){U id=U(blockIdx.x)*blockDim.x+threadIdx.x;if(id>=count)return;id+=base;V y=V(id%t.h);Entry e=es[id/t.h];Row r=row(e,t,y);for(V k=0;k<r.count;k++){V pos=y*t.w+r.first+k*r.step;atomicAdd((unsigned long long*)(score+pos),U(e.weight));}}
+extern "C" __global__ void wide_norms(Tile t,WideSpec sp,const V* co,const V* signs,const U* s0,const U* s1,Options o,V* norms,V* scratch,V* mark,V* error){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=t.w*t.h)return;Candidate c=point(t,i);if(c.b<=0||gcd(mag(c.a),mag(c.b))!=1)return;V L=sp.limbs;V* n0=norms+U(i)*2*L;V* n1=n0+L;V* neg=scratch+U(i)*2*L;V* tmp=neg+L;U margin=U(o.k)*weight(o.lp)+U(o.slack)+128;
+ if(!wnorm(n0,neg,tmp,co,signs,1,L,c.a,c.b)){atomicExch(error,1);return;}
+ if(wzero(n0,L)||(!o.all&&s0[i]+margin<44*wfloorbits(n0,L)))return;
+ if(!wnorm(n1,neg,tmp,co+U(2)*L,signs+2,sp.degree,L,c.a,c.b)){atomicExch(error,1);return;}
+ if(wzero(n1,L))return;mark[i]=o.all||s1[i]+margin>=44*wfloorbits(n1,L);}
+
+extern "C" __global__ void wide_pack(Tile t,V L,const V* mark,const V* off,const V* norms,Candidate* cs,V* residuals){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=t.w*t.h||!mark[i])return;V k=off[i];cs[k]=point(t,i);wcopy(residuals+U(k)*2*L,norms+U(i)*2*L,2*L);}
+extern "C" __global__ void wide_rank(V n,const V* mark,const V* off,V* rank){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n)rank[i]=mark[i]?off[i]:UINT32_MAX;}
+extern "C" __global__ void wide_hit_count(const Entry* es,Tile t,U base,U count,const V* rank,U* cnt){U id=U(blockIdx.x)*blockDim.x+threadIdx.x;if(id>=count)return;id+=base;V y=V(id%t.h);Row r=row(es[id/t.h],t,y);for(V k=0;k<r.count;k++){V j=rank[y*t.w+r.first+k*r.step];if(j!=UINT32_MAX)atomicAdd((unsigned long long*)(cnt+j),1ULL);}}
+extern "C" __global__ void wide_hit_emit(const Entry* es,Tile t,U base,U count,const V* rank,const U* off,U* cursor,V* primes){U id=U(blockIdx.x)*blockDim.x+threadIdx.x;if(id>=count)return;id+=base;V y=V(id%t.h);Entry e=es[id/t.h];Row r=row(e,t,y);for(V k=0;k<r.count;k++){V j=rank[y*t.w+r.first+k*r.step];if(j!=UINT32_MAX){U z=atomicAdd((unsigned long long*)(cursor+j),1ULL);primes[off[j]+z]=e.p;}}}
+extern "C" __global__ void wide_strip_csr(V L,V nc,V* residuals,int side,const U* off,const V* primes){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc)return;V* n=residuals+(U(i)*2+side)*L;for(U j=off[i];j<off[i+1];j++){V p=primes[j];while(!wrem(n,p,L))wdiv(n,p,L);}}
+extern "C" __global__ void wide_filter(V nc,V L,const V* res,const V* bound,V* mark){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<nc)mark[i]=wcmp(res+U(i)*2*L,bound,L)<=0&&wcmp(res+(U(i)*2+1)*L,bound,L)<=0;}
+extern "C" __global__ void wide_output(V nc,V L,const V* mark,const V* off,const Candidate* cs,const V* res,Candidate* out,V* outres){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc||!mark[i])return;V k=off[i];out[k]=cs[i];wcopy(outres+U(k)*2*L,res+U(i)*2*L,2*L);}
+
+extern "C" __global__ void wide_cofactor(V nc,V L,const V* residuals,const Candidate* cs,Options o,V stride,V* status,V* factors){
+ V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=2*nc)return;const V* r=residuals+U(i)*L;
+ for(V j=2;j<L;j++)if(r[j]){status[i]=UINT32_MAX;return;}
+ U n=r[0];if(L>1)n|=U(r[1])<<32;
+ Side s{};s.rem=n;classify(s,o);U seed=U(cs[i/2].pos)+31*(i%2)+1;
+ if(!s.status)split_stage(s,o,false,seed);if(!s.status)split_stage(s,o,true,seed);
+ if(s.status!=1||s.size>stride){status[i]=UINT32_MAX;return;}
+ status[i]=s.size;for(V j=0;j<s.size;j++)factors[U(i)*stride+j]=V(s.factors[j]);
+}
 
 }
 )GNFS";
