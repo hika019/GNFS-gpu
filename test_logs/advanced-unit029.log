@@ -1,0 +1,4 @@
+50000 Montgomery/high-half differential tests OK
+50000 sparse floor-sum + 10000 lattice pullback tests OK
+ECM stage-2 continuation test OK
+1000 sparse filtering / dependency rank and reconstruction tests OK

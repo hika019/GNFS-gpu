@@ -58,3 +58,8 @@ Desktop.ini
 # Local long-running search checkpoints
 *.journal
 *.checkpoint
+
+# v0.2.9 local relation shards / optional NVRTC cache
+*.rels
+*.rels.tmp
+*.cubin-cache

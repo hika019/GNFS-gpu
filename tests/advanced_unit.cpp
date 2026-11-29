@@ -1,0 +1,21 @@
+#include "src/core.hpp"
+#include "src/filter.hpp"
+#include <boost/multiprecision/cpp_int.hpp>
+#include <random>
+#include <cassert>
+#include <iostream>
+using namespace gnfs;
+using Big=boost::multiprecision::cpp_int;
+struct R {std::vector<std::string> odd;};
+static unsigned rank64(const std::vector<U>& a){U p[64]{};unsigned r=0;for(U x:a){for(unsigned j=0;j<64&&x;j++)if(x&(U(1)<<j)){if(!p[j]){p[j]=x;++r;break;}x^=p[j];}}return r;}
+int main(){std::mt19937_64 rng(29);
+ for(int i=0;i<50000;i++){U a=rng(),b=rng(),n=rng()|1;if(n==1)n=3;if(i%17==0)n=UINT64_MAX;if(i%19==0)n=3;Big prod=Big(a)*b;assert(high_mul(a,b)==(prod>>64).convert_to<U>());Mont64 m(n);assert(m.dec(m.enc(a))==a%n);assert(m.dec(m.prod(m.enc(a),m.enc(b)))==(prod%n).convert_to<U>());assert(m.dec(m.pow(m.enc(a),V(b)))==powmod(a%n,V(b),n));}
+ std::cout<<"50000 Montgomery/high-half differential tests OK\n";
+ for(int i=0;i<50000;i++){V m=2+V(rng()%(UINT32_MAX-1)),w=1+V(rng()%std::min<V>(m-1,500)),h=1+V(rng()%300);SparseRows s{m,rng()%m,rng()%m,w,h};std::vector<V> ref;for(V y=0;y<h;y++)if((s.a*y+s.b)%m<w)ref.push_back(y);assert(sparse_prefix(s,h)==ref.size());V lo=0;for(U k=0;k<ref.size();k++){V y=sparse_select(s,k,lo);assert(y==ref[k]);lo=y+1;}V n=V(rng()%h);U sum=0;for(V j=0;j<n;j++)sum+=(s.a*j+s.b)/m;assert(floor_sum(n,m,s.a,s.b)==sum);}
+ // Full pullback equivalence, including negative origins and sparse prime sizes.
+ for(int i=0;i<10000;i++){V m=257+V(rng()%100000),w=1+V(rng()%32),h=64+V(rng()%128);Tile t{1,0,0,1,I(rng()%10000)-5000,I(rng()%10000)-5000,w,h};Entry e{m,m,0,1,m,V(rng()%m),1,V(rng()%m)};if(w>=m)continue;auto s=sparse_rows(e,t);std::vector<V> ref;for(V y=0;y<h;y++)if(row(e,t,y).count)ref.push_back(y);assert(sparse_prefix(s,h)==ref.size());for(U k=0;k<ref.size();k++)assert(sparse_select(s,k,0)==ref[k]);}
+ std::cout<<"50000 sparse floor-sum + 10000 lattice pullback tests OK\n";
+ bool stage2=false;for(U a:{101ULL,103ULL,107ULL,109ULL,113ULL,127ULL})for(U b:{131ULL,137ULL,139ULL,149ULL,151ULL})for(U sigma=6;sigma<40&&!stage2;sigma++){U n=a*b;if(!ecm(n,sigma,5)){U d=ecm(n,sigma,5,50);if(d>1&&d<n){assert(n%d==0);stage2=true;}}}assert(stage2);std::cout<<"ECM stage-2 continuation test OK\n";
+ for(int t=0;t<1000;t++){unsigned n=1+rng()%64,c=1+rng()%64;std::vector<R> rs(n);std::vector<U> mat(n);for(unsigned i=0;i<n;i++)for(unsigned j=0;j<c;j++)if(rng()%7==0){rs[i].odd.push_back(std::to_string(j));mat[i]|=U(1)<<j;}auto deps=dependencies(rs,0,false);assert(deps.size()==n-rank64(mat));std::vector<U> dv;for(auto& ids:deps){U x=0,v=0;for(auto i:ids){assert(i<n);x^=mat[i];v^=U(1)<<i;}assert(x==0&&v);dv.push_back(v);}assert(rank64(dv)==deps.size());}
+ std::cout<<"1000 sparse filtering / dependency rank and reconstruction tests OK\n";
+}

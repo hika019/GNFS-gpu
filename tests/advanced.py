@@ -1,0 +1,46 @@
+"""CADO polynomial pair, exact raw certificates, resumable shard and sparse GPU path."""
+import argparse, subprocess, tempfile, math
+from pathlib import Path
+p=argparse.ArgumentParser();p.add_argument('binary');p.add_argument('--cpu',action='store_true');args=p.parse_args()
+binary=Path(args.binary)
+if not binary.is_file():
+    from python.runfiles import runfiles
+    binary=Path(runfiles.Create().Rlocation(args.binary))
+binary=binary.resolve()
+def run(n,*opts,rc=0):
+    cmd=[str(binary),str(n),*(['--cpu'] if args.cpu else ['--audit']),*map(str,opts)]
+    r=subprocess.run(cmd,text=True,capture_output=True,timeout=180);print(r.stderr,end='');print(r.stdout,end='');assert r.returncode==rc,(cmd,r.returncode);return r
+
+def factor(n,r):
+    tag,a,b=r.stdout.strip().split();assert tag=='factor' and 1<int(a)<n and int(a)*int(b)==n
+
+def isprime(n):
+    return n>=2 and all(n%i for i in range(2,math.isqrt(n)+1))
+with tempfile.TemporaryDirectory() as temp:
+    temp=Path(temp)
+    cases=[(10763,-13,2,[-5,3,-1,5]),(1014077,-25,2,[-3,5,-1,-5,3])]
+    for n,y0,y1,c in cases:
+        poly=temp/f'{n}.poly';poly.write_text(f'n: {n}\nY0: {y0}\nY1: {y1}\nskew: 1\n'+''.join(f'c{i}: {x}\n' for i,x in enumerate(c)))
+        base=['--poly-file',poly,'--B',100,'--lp',300,'--width',256,'--height',32,'--tiles',32]
+        factor(n,run(n,*base))
+        out=temp/f'{n}.rels';opts=['--poly-file',poly,'--B',100,'--lp',300,'--width',64,'--height',16,'--sieve-only','--relation-dir',out,'--all']
+        run(n,*opts,'--tiles',2)
+        saved=(out/'tile-0.rels').read_bytes();time=(out/'tile-0.rels').stat().st_mtime_ns
+        run(n,*opts,'--tiles',3)
+        assert saved==(out/'tile-0.rels').read_bytes() and time==(out/'tile-0.rels').stat().st_mtime_ns
+        count=0
+        for shard in out.glob('tile-*.rels'):
+            for line in shard.read_text().splitlines():
+                if line.startswith('#'):continue
+                ab,rf,af=line.split(':');a,b=map(int,ab.split(','));assert b>0 and math.gcd(a,b)==1
+                for v,norm in [(rf,y1*a+y0*b),(af,sum(x*a**i*b**(len(c)-1-i) for i,x in enumerate(c)))]:
+                    ps=[int(x,16) for x in v.split(',') if x];assert all(isprime(x) for x in ps);assert math.prod(ps)==abs(norm),(line,norm)
+                count+=1
+        assert count>0
+        print(f'nonmonic degree {len(c)-1}: {count} exact raw relations + resume OK')
+        run(n,*opts,'--tiles',3,'--height',17,rc=2)
+    # Exercise sparse congruence path: step > 8*w and >= w*h/2, h>=64.
+    # GPU mode uses --audit to compare the sparse kernel with the exhaustive CPU rows.
+    out=temp/'sparse';r=run(100160063,'--B',10000,'--lp',20000,'--width',32,'--height',128,'--tiles',2,'--all','--sieve-only','--relation-dir',out)
+    assert len(list(out.glob('tile-*.rels')))==2
+print('advanced integration tests OK')

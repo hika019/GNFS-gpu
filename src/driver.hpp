@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 #include <stdexcept>
+#include <unordered_map>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -48,7 +49,7 @@ struct Library{
  Library(const Library&)=delete;
 };
 // Compile the real GNFS device source without creating a CUDA context.
-std::vector<char> compile_device_code(int major,int minor);
+std::vector<char> compile_device_code(int major,int minor,bool cache=false);
 using CUdeviceptr=unsigned long long;using Handle=void*;
 struct CudaError: std::runtime_error { int code; CudaError(int r,const std::string& s):std::runtime_error(s),code(r){} };
 struct Driver {
@@ -61,8 +62,8 @@ struct Driver {
  API(cuInit,(unsigned)); API(cuDeviceGet,(int*,int)); API(cuDeviceGetAttribute,(int*,int,int)); API(cuDevicePrimaryCtxRetain,(Handle*,int)); API(cuDevicePrimaryCtxRelease_v2,(int)); API(cuCtxSetCurrent,(Handle)); API(cuModuleLoadData,(Handle*,const void*)); API(cuModuleUnload,(Handle)); API(cuModuleGetFunction,(Handle*,Handle,const char*)); API(cuMemAlloc_v2,(CUdeviceptr*,size_t)); API(cuMemFree_v2,(CUdeviceptr)); API(cuMemcpyHtoD_v2,(CUdeviceptr,const void*,size_t)); API(cuMemcpyDtoH_v2,(void*,CUdeviceptr,size_t)); API(cuMemcpyDtoD_v2,(CUdeviceptr,CUdeviceptr,size_t)); API(cuMemsetD8_v2,(CUdeviceptr,unsigned char,size_t)); API(cuLaunchKernel,(Handle,unsigned,unsigned,unsigned,unsigned,unsigned,unsigned,unsigned,Handle,void**,void**)); API(cuCtxSynchronize,()); API(cuGetErrorString,(int,const char**));
 #undef API
  void check(int r,const char* n){if(r){const char* s=nullptr;cuGetErrorString(r,&s);throw CudaError(r,std::string(n)+": "+(s?s:std::to_string(r)));}}
- int dev=0;Handle ctx=nullptr,module=nullptr;
+ int dev=0;Handle ctx=nullptr,module=nullptr;std::unordered_map<std::string,Handle> kernels;
  Driver(); ~Driver(){if(module)cuModuleUnload(module);if(ctx){cuCtxSetCurrent(nullptr);cuDevicePrimaryCtxRelease_v2(dev);}}
- template<class... A>void launch(const char* name,unsigned blocks,unsigned threads,A... args){if(!blocks)return;Handle f=nullptr;check(cuModuleGetFunction(&f,module,name),name);void* params[]={static_cast<void*>(&args)...};check(cuLaunchKernel(f,blocks,1,1,threads,1,1,0,nullptr,params,nullptr),name);}
+ template<class... A>void launch(const char* name,unsigned blocks,unsigned threads,A... args){if(!blocks)return;auto i=kernels.find(name);Handle f=nullptr;if(i==kernels.end()){check(cuModuleGetFunction(&f,module,name),name);kernels.emplace(name,f);}else f=i->second;void* params[]={static_cast<void*>(&args)...};check(cuLaunchKernel(f,blocks,1,1,threads,1,1,0,nullptr,params,nullptr),name);}
 };
 }

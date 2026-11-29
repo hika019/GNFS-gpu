@@ -1,1 +1,0 @@
-exports_files(["rules_cuda_windows_static.patch"])

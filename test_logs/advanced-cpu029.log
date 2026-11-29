@@ -1,0 +1,48 @@
+N_bits=14 degree=3 m=5388 Y0=-13 Y1=2 skew_log2=0 coefficients=-5,3,-1,5, backend=CPU
+B=100 lp=300 k=2 width=256 height=32 tiles=32 q=0 q-range=0:0
+tile=0 q=0:0 limbs=1 points=8192 residual_candidates=2931 rejected=1271 gpu_cofactor_sides=0 gpu_rejected_sides=0 cpu_cofactor_sides=5862 verified=150 total=150 backend_seconds=0.00177975 audit_verify_seconds=0.00482288
+filter: 110 rows, singleton_removed=22 degree2_merged=18 reduced_rank=65 dependencies=45
+seconds=0.0102265
+factor 47 229
+N_bits=14 degree=3 m=5388 Y0=-13 Y1=2 skew_log2=0 coefficients=-5,3,-1,5, backend=CPU
+B=100 lp=300 k=2 width=64 height=16 tiles=2 q=0 q-range=0:0
+tile=0 q=0:0 limbs=1 points=1024 residual_candidates=609 rejected=25 gpu_cofactor_sides=0 gpu_rejected_sides=0 cpu_cofactor_sides=1218 verified=240 total=240 backend_seconds=0.000244139 audit_verify_seconds=0.00170062
+tile=1 q=0:0 limbs=1 points=1024 residual_candidates=585 rejected=59 gpu_cofactor_sides=0 gpu_rejected_sides=0 cpu_cofactor_sides=1170 verified=147 total=387 backend_seconds=0.000318952 audit_verify_seconds=0.00174076
+sieve-only: new relations=387
+N_bits=14 degree=3 m=5388 Y0=-13 Y1=2 skew_log2=0 coefficients=-5,3,-1,5, backend=CPU
+B=100 lp=300 k=2 width=64 height=16 tiles=3 q=0 q-range=0:0
+tile=2 q=0:0 limbs=1 points=1024 residual_candidates=445 rejected=173 gpu_cofactor_sides=0 gpu_rejected_sides=0 cpu_cofactor_sides=890 verified=56 total=56 backend_seconds=0.000244649 audit_verify_seconds=0.00134757
+sieve-only: new relations=56
+nonmonic degree 3: 443 exact raw relations + resume OK
+N_bits=14 degree=3 m=5388 Y0=-13 Y1=2 skew_log2=0 coefficients=-5,3,-1,5, backend=CPU
+B=100 lp=300 k=2 width=64 height=17 tiles=3 q=0 q-range=0:0
+error: relation directory settings mismatch
+N_bits=20 degree=4 m=507051 Y0=-25 Y1=2 skew_log2=0 coefficients=-3,5,-1,-5,3, backend=CPU
+B=100 lp=300 k=2 width=256 height=32 tiles=32 q=0 q-range=0:0
+tile=0 q=0:0 limbs=2 points=8192 residual_candidates=1266 rejected=990 gpu_cofactor_sides=0 gpu_rejected_sides=0 cpu_cofactor_sides=2532 verified=79 total=79 backend_seconds=0.00165743 audit_verify_seconds=0.0019535
+filter: 0 rows, singleton_removed=44 degree2_merged=35 reduced_rank=0 dependencies=0
+tile=1 q=0:0 limbs=2 points=8192 residual_candidates=835 rejected=982 gpu_cofactor_sides=0 gpu_rejected_sides=0 cpu_cofactor_sides=1670 verified=15 total=94 backend_seconds=0.00146978 audit_verify_seconds=0.00108228
+filter: 49 rows, singleton_removed=25 degree2_merged=20 reduced_rank=49 dependencies=0
+tile=2 q=0:0 limbs=2 points=8192 residual_candidates=529 rejected=762 gpu_cofactor_sides=0 gpu_rejected_sides=0 cpu_cofactor_sides=1058 verified=10 total=104 backend_seconds=0.00139961 audit_verify_seconds=0.00074152
+filter: 63 rows, singleton_removed=20 degree2_merged=21 reduced_rank=55 dependencies=8
+seconds=0.0107636
+factor 239 4243
+N_bits=20 degree=4 m=507051 Y0=-25 Y1=2 skew_log2=0 coefficients=-3,5,-1,-5,3, backend=CPU
+B=100 lp=300 k=2 width=64 height=16 tiles=2 q=0 q-range=0:0
+tile=0 q=0:0 limbs=1 points=1024 residual_candidates=455 rejected=179 gpu_cofactor_sides=0 gpu_rejected_sides=0 cpu_cofactor_sides=910 verified=119 total=119 backend_seconds=0.000249767 audit_verify_seconds=0.00141134
+tile=1 q=0:0 limbs=1 points=1024 residual_candidates=332 rejected=312 gpu_cofactor_sides=0 gpu_rejected_sides=0 cpu_cofactor_sides=664 verified=26 total=145 backend_seconds=0.00024502 audit_verify_seconds=0.000843464
+sieve-only: new relations=145
+N_bits=20 degree=4 m=507051 Y0=-25 Y1=2 skew_log2=0 coefficients=-3,5,-1,-5,3, backend=CPU
+B=100 lp=300 k=2 width=64 height=16 tiles=3 q=0 q-range=0:0
+tile=2 q=0:0 limbs=1 points=1024 residual_candidates=181 rejected=437 gpu_cofactor_sides=0 gpu_rejected_sides=0 cpu_cofactor_sides=362 verified=17 total=17 backend_seconds=0.000249036 audit_verify_seconds=0.00061592
+sieve-only: new relations=17
+nonmonic degree 4: 162 exact raw relations + resume OK
+N_bits=20 degree=4 m=507051 Y0=-25 Y1=2 skew_log2=0 coefficients=-3,5,-1,-5,3, backend=CPU
+B=100 lp=300 k=2 width=64 height=17 tiles=3 q=0 q-range=0:0
+error: relation directory settings mismatch
+N_bits=27 degree=3 m=464 Y0=-464 Y1=1 skew_log2=0 coefficients=95,102,1,1, backend=CPU
+B=10000 lp=20000 k=2 width=32 height=128 tiles=2 q=0 q-range=0:0
+tile=0 q=0:0 limbs=1 points=4096 residual_candidates=2469 rejected=0 gpu_cofactor_sides=0 gpu_rejected_sides=0 cpu_cofactor_sides=4938 verified=757 total=757 backend_seconds=0.00761378 audit_verify_seconds=0.0118086
+tile=1 q=0:0 limbs=1 points=4096 residual_candidates=2028 rejected=424 gpu_cofactor_sides=0 gpu_rejected_sides=0 cpu_cofactor_sides=4056 verified=281 total=1038 backend_seconds=0.00739464 audit_verify_seconds=0.00998481
+sieve-only: new relations=1038
+advanced integration tests OK

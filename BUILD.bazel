@@ -12,7 +12,7 @@ cc_library(
     name = "core",
     copts = CXX17,
     srcs = ["src/cpu.cpp"],
-    hdrs = ["src/core.hpp", "src/wide.hpp", "src/limbs.hpp"],
+    hdrs = ["src/core.hpp", "src/wide.hpp", "src/limbs.hpp", "src/filter.hpp"],
 )
 
 cc_library(
@@ -116,5 +116,37 @@ py_test(
     tags = ["manual", "requires-gpu", "no-remote-exec", "no-cache"],
     size = "large",
     timeout = "long",
+    python_version = "3.12",
+)
+
+cc_test(
+    name = "advanced_unit",
+    srcs = ["tests/advanced_unit.cpp"],
+    copts = CXX17 + ["-UNDEBUG"],
+    deps = [":core", "@boost.multiprecision"],
+)
+
+py_test(
+    name = "advanced_cpu",
+    srcs = ["tests/advanced.py"],
+    main = "tests/advanced.py",
+    deps = ["@rules_python//python/runfiles"],
+    args = ["$(rlocationpath :gnfs_cpu)", "--cpu"],
+    data = [":gnfs_cpu"],
+    size = "large",
+    timeout = "long",
+    python_version = "3.12",
+)
+
+py_test(
+    name = "advanced_gpu",
+    srcs = ["tests/advanced.py"],
+    main = "tests/advanced.py",
+    deps = ["@rules_python//python/runfiles"],
+    args = ["$(rlocationpath :gnfs)"],
+    data = [":gnfs"],
+    size = "large",
+    timeout = "long",
+    tags = ["manual", "requires-gpu", "no-remote-exec", "no-cache"],
     python_version = "3.12",
 )

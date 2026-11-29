@@ -1,97 +1,89 @@
-# GNFS CUDA v0.2.8 — 任意精度ノルム / NVRTC / Driver API
+# GNFS CUDA / NVRTC v0.2.9
 
-研究用GNFS実装。入力を36桁に制限する検査を廃止し、CPUの任意精度整数とGPUの動的32-bit limb配列を使用する。RSA-129以上の整数も入力・探索できる設計だが、**RSA-129以上の因数分解完走は未検証**。本版は実用規模GNFSを完成させたものではない。
+実験的な GPU GNFS。v0.2.8 を拡張し、CADO-NFS の classic polynomial 形式、非モニック・偶数次数、Relation シャード、疎合同式列挙、Montgomery 64-bit、degree-2 merge を実装した。RSA-129 以上の入力は受理できるが、RSA-129 の完走は未実証。CADO-NFS と同等の完成度・性能を主張するものではない。
 
-## ビルドとテスト
+## ビルド
 
-Windows x64 / Linux x64・ARM64を想定。Bazel 8.5.0（Bazelisk推奨）とNVIDIA Driverが必要。LLVM/MinGWまたはLinux toolchain、Boost、Python、NVRTC 13.0.88（CUDA 13.0.2）はBazelが取得する。MSVC、nvcc、システムのCUDA Toolkitは不要。NVIDIA DLL自体がVC Redistributableを要求する場合はある。v0.2.7で成立したNVRTC DLLロード方式を維持している。
+Windows x64 / Linux x64 / Linux ARM64 を想定。Bazelisk（Bazel 8.5.0）と NVIDIA ドライバを用意する。LLVM/MinGW-w64、Linux sysroot、Boost、Python、NVRTC 13.0.2 は Bzlmod / repository_rule で取得する。MSVC、nvcc、システムの CUDA Toolkit は不要。v0.2.8 と同じ依存関係を使う。
 
 ```sh
-bazel test //:unit //:wide_unit //:cpu_e2e //:scale_cpu --test_output=all
+bazel test //:unit //:wide_unit //:advanced_unit //:cpu_e2e //:scale_cpu //:advanced_cpu --test_output=all
+bazel build //:gnfs
 bazel test //:nvrtc_smoke --test_output=all
-bazel test //:gpu_e2e --test_output=all
-bazel test //:scale_gpu --test_output=all
-bazel run //:gnfs -- 100160063 --B 100 --lp 300 --audit
+bazel test //:gpu_e2e //:scale_gpu //:advanced_gpu --test_output=all
 ```
 
-GPUはデバイス0からCompute Capabilityを検出する。旧`--config=ada`等は互換用で不要。CPU専用バイナリは `bazel run //:gnfs_cpu -- 100160063 --cpu`。新しいGPUコードは実機・NVRTC未検証。`nvrtc_smoke`でまず実デバイスソースのコンパイルを切り分ける。
+CPU のみで実行する場合は `bazel run //:gnfs_cpu -- 100160063 --cpu`。GPU は `bazel run //:gnfs -- 100160063`。`--audit` は GPU と CPU の独立した行列挙・残余・候補座標・resieve CSR を照合する。性能計測では外す。`--config=ada` 等は後方互換の別名で、実際の SM は実行時検出する。
 
-## RSA-129を使う
+実機で最初に `advanced_gpu` を実行すること。新規 CUDA カーネルの NVRTC コンパイル・実行はこの配布物の作成環境では未検証。
 
-探索計画（多項式・limb幅を計算するが、ふるいも因数分解も行わない）：
+## 多項式と入力
+
+N は十進任意精度整数。`--degree` は 3 以上の偶数/奇数。既定の次数、B、lp は初期ヒューリスティックであり、CADO のチューニング済みパラメータではない。大入力で B/q を省略すると special-q の範囲を `[max(2,B/2),lp]` とする。`--auto-q` は B を指定した場合にも有効。`--q 0` は従来の通常格子。
+
+内部選択では大入力に対し balanced base-m 候補を生成し、係数のサイズと小素数の affine root count からなる近似スコアで順位付けする。`--poly-keep` は評価する既約性証人付き候補数、`--poly-attempts` と `--poly-primes` は探索予算。これは Kleinjung polyselect や正確な Murphy E ではない。
+
+CADO-NFS の classic `n:`, `Y0:`, `Y1:`, `c0:` ... `cd:`, `skew:` ファイルを読み込める。`--poly-file` で指定し、共通根の合同式と primitive polynomial を検証する。`poly0`/`poly1` 形式は未対応。スキューは最も近い 2 の冪へ丸め、special-q 格子の Gauss reduction に利用する。`--write-poly` で内部選択多項式を同形式で保存する。ファイル指定には絶対パスを推奨（Bazel run の作業ディレクトリ対策）。
 
 ```sh
-bazel run //:gnfs -- 114381625757888867669235779976146612010218296721242362562561842935706935245733897830597123563958705058989075147599290026879543541 --plan
+bazel run //:gnfs -- 100160063 --plan --write-poly /absolute/path/job.poly
+bazel run //:gnfs -- 100160063 --poly-file /absolute/path/job.poly --audit
 ```
 
-GPUで1タイルを試す（**完走用パラメータではない**）：
+非モニック f の leading coefficient を C として、平方根処理は β=Cα、H(T)=C^(d-1) f(T/C) のモニックモデルを使う。合理側 g=Y1 a+Y0 b に対し、依存集合の個数を偶数にする列を追加し、平方根に (C/Y1)^(count/2) mod N の補正を適用する。偶数次数を含む有限体 Tonelli–Shanks と p-adic lifting の後で、厳密な平方および平方合同・GCD を検証する。
 
-```sh
-bazel run //:gnfs -- 114381625757888867669235779976146612010218296721242362562561842935706935245733897830597123563958705058989075147599290026879543541 --tiles 1 --audit
-```
+ネイティブの平方根は inert prime witness が得られる多項式に限定される。leading coefficient と交わる代数側 norm または b、分岐素数に関する関係式は保守的に除外する。一般の素イデアル分解を実装したわけではない。raw export はこの内部制限を適用せず、両ノルムの完全な因数分解を証明書として出力する。
 
-探索パラメータを指定する例（RSA-129向け最適値ではなく探索の出発点）：
+## ディスクベースの GPU relation collection
 
-```sh
-bazel run //:gnfs -- 114381625757888867669235779976146612010218296721242362562561842935706935245733897830597123563958705058989075147599290026879543541 --B 50000 --lp 1000000 --degree 5 --width 2048 --height 128 --q-min 50021 --q-max 60000 --q-tiles 16 --tiles 100 --checkpoint rsa129.journal
-```
+`--sieve-only --relation-dir <dir>` は、各タイルを `tile-<index>.rels` として出力する。`manifest.txt` で設定を照合し、完了ファイルのあるタイルをスキップする。書き込み完了後に同一ディレクトリ内で rename する。ネイティブ LA を実行せず、全 Relation の RAM 保持を避ける（1 タイルのみ）。同一ディレクトリへの複数プロセスの同時書き込みは非対応。別 q 範囲の仕事は別ディレクトリに分ける。電源断に対する fsync 保証はない。
 
-長時間探索時はチェックポイントを**絶対パス**で指定することを推奨する。次回は同じ設定で `--tiles` を増やすか `--tiles 0` として再開する。`--tiles` は開始からの累計上限で、`0` はタイル数に制限を置かない（special-q範囲指定時は範囲の終端で停止）。終了コード1は探索予算内で非自明因数を得られなかった状態であり、入力桁数による拒否とは異なる。成功時は `factor p q`、内部エラーは終了コード2。
+出力形式は GGNFS/CADO 系の `a,b:rational_hex_factors:algebraic_hex_factors`。a,b は十進、素因子は十六進で、重複を含む完全なリスト。各 norm をホストで厳密に計算し、素因子の積と一致することを確認してから出力する。CADO-NFS のスクリプトには `tasks.sieve.import` があるが、外部作成 relation ファイルは公式にサポート対象外で、追加のメタデータを要求する場合がある。本版は CADO の `las` の drop-in replacement ではない。CADO の実機 import、renumber、purge、merge、BWC、sqrt は未検証。CADO ソースは同梱していない。
 
-## v0.2.8 の設計
+ネイティブの end-to-end モードは旧版と同様に `--checkpoint <file>` で再開できる。ただし内部フォーマットを v0.2.9 に更新しており旧版の journal を混用しない。`--tiles 0` は無制限、q 範囲がある場合はその範囲が尽きるまで。
 
-- 入力・多項式係数・m・CPUノルム・平方根はBoost cpp_int。固定36桁上限、固定3次多項式、固定10000 Relation上限を現行パスから削除。
-- 次数は入力ビット数から3/5/7/9を選ぶ初期ヒューリスティック。`--degree`で任意の奇数次数（3以上、型・メモリの制約内）を指定できる。base-mのモニック多項式と既約性の証人（inert prime）を探索。選択予算内に発見できなければ失敗する。Murphy Eやskew最適化、一般の非モニック多項式は未対応。
-- GPUノルムはタイルの座標上界 M と係数から絶対値上界を計算し、必要なlimb数をタイルごとに決める。項ごとの正負の絶対値和を別々に計算するため、中間値の上界も含む。CPU参照と同じlimb演算。オーバーフローはエラーとして検出する。
-- 小法は点ごとのgather、大法は合同式のヒット列挙と64-bit整数atomic加算。全イベントのbitonic sortを廃止。
-- 128-thread block内Blelloch exclusive scanとブロック和の再帰scan。旧グローバルHillis–Steele scanを置換。計算量は O(n log n) から O(n) work に改善（GPU上の実測速度は未測定）。
-- 有理側ノルム・閾値で棄却できる点について代数側ノルムを評価しない。一般化されたノルム演算で32-bit scalar multiplyの高速経路と高位ゼロlimbの除外（除算・剰余）を追加。
-- Compactした候補に対してresieveのヒット数を計数し、scanでCSR領域を割り当て、atomicでprimeを格納。候補×全因子基底の二重ループやイベントのソートを省く。
-- 残余は両側で lp^k 以下かを厳密に検査してcompact。64-bit以内の残余はGPU Miller–Rabin、Pollard rho、ECM stage 1で処理。k=2かつlpがuint32であれば上界lp²は64-bitに収まるため、大きなNでもノルム幅と残余幅は別に扱える。GPUが未解決の残余または64-bit超の残余はCPUに渡す。64-bit超のCPU経路は多倍長Pollard rho（多倍長ECM未実装）。CPUで素数性・因子の積・素イデアル根・平方合同を再検証し、誤った因数を返さないようにする。
-- GPU allocation失敗（CUDA_ERROR_OUT_OF_MEMORY）時は論理タイルを行方向、必要なら列方向に二分し、再実行する。使い終わった大きなバッファも早期解放する。ただし因子基底や1点に必要なメモリが不足する場合はエラー。ホストRAMの使用量は別途制約を受ける。
-- CPU factor baseの素数列挙は分割エラトステネス篩、CPUのresieveも候補のrankからヒットを収集。GPU結果の独立した因子検証を維持する。
-- Filteringはincidence listとsingleton queueで実施（繰り返し全行走査を削減）。列IDを整数化し疎なGF(2)行消去を実行。平方根前の積を平衡product treeで計算。
-- p-adic liftingによる奇数次数の数体平方根、最後の平方合同とGCDの検査。inert primeを必要とする保守的な方式であり、一般的な大規模NFS平方根の代替ではない。
-- Special-qの単一指定と範囲指定、タイル単位の追記ジャーナル。最終行が途中で切れた場合は復旧する。設定の不一致を検出する。ジャーナルはディスク保存されるが再開時に全RelationをRAMへ読み込むため、外部記憶型のfilteringではない。プロセス同時書き込み・電源断耐久性・チェックサム・敵対的変更への保護は未実装。旧版のジャーナルとは互換性なし。
+`GNFS_GPU_DEVICE` は CUDA の ordinal（既定 0）。`GNFS_NVRTC_CACHE` にユーザー自身が管理する信頼できるディレクトリを指定すると SM・ソース・固定コンパイル設定をキーに CUBIN をキャッシュする。`nvrtc_smoke` はキャッシュを使わない。`GNFS_NVRTC` を手動設定したときはキャッシュを無効化する。複数 GPU には別プロセス・別 q 範囲を割り当てる。プロセス内の非同期 multi-GPU は未実装。
 
-## パラメータ
+## 改良内容
 
-| 引数 | 意味 |
+- 疎な合同式では floor-sum の Euclidean recurrence を使い、ヒット数の prefix から空行を飛ばす。密な合同式と係数非可逆の場合は従来の行並列列挙を維持。Franke–Kleinjung の実装そのものではない。切り替え基準はヒューリスティックであり GPU 性能未測定。
+- GPU resieve は CSR のうち最終候補の prime hit list のみを compact して転送する。ホストは厳密なノルムと素因子の積を照合し、audit で独立した再列挙も行う。候補ゼロ時は CPU の再走査を行わない。GPU definitive reject と unresolved を区別する。
+- 64-bit 残余の Miller–Rabin / Pollard rho / ECM に Montgomery 算術を使用。CUDA は `__umul64hi`、CPU は portable 32-bit 分解。`--ecm-b1` と `--ecm-b2` を指定可能。B2=0 が既定で Stage 2 無効。Stage 2 は各素数による直接 continuation で、GMP-ECM 型の BSGS 最適化はない。
+- degree-1 singleton purge と degree-2 merge を反復。履歴を XOR DAG に保持し、依存関係を元の Relation ID に厳密に戻す。残った行列は疎 Gaussian elimination。GPU Block Wiedemann は未実装。
+- 同一 q/root の合同式変換を再利用。GPU の密/疎 entry group は tile 内で sieve と resieve に再利用する。カーネルの CUfunction handle キャッシュを追加。
+
+## 主要引数
+
+|引数|意味|
 |---|---|
-| `--plan` | 入力検証・多項式選択・初期タイルのノルム幅の表示のみ |
-| `--degree` | 奇数次数（3以上） |
-| `--poly c0,c1,...,c(d-1),m` | モニック多項式を手動指定（f(m)=Nの検証あり） |
-| `--poly-attempts` | 多項式選択の試行予算（2000） |
-| `--poly-primes` | inert prime証人の探索予算（64） |
-| `--B`, `--lp`, `--k` | 因子基底・large prime上限・個数（k=2） |
-| `--power` | 素数冪リフトの法の上限（指定なしはmax(4096,B)） |
-| `--width`, `--height` | 論理タイル幅・高さ |
-| `--tiles` | 累計探索タイル数。0=無制限 |
-| `--q` | 単一special-q。0=通常格子 |
-| `--q-min`, `--q-max`, `--q-tiles` | special-q範囲、各q/rootに対する行タイル数 |
-| `--small`, `--batch` | GPU small-prime gather上限（32）、score launchのentry単位（4096） |
-| `--rho`, `--curves`, `--ecm-b1` | 残余因数分解の探索予算 |
-| `--chars` | 二次指標数（16） |
-| `--slack`, `--all` | 候補閾値余裕、または閾値を無視 |
-| `--checkpoint` | 追記式ジャーナルのパス |
-| `--la-every` | 線形代数の実行間隔（0=最後のみ） |
-| `--dependencies` | 試す依存関係数（64、0=上限なし） |
-| `--cpu`, `--audit` | CPU参照 / GPUとCPUのcompact後の残余・候補座標を照合 |
+|`--B`, `--lp`, `--k`|因子基底上限、large prime 上限、片側の最大追加素因子数（両側共通）|
+|`--width`, `--height`, `--tiles`|タイル形状と探索予算|
+|`--q`, `--q-min`, `--q-max`, `--q-tiles`|special-q/root ごとの探索|
+|`--power`, `--slack`, `--all`|Hensel lift 上限、候補閾値余裕、閾値無視|
+|`--small`, `--batch`|直接加点境界、GPU row-task バッチ|
+|`--rho`, `--curves`, `--ecm-b1`, `--ecm-b2`|残余因数分解予算|
+|`--degree`, `--poly-file`, `--write-poly`, `--poly-keep`|多項式選択/入出力|
+|`--la-every`, `--dependencies`, `--chars`|ネイティブ LA 関連|
+|`--sieve-only`, `--relation-dir`, `--checkpoint`|永続化と再開|
+|`--audit`, `--cpu`, `--plan`|照合、CPU、探索計画|
 
-初期設定はヒューリスティックであり、大規模GNFSの最適化済み設定ではない。小さいNではB=100、lp=1000、256×32、12タイル。426-bit入力ではB=50000、lp=1000000、1024×128、100タイル。探索の完全性は保証しない。`--audit`は性能測定時には外す。
+## 残存制約・完成基準
 
-ログの `limbs` は当該論理タイルの幅、`residual_candidates` は lp^k 判定後の候補、`gpu_cofactor_sides` はGPUが因子証明書を返した側の数、`cpu_cofactor_sides` はCPU経路の側の数（CPUモードではすべて）。`verified` は厳密検証を通過した新規Relation数。`backend_seconds` はタイルのバックエンド実行時間（最初のGPUタイルではNVRTC初期化も含む）、`audit_verify_seconds` はCPU audit・証明書検証・ジャーナル書き込み等の時間。GPUカーネルだけの計測ではない。
+- N に固定桁数上限はない。ただし factor base / lp / q / prime power は uint32、座標は int64、tile は scan 添字範囲に制限される。入力の大きさに応じて GPU norm limb 数を決める。64-bit を超える cofactor は CPU fallback。warp 協調多倍長 Montgomery は未実装。
+- 本格的な Kleinjung/Murphy E、side 別の lim/lpb/mfb、適応的なパラメータ最適化、bucket / Franke–Kleinjung 高性能 siever、最適化 ECM Stage 2、外部記憶 filtering、GPU Block Wiedemann、一般の number field sqrt、非同期 CUDA stream / multi-GPU は未完成。
+- 実用規模の完走は未実証。大入力を受理してノルムを計算できることと、十分な Relation が集まり因数分解に成功することは別。RSA-129 を含め、既知の因子を参照するコードはない。
+- 添付の Lean 証明は `proofs/` に保持。今回追加した floor-sum、Montgomery、非モニック平方根、履歴 DAG に新しい Lean 検証は行っていない。CPU の differential test は形式証明ではない。
 
-## 残っている制約（重要）
+## 参考資料
 
-1. 入力に固定の10進桁数制限はないが、物理メモリ・整数ライブラリの表現・処理時間に制約される。
-2. B、lp、special-q、素数冪はuint32。格子座標はint64。タイル点数は32-bit添字と両側scanのため INT_MAX/2 未満。GPU内部のlimb数はuint32で、ホストで容量を検査する。これらは明示的な型制約であり、Nの固定桁数制限とは別。
-3. 非モニック/偶数次数/高度な多項式選択、ramified prime処理、Franke–Kleinjung walker、高性能な多倍長GPU Montgomery/ECM stage 2、外部記憶型filtering、GPU Block Wiedemann、分散・multi-GPU、永続NVRTCキャッシュは未実装。とくに線形代数・平方根が本格的な大規模処理のボトルネックになり得る。
-4. GPUノルムのlimb配列はスレッドごとであり、warp協調多倍長算術やSoA配置への最適化は今後の課題。GPUが全工程の支配的な時間を占めるか、既存のGNFSより速いかは未測定。
-5. Leanの添付証明は参照仕様として保持しているが、本版の新しいlimb演算、atomic CSR、階層scan、平方根、チェックポイントを形式証明したわけではない。CPUの厳密検証とテストは形式証明の代替ではない。
+- Eric Lu / Cognition, *Factoring RSA-260* (2026-09-09): https://cognition.com/blog/factoring-rsa-260
+- Samuel J. Li, *Almost Factoring RSA-260* (2026-09-09): https://samuelj.li/blog/2026-09-09-almost-factoring-rsa260/
+- CADO-NFS: https://cado-nfs.gitlabpages.inria.fr/
+- CADO-NFS import documentation: https://github.com/cado-nfs/cado-nfs/blob/master/scripts/cadofactor/README.md
+- Msieve NFS relation interchange: https://github.com/azet/msieve/blob/master/Readme.nfs
 
-## 検証範囲
+上記の設計と公開インターフェースを参照した独自実装であり、CADO-NFS、msieve や RSA-260 の GPU 実装のソースコードは転載していない。
 
-`TEST_RESULTS.txt` と `test_logs/` を参照。LinuxでGCC直接ビルド、CPU単体・任意精度演算・7件の因数分解・RSA-129/512/1024/2048/4096-bitのplanと1タイル試験・ジャーナル再開・UBSanを実施。Bazel・Windows・NVRTC・GPU実機および性能測定は本版では未実施。ユーザーがv0.2.7で実行成功した基盤を変更していないが、新GPUカーネルは新たな実機検証が必要。
+## 検証
 
-`tools/generate_device.py` は `src/core.hpp`, `src/limbs.hpp`, `src/wide_device.cuh` から `src/device_source.hpp` を生成する。生成済みファイルを収録しているためBazelビルド前にPythonを手動起動する必要はない。`src/main_legacy.cpp`, `src/gpu_legacy.cu` は旧版の参照用で現行Bazelターゲットには含まれない。`ALGORITHM_LEGACY.md` / `README_V027.md` は旧版資料。
+`TEST_RESULTS.txt`, `test_logs/` を参照。`README_V028.md` は旧版情報。Bazel、NVRTC、GPU 実機、Windows 上でのコンパイル、CADO import、性能比較は本版の生成環境では未検証。

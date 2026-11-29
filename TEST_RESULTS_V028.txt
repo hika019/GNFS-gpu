@@ -1,0 +1,16 @@
+v0.2.8 verification, Linux container
+Compiler: g++ (Debian 14.2.0-19) 14.2.0
+CPU native C++17 build: PASS
+Legacy unit (10000 modular arithmetic tests, lattice/ECM checks): PASS
+Wide unit: 10000 arbitrary width limb arithmetic + 2500 signed norm cases, PASS
+CPU E2E: 7/7 PASS (5 cubic + 2 quintic, includes special-q)
+GPU host executable native build/link: PASS
+GPU host executable --cpu E2E: 7/7 PASS (NO GPU execution)
+RSA-129 + 512/1024/2048/4096-bit input: plan and actual one-tile CPU search PASS (not factorization success)
+Checkpoint incomplete-tail recovery, resume, settings mismatch rejection: PASS
+UBSan CPU E2E + wide arithmetic tests: PASS
+Bazel/Windows/NVRTC/GPU device execution: NOT RUN (Bazel, NVRTC and GPU unavailable here)
+GPU performance: NOT MEASURED
+Lean recheck / new implementation proof: NOT RUN
+See test_logs/ for commands' output. Legacy v0.2.7 validation in TEST_RESULTS_V027.txt.
+NVRTC smoke host binary build: PASS (actual NVRTC not run)
