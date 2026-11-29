@@ -17,6 +17,7 @@ struct Poly { I c[4]; I m; }; // monic cubic, f(m)=N
 struct Tile { I a0,a1,b0,b1,lo,j0; V w,h; };
 struct Entry { V p,mod,r,weight,step,slope,divisor,rowcoef; }; // affine pullback; step=m/gcd(A,m)
 struct Row { V first,step,count; };
+struct FBRoot { V p,mod,r,projective; }; // factor-base root (prime power modulus); uploaded once to the device
 struct Candidate { V pos; I a,b; };
 struct Side { U n,rem; U factors[MAXF]; V size,small,status; }; // 0 pending, 1 done, 2 reject, 3 unresolved, 4 overflow
 struct Result { Candidate c; Side s[2]; };
@@ -47,6 +48,10 @@ struct Mont64{U n,neg_inv,one,r2;
 HD inline bool prime(U n){if(n<2)return false; const U small[]={2,3,5,7,11,13,17,19,23,29,31,37};for(U p:small){if(n==p)return true;if(n%p==0)return false;} U d=n-1;int s=0;while(!(d&1)){d>>=1;++s;}const U bs[]={2,325,9375,28178,450775,9780504,1795265022};Mont64 m(n);U minus=n-m.one;for(U b:bs){if(b%n==0)continue;U x=m.pow(m.enc(b),d);if(x==m.one||x==minus)continue;bool ok=false;for(int j=1;j<s;j++){x=m.prod(x,x);if(x==minus){ok=true;break;}}if(!ok)return false;}return true;}
 HD inline U inv(U a,U n,U &g){U r=n,t=a%n,x=0,y=1;while(t){U q=r/t,z=r%t;r=t;t=z;U v=sub(x,mul(q%n,y,n),n);x=y;y=v;}g=r;return x;}
 HD inline Candidate point(Tile t,V pos){I i=t.lo+pos%t.w,j=t.j0+pos/t.w;return {pos,t.a0*i+t.a1*j,t.b0*i+t.b1*j};}
+// Pull a factor-base root back to the tile lattice.  Shared by the host and the
+// device so GPU-built entries are bit-identical to the CPU reference.
+HD inline V weight(U p);
+HD inline Entry make_entry(FBRoot z,Tile t,bool& ok){U m=z.mod,r=z.r;bool pr=z.projective!=0;U A=sub(mod(pr?t.b0:t.a0,m),mul(r,mod(pr?t.a0:t.b0,m),m),m),C=sub(mod(pr?t.b1:t.a1,m),mul(r,mod(pr?t.a1:t.b1,m),m),m),d=gcd(A,m),step=m/d,g=1,sl=0;if(step>1){sl=sub(0,inv(A/d,step,g),step);if(g!=1)ok=false;}return {z.p,z.mod,z.r,weight(z.p),V(step),V(sl),V(d),V(C)};}
 HD inline Row row(Entry e,Tile t,V y){U j=mod(t.j0+y,e.mod);U bj=U(e.rowcoef)*j%e.mod;if(bj%e.divisor)return {0,1,0};U p=e.step;U r=p==1?0:sub(mul(e.slope,bj/e.divisor,p),mod(t.lo,p),p);return {V(r),V(p),r>=t.w?0:V(1+(t.w-1-r)/p)};}
 // Exact Euclidean floor sum for tile-sized inputs.  n < 2^30, m <= 2^32-1,
 // a < m, b < 2m at the external call, so all products/results fit uint64.
@@ -69,6 +74,12 @@ HD inline void strip(Side &s,U p){if(s.status||p<2)return;while(s.rem%p==0){if(s
 HD inline bool append(Side &s,U p,Options o){if(p>o.lp||s.size-s.small>=o.k){s.status=2;return false;}if(s.size==MAXF){s.status=3;return false;}s.factors[s.size++]=p;return true;}
 HD inline void classify(Side &s,Options o){if(s.status)return;if(s.rem==1){s.status=1;return;}U bound=1;for(V i=0;i<o.k;i++){if(bound>UINT64_MAX/o.lp){bound=UINT64_MAX;break;}bound*=o.lp;}if(s.rem>bound){s.status=2;return;}if(prime(s.rem)){if(append(s,s.rem,o))s.status=1;}}
 HD inline U rho(U n,U seed,V budget){if(!(n&1))return 2;Mont64 m(n);U c=m.enc(seed%(n-1)+1),x=m.enc(2),y=x;for(V i=0;i<budget;i++){x=add(m.prod(x,x),c,n);y=add(m.prod(y,y),c,n);y=add(m.prod(y,y),c,n);U g=gcd(x>y?x-y:y-x,n);if(g>1)return g<n?g:0;}return 0;}
+// Brent's cycle variant with batched gcd (64 products per gcd). Expected
+// ~1.25*sqrt(p) squarings for the smallest prime p, so a budget of a few
+// sqrt(lp) splits two-large-prime cofactors almost surely.
+HD inline U brent(U n,U seed,U budget){if(!(n&1))return 2;if(n<4)return 0;Mont64 m(n);U c=m.enc(seed%(n-1)+1),y=m.enc(seed%(n-3)+2),x=y,ys=y,q=m.one,g=1,r=1,used=0;
+ while(g==1){x=y;for(U i=0;i<r;i++)y=add(m.prod(y,y),c,n);used+=r;U k=0;while(k<r&&g==1){ys=y;U lim=r-k<64?r-k:64;for(U i=0;i<lim;i++){y=add(m.prod(y,y),c,n);q=m.prod(q,x>y?x-y:y-x);}g=gcd(q,n);k+=lim;}used+=r;r*=2;if(g==1&&used>budget)return 0;}
+ if(g==n){for(U i=0;i<=r;i++){ys=add(m.prod(ys,ys),c,n);g=gcd(x>ys?x-ys:ys-x,n);if(g!=1)break;}}return g>1&&g<n?g:0;}
 struct XZ{U x,z;};
 HD inline XZ dbl(XZ p,U a24,U n){U u=add(p.x,p.z,n),v=sub(p.x,p.z,n);u=mul(u,u,n);v=mul(v,v,n);U d=sub(u,v,n);return {mul(u,v,n),mul(d,add(v,mul(a24,d,n),n),n)};}
 HD inline XZ diffadd(XZ p,XZ q,XZ d,U n){U a=mul(add(p.x,p.z,n),sub(q.x,q.z,n),n),b=mul(sub(p.x,p.z,n),add(q.x,q.z,n),n);U s=add(a,b,n),t=sub(a,b,n);return {mul(d.z,mul(s,s,n),n),mul(d.x,mul(t,t,n),n)};}
@@ -79,7 +90,7 @@ HD inline XZ mladder(XZ p,U k,U a24,const Mont64& m){if(k==1)return p;if(!k)retu
 // Stage 2 uses a direct prime continuation from the stage-1 point. Correct but
 // not the high-performance product-tree/BSGS stage 2 of GMP-ECM.
 HD inline U ecm(U n,U sigma,V B,V B2=0){if(!(n&1))return 2;Mont64 m(n);U s=m.enc(sigma),u=sub(m.prod(s,s),m.enc(5),n),v=m.prod(m.enc(4),s);XZ p{m.prod(m.prod(u,u),u),m.prod(m.prod(v,v),v)};U t=sub(v,u,n),num=m.prod(m.prod(m.prod(t,t),t),add(m.prod(m.enc(3),u),v,n)),den=m.prod(m.enc(16),m.prod(p.x,v)),g;U di=inv(m.dec(den),n,g);if(g>1)return g<n?g:0;U a24=m.prod(num,m.enc(di));for(U q=2;q<=B;q++)if(prime(q)){U power=q;while(power<=B/q)power*=q;p=mladder(p,power,a24,m);g=gcd(p.z,n);if(g>1)return g<n?g:0;}for(U q=U(B)+1;q<=B2;q++)if(prime(q)){XZ x=mladder(p,q,a24,m);g=gcd(x.z,n);if(g>1&&g<n)return g;}return 0;}
-HD inline void split_stage(Side &s,Options o,bool use_ecm,U seed){if(s.status)return;U stack[MAXF],out[MAXF];int top=1,count=0;stack[0]=s.rem;while(top){U n=stack[--top];if(n==1)continue;if(prime(n)){if(n>o.lp||s.size-s.small+count>=o.k){s.status=2;return;}out[count++]=n;continue;}U d=0;for(V j=0;j<(use_ecm?o.curves:4)&&!d;j++)d=use_ecm?ecm(n,6+seed%100000+17*j,o.ecm_b1,o.ecm_b2):rho(n,seed+2*j,o.rho);if(d<=1||d>=n||n%d){if(use_ecm)s.status=3;return;}if(top+2>MAXF){s.status=3;return;}stack[top++]=d;stack[top++]=n/d;}for(int i=0;i<count;i++)if(!append(s,out[i],o))return;s.status=1;}
+HD inline void split_stage(Side &s,Options o,bool use_ecm,U seed){if(s.status)return;U stack[MAXF],out[MAXF];int top=1,count=0;stack[0]=s.rem;while(top){U n=stack[--top];if(n==1)continue;if(prime(n)){if(n>o.lp||s.size-s.small+count>=o.k){s.status=2;return;}out[count++]=n;continue;}U d=0;for(V j=0;j<(use_ecm?o.curves:4)&&!d;j++)d=use_ecm?ecm(n,6+seed%100000+17*j,o.ecm_b1,o.ecm_b2):brent(n,seed+2*j,o.rho);if(d<=1||d>=n||n%d){if(use_ecm)s.status=3;return;}if(top+2>MAXF){s.status=3;return;}stack[top++]=d;stack[top++]=n/d;}for(int i=0;i<count;i++)if(!append(s,out[i],o))return;s.status=1;}
 struct Batch {std::vector<Result> results; U candidates=0,points=0,unresolved=0,overflow=0;};
 std::vector<Entry> entries(Poly f,Tile t,int side,V B,V power);
 Batch cpu_batch(Poly f,Tile t,const std::array<std::vector<Entry>,2>& es,Options o);

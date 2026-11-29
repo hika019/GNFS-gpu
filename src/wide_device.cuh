@@ -12,22 +12,44 @@ extern "C" __global__ void scan_block64(const U* in,U* out,U* totals,V n){__shar
 extern "C" __global__ void scan_add32(V* out,const V* off,V n){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n)out[i]+=off[blockIdx.x];}
 extern "C" __global__ void scan_add64(U* out,const U* off,V n){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n)out[i]+=off[blockIdx.x];}
 // inside namespace gnfs in generated NVRTC source
-extern "C" __global__ void wide_direct(const Entry* es,V ne,Tile t,U* score){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=t.w*t.h)return;U v=0;for(V j=0;j<ne;j++)if(hit(es[j],t,i))v+=es[j].weight;score[i]=v;}
-extern "C" __global__ void wide_score(const Entry* es,V ne,Tile t,U base,U count,U* score){U id=U(blockIdx.x)*blockDim.x+threadIdx.x;if(id>=count)return;id+=base;V y=V(id%t.h);Entry e=es[id/t.h];Row r=row(e,t,y);for(V k=0;k<r.count;k++){V pos=y*t.w+r.first+k*r.step;atomicAdd((unsigned long long*)(score+pos),U(e.weight));}}
-// One thread per sparse congruence; skip empty row intervals by exact floor sums.
-// mode 0: score; mode 1: count; mode 2: emit. Dense entries use row-parallel kernels.
-extern "C" __global__ void sparse_events(const Entry* es,V ne,Tile t,int mode,U* score,const V* rank,U* cnt,const U* off,V* primes){
- V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=ne)return;Entry e=es[i];SparseRows s=sparse_rows(e,t);U hits=sparse_prefix(s,s.h);V y=0;for(U k=0;k<hits;k++){y=sparse_select(s,k,y);V x=V((s.a*y+s.b)%s.m);V pos=y*t.w+x;if(mode==0)atomicAdd((unsigned long long*)(score+pos),U(e.weight));else{V j=rank[pos];if(j!=UINT32_MAX){U z=atomicAdd((unsigned long long*)(cnt+j),1ULL);if(mode==2)primes[off[j]+z]=e.p;}}++y;}}
-extern "C" __global__ void wide_norms(Tile t,WideSpec sp,const V* co,const V* signs,const U* s0,const U* s1,Options o,V* norms,V* scratch,V* mark,V* error){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=t.w*t.h)return;Candidate c=point(t,i);if(c.b<=0||gcd(mag(c.a),mag(c.b))!=1)return;V L=sp.limbs;V* n0=norms+U(i)*2*L;V* n1=n0+L;V* neg=scratch+U(i)*2*L;V* tmp=neg+L;U margin=U(o.k)*weight(o.lp)+U(o.slack)+128;
- if(!wnorm(n0,neg,tmp,co,signs,1,L,c.a,c.b)){atomicExch(error,1);return;}
- if(wzero(n0,L)||(!o.all&&s0[i]+margin<44*wfloorbits(n0,L)))return;
- if(!wnorm(n1,neg,tmp,co+U(2)*L,signs+2,sp.degree,L,c.a,c.b)){atomicExch(error,1);return;}
- if(wzero(n1,L))return;mark[i]=o.all||s1[i]+margin>=44*wfloorbits(n1,L);}
-
-extern "C" __global__ void wide_pack(Tile t,V L,const V* mark,const V* off,const V* norms,Candidate* cs,V* residuals){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=t.w*t.h||!mark[i])return;V k=off[i];cs[k]=point(t,i);wcopy(residuals+U(k)*2*L,norms+U(i)*2*L,2*L);}
+// Factor-base roots are resident on the device; each tile pulls them back to its
+// lattice here instead of on the host (the CPU loop dominated large tiles).
+extern "C" __global__ void make_entries(const FBRoot* rs,V n,Tile t,Entry* out,V* error){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=n)return;bool ok=true;out[i]=make_entry(rs[i],t,ok);if(!ok)atomicExch(error,1);}
+// Sieve walk. One thread owns one congruence over `chunk` consecutive rows.
+// For divisor==1 (almost all entries) the first hit of row y is (a*y+b) mod m,
+// updated by one addition per row; other entries use the exact row() pullback.
+// mode 0: add log weight; mode 1: count hits of ranked candidates; mode 2: emit primes.
+extern "C" __global__ void walk(const Entry* es,V ne,Tile t,V chunk,U base,U count,int mode,V* score,const V* rank,U* cnt,const U* off,V* primes){
+ U id=U(blockIdx.x)*blockDim.x+threadIdx.x;if(id>=count)return;id+=base;Entry e=es[id%ne];V y0=V(id/ne)*chunk;if(y0>=t.h)return;V y1=t.h-y0<chunk?t.h:y0+chunk;
+ auto act=[&](V pos){if(mode==0){atomicAdd(score+pos,e.weight);return;}V j=rank[pos];if(j==UINT32_MAX)return;U z=atomicAdd((unsigned long long*)(cnt+j),1ULL);if(mode==2)primes[off[j]+z]=e.p;};
+ if(e.divisor==1&&e.step==e.mod){U m=e.step,a=mul(e.slope,e.rowcoef,m);Row r=row(e,t,y0);U x=r.first;for(V y=y0;y<y1;y++){for(U xx=x;xx<t.w;xx+=m)act(y*t.w+V(xx));x+=a;if(x>=m)x-=m;}return;}
+ for(V y=y0;y<y1;y++){Row r=row(e,t,y);for(V k=0;k<r.count;k++)act(y*t.w+r.first+k*r.step);}
+}
+// Norms are evaluated in thread-local limbs; only survivors are stored (wide_pack).
+#define WMAX 64
+// Conservative early reject: a double evaluation of the homogeneous norm with an
+// error bound far above the true rounding error (2^-40 of the sum of |terms|).
+// Rejects only when the exact floor(log2|norm|) provably exceeds the threshold,
+// so the surviving set equals the exact multi-limb test; NaN/inf never reject.
+__device__ inline bool surely_above(const double* dc,V degree,double a,double b,U allowance){double sum=0,abs_sum=0;for(V k=0;k<=degree;k++){double x=dc[k];for(V j=0;j<k;j++)x*=a;for(V j=k;j<degree;j++)x*=b;sum+=x;abs_sum+=fabs(x);}
+ double low=fabs(sum)-abs_sum*0x1p-40;if(!(low>=4.0))return false;int e=ilogb(low);return e>=2&&U(allowance)<44*U(e-1);}
+extern "C" __global__ void wide_mark(Tile t,WideSpec sp,const V* co,const V* signs,const double* dco,const V* s0,const V* s1,V bias0,V bias1,Options o,V* mark,V* error){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=t.w*t.h)return;Candidate c=point(t,i);if(c.b==0)return;V L=sp.limbs;V n[WMAX],neg[WMAX],tmp[WMAX];U margin=U(o.k)*weight(o.lp)+U(o.slack)+128;
+ if(!o.all&&mag(c.a)<(U(1)<<53)&&mag(c.b)<(U(1)<<53)){double fa=double(c.a),fb=double(c.b);if(surely_above(dco,1,fa,fb,s0[i]+bias0+margin)||surely_above(dco+2,sp.degree,fa,fb,s1[i]+bias1+margin))return;}
+ if(!wnorm(n,neg,tmp,co,signs,1,L,c.a,c.b)){atomicExch(error,1);return;}
+ if(wzero(n,L)||(!o.all&&s0[i]+bias0+margin<44*wfloorbits(n,L)))return;
+ if(!wnorm(n,neg,tmp,co+U(2)*L,signs+2,sp.degree,L,c.a,c.b)){atomicExch(error,1);return;}
+ if(wzero(n,L)||(!o.all&&s1[i]+bias1+margin<44*wfloorbits(n,L)))return;
+ mark[i]=gcd(mag(c.a),mag(c.b))==1;}
+extern "C" __global__ void wide_pack(Tile t,WideSpec sp,const V* co,const V* signs,const V* mark,const V* off,Candidate* cs,V* residuals,V* error){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=t.w*t.h||!mark[i])return;V L=sp.limbs,k=off[i];Candidate c=point(t,i);cs[k]=c;V* r=residuals+U(k)*2*L;V neg[WMAX],tmp[WMAX];
+ if(!wnorm(r,neg,tmp,co,signs,1,L,c.a,c.b)||!wnorm(r+L,neg,tmp,co+U(2)*L,signs+2,sp.degree,L,c.a,c.b))atomicExch(error,1);}
+// Resieve of the dense factor-base primes (mod < tile width) by trial division of the
+// few survivors: walking every hit of a small prime costs ~w*h/p per entry, while
+// survivors are ~1e-4 of the points.  Records each dividing prime once (the host
+// divides out the full power).  mode 1: count; mode 2: emit.
+extern "C" __global__ void trial_hits(V nc,V L,const V* norms,int side,const V* primes,V np,int mode,U* cnt,const U* off,V* out){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc)return;const V* n=norms+(U(i)*2+side)*L;V len=L;while(len&&!n[len-1])--len;U local=0;
+ for(V k=0;k<np;k++){V p=primes[k];if(wrem(n,p,len))continue;if(mode==1)local++;else{U z=atomicAdd((unsigned long long*)(cnt+i),1ULL);out[off[i]+z]=p;}}
+ if(mode==1&&local)atomicAdd((unsigned long long*)(cnt+i),local);}
 extern "C" __global__ void wide_rank(V n,const V* mark,const V* off,V* rank){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n)rank[i]=mark[i]?off[i]:UINT32_MAX;}
-extern "C" __global__ void wide_hit_count(const Entry* es,Tile t,U base,U count,const V* rank,U* cnt){U id=U(blockIdx.x)*blockDim.x+threadIdx.x;if(id>=count)return;id+=base;V y=V(id%t.h);Row r=row(es[id/t.h],t,y);for(V k=0;k<r.count;k++){V j=rank[y*t.w+r.first+k*r.step];if(j!=UINT32_MAX)atomicAdd((unsigned long long*)(cnt+j),1ULL);}}
-extern "C" __global__ void wide_hit_emit(const Entry* es,Tile t,U base,U count,const V* rank,const U* off,U* cursor,V* primes){U id=U(blockIdx.x)*blockDim.x+threadIdx.x;if(id>=count)return;id+=base;V y=V(id%t.h);Entry e=es[id/t.h];Row r=row(e,t,y);for(V k=0;k<r.count;k++){V j=rank[y*t.w+r.first+k*r.step];if(j!=UINT32_MAX){U z=atomicAdd((unsigned long long*)(cursor+j),1ULL);primes[off[j]+z]=e.p;}}}
 extern "C" __global__ void wide_strip_csr(V L,V nc,V* residuals,int side,const U* off,const V* primes){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc)return;V* n=residuals+(U(i)*2+side)*L;for(U j=off[i];j<off[i+1];j++){V p=primes[j];while(!wrem(n,p,L))wdiv(n,p,L);}}
 extern "C" __global__ void wide_filter(V nc,V L,const V* res,const V* bound,V* mark){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<nc)mark[i]=wcmp(res+U(i)*2*L,bound,L)<=0&&wcmp(res+(U(i)*2+1)*L,bound,L)<=0;}
 extern "C" __global__ void wide_output(V nc,V L,const V* mark,const V* off,const Candidate* cs,const V* res,Candidate* out,V* outres){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc||!mark[i])return;V k=off[i];out[k]=cs[i];wcopy(outres+U(k)*2*L,res+U(i)*2*L,2*L);}

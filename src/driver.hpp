@@ -6,6 +6,8 @@
 #include <vector>
 #include <stdexcept>
 #include <unordered_map>
+#include <chrono>
+#include <cstdio>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -63,7 +65,10 @@ struct Driver {
 #undef API
  void check(int r,const char* n){if(r){const char* s=nullptr;cuGetErrorString(r,&s);throw CudaError(r,std::string(n)+": "+(s?s:std::to_string(r)));}}
  int dev=0;Handle ctx=nullptr,module=nullptr;std::unordered_map<std::string,Handle> kernels;
- Driver(); ~Driver(){if(module)cuModuleUnload(module);if(ctx){cuCtxSetCurrent(nullptr);cuDevicePrimaryCtxRelease_v2(dev);}}
- template<class... A>void launch(const char* name,unsigned blocks,unsigned threads,A... args){if(!blocks)return;auto i=kernels.find(name);Handle f=nullptr;if(i==kernels.end()){check(cuModuleGetFunction(&f,module,name),name);kernels.emplace(name,f);}else f=i->second;void* params[]={static_cast<void*>(&args)...};check(cuLaunchKernel(f,blocks,1,1,threads,1,1,0,nullptr,params,nullptr),name);}
+ Driver(); ~Driver(){report();if(module)cuModuleUnload(module);if(ctx){cuCtxSetCurrent(nullptr);cuDevicePrimaryCtxRelease_v2(dev);}}
+ // GNFS_PROFILE=1 synchronizes after every launch and reports per-kernel wall time at exit (diagnostics only).
+ bool profile=std::getenv("GNFS_PROFILE")!=nullptr;std::unordered_map<std::string,std::pair<double,unsigned long long>> profile_time;
+ template<class... A>void launch(const char* name,unsigned blocks,unsigned threads,A... args){if(!blocks)return;auto i=kernels.find(name);Handle f=nullptr;if(i==kernels.end()){check(cuModuleGetFunction(&f,module,name),name);kernels.emplace(name,f);}else f=i->second;void* params[]={static_cast<void*>(&args)...};auto t0=std::chrono::steady_clock::now();if(profile)check(cuCtxSynchronize(),"profile sync");t0=std::chrono::steady_clock::now();check(cuLaunchKernel(f,blocks,1,1,threads,1,1,0,nullptr,params,nullptr),name);if(profile){check(cuCtxSynchronize(),name);auto& p=profile_time[name];p.first+=std::chrono::duration<double>(std::chrono::steady_clock::now()-t0).count();p.second++;}}
+ void report(){if(!profile)return;for(auto& kv:profile_time)fprintf(stderr,"profile kernel=%s seconds=%.4f launches=%llu\n",kv.first.c_str(),kv.second.first,kv.second.second);}
 };
 }

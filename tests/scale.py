@@ -19,7 +19,7 @@ for n in [rsa129,*[(1<<(b-1))|rng.getrandbits(b-1)|1 for b in (512,1024,2048,409
  if r.returncode==0:
   _,x,y=r.stdout.split(); assert int(x)*int(y)==n and 1<int(x)<n
 with tempfile.TemporaryDirectory() as d:
- f=Path(d)/'test.journal'; opts=['--B','40','--lp','100','--q','11','--width','128','--height','16','--checkpoint',str(f)]
+ f=Path(d)/'test.journal'; opts=['--B','40','--lp','100','--q','11','--width','32','--height','16','--checkpoint',str(f)]
  r=run(8051,*opts,'--tiles','1');assert r.returncode==1 and f.is_file()
  with f.open('ab') as w:w.write(b'1 incomplete crash record')
  r=run(8051,*opts,'--tiles','12');assert r.returncode==0 and 'resume next tile=1' in r.stderr

@@ -1,5 +1,5 @@
 """CADO polynomial pair, exact raw certificates, resumable shard and sparse GPU path."""
-import argparse, subprocess, tempfile, math
+import argparse, subprocess, tempfile, math, re
 from pathlib import Path
 p=argparse.ArgumentParser();p.add_argument('binary');p.add_argument('--cpu',action='store_true');args=p.parse_args()
 binary=Path(args.binary)
@@ -43,4 +43,10 @@ with tempfile.TemporaryDirectory() as temp:
     # GPU mode uses --audit to compare the sparse kernel with the exhaustive CPU rows.
     out=temp/'sparse';r=run(100160063,'--B',10000,'--lp',20000,'--width',32,'--height',128,'--tiles',2,'--all','--sieve-only','--relation-dir',out)
     assert len(list(out.glob('tile-*.rels')))==2
+    # Independent exact reference (trial division by every prime <= B, unbounded cofactor split)
+    # on special-q tiles whose lattice has b<0 points: recall must stay >= 99%, and any
+    # backend relation outside the exact set aborts the run.
+    r=run(1000000016000000063,'--B',3000,'--lp',60000,'--width',512,'--height',256,'--q-min',3001,'--q-max',3200,'--tiles',3,'--sieve-only','--relation-dir',temp/'exact','--exact-audit')
+    m=re.search(r'exact_audit total exact=(\d+) backend=(\d+) both=(\d+)',r.stderr);assert m and int(m[1])>100 and int(m[3])>=0.99*int(m[1]),m and m.group(0)
+    print('exact audit:',m.group(0))
 print('advanced integration tests OK')

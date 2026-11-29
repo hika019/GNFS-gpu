@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstring>
 #include <random>
+#include <map>
 namespace gnfs {
 static_assert(sizeof(Poly)==40 && sizeof(Tile)==56 && sizeof(Entry)==32 && sizeof(Candidate)==24 && sizeof(Side)==544 && sizeof(Result)==1112 && sizeof(Options)==40, "host ABI mismatch");
 static U cache_hash(const char* data,size_t n){U h=14695981039346656037ULL;for(size_t i=0;i<n;i++){h^=static_cast<unsigned char>(data[i]);h*=1099511628211ULL;}return h;}
@@ -41,43 +42,75 @@ Driver::Driver(){
 }
 static Driver& driver(){static Driver d;return d;}
 #define CK(x) driver().check(driver().x,#x)
-template<class T> struct Dev{CUdeviceptr p=0;size_t n;explicit Dev(size_t n_):n(n_){if(n>SIZE_MAX/sizeof(T))throw std::runtime_error("device allocation size overflow");if(n)CK(cuMemAlloc_v2(&p,n*sizeof(T)));}~Dev(){if(p){driver().cuCtxSynchronize();driver().cuMemFree_v2(p);}}void release(){if(p){CK(cuCtxSynchronize());CK(cuMemFree_v2(p));p=0;n=0;}}Dev(const Dev&)=delete;void upload(const T* a){if(n)CK(cuMemcpyHtoD_v2(p,a,n*sizeof(T)));}void zero(){if(n)CK(cuMemsetD8_v2(p,0,n*sizeof(T)));}T get(size_t i){T a;CK(cuMemcpyDtoH_v2(&a,p+i*sizeof(T),sizeof(T)));return a;}};
+// Stream-ordered reuse pool: all work runs on the legacy default stream, so a
+// block returned here may be handed to the next kernel without synchronizing.
+struct Pool{std::multimap<size_t,CUdeviceptr> free;
+ static size_t bucket(size_t n){size_t b=256;while(b<n)b<<=1;return b;}
+ CUdeviceptr get(size_t bytes){size_t b=bucket(bytes);auto it=free.find(b);if(it!=free.end()){auto p=it->second;free.erase(it);return p;}CUdeviceptr p=0;int r=driver().cuMemAlloc_v2(&p,b);if(r==2){trim();r=driver().cuMemAlloc_v2(&p,b);}driver().check(r,"cuMemAlloc_v2");return p;}
+ void put(CUdeviceptr p,size_t bytes){free.emplace(bucket(bytes),p);}
+ void trim(){driver().cuCtxSynchronize();for(auto& kv:free)driver().cuMemFree_v2(kv.second);free.clear();}
+};
+static Pool& pool(){static Pool* p=new Pool;return *p;} // intentionally leaked: outlives static destruction order
+template<class T> struct Dev{CUdeviceptr p=0;size_t n;explicit Dev(size_t n_):n(n_){if(n>SIZE_MAX/sizeof(T))throw std::runtime_error("device allocation size overflow");if(n)p=pool().get(n*sizeof(T));}~Dev(){release();}void release(){if(p){pool().put(p,n*sizeof(T));p=0;n=0;}}Dev(const Dev&)=delete;void upload(const T* a){if(n)CK(cuMemcpyHtoD_v2(p,a,n*sizeof(T)));}void zero(){if(n)CK(cuMemsetD8_v2(p,0,n*sizeof(T)));}T get(size_t i){T a;CK(cuMemcpyDtoH_v2(&a,p+i*sizeof(T),sizeof(T)));return a;}};
 constexpr int BLOCK=128;
 inline int grid(U n){return int((n+BLOCK-1)/BLOCK);}
 #define K(name,n,...) driver().launch(#name,grid(n),BLOCK,__VA_ARGS__)
 template<class T> void scan(CUdeviceptr in,CUdeviceptr out,V n){if(!n)return;V blocks=V(grid(n));Dev<T> totals(blocks);driver().launch(sizeof(T)==8?"scan_block64":"scan_block32",blocks,BLOCK,in,out,totals.p,n);if(blocks>1){Dev<T> offsets(blocks);scan<T>(totals.p,offsets.p,blocks);driver().launch(sizeof(T)==8?"scan_add64":"scan_add32",blocks,BLOCK,out,offsets.p,n);}}
-static WideBatch gpu_wide_chunk(Tile t,const std::array<std::vector<Entry>,2>& es,Options o,WideSpec sp,const std::vector<V>& coeff,const std::vector<V>& signs,const std::vector<V>& bound){
- WideBatch b;b.has_hits=true;for(auto& x:b.hit_offsets)x.push_back(0);V n=t.w*t.h;b.points=n;V L=sp.limbs;
- Dev<U> s0(n),s1(n);s0.zero();s1.zero();CUdeviceptr score[]={s0.p,s1.p};
- // Upload each entry group once per tile; reuse it for resieve.
- struct EntryGroup{std::unique_ptr<Dev<Entry>> direct,dense,sparse;};std::array<EntryGroup,2> groups;
- auto upload=[](const std::vector<Entry>& v){if(v.size()>UINT32_MAX)throw std::runtime_error("factor base exceeds entry index representation");auto d=std::make_unique<Dev<Entry>>(v.size());d->upload(v.data());return d;};
- auto rows=[&](Dev<Entry>& d,auto fn){U tasks=U(d.n)*t.h;U batch=std::min<U>(U(o.batch)*t.h,U(1)<<27);for(U base=0;base<tasks;){U count=std::min(tasks-base,batch);fn(base,count);base+=count;}};
- for(int side=0;side<2;side++){
-   std::vector<Entry> small,dense,sparse;for(auto e:es[side]){if(e.mod<=o.small)small.push_back(e);else if(use_sparse(e,t))sparse.push_back(e);else dense.push_back(e);}
-   auto& g=groups[side];g.direct=upload(small);g.dense=upload(dense);g.sparse=upload(sparse);
-   if(g.direct->n){auto& d=*g.direct;K(wide_direct,n,d.p,V(d.n),t,score[side]);}
-   if(g.dense->n){auto& d=*g.dense;rows(d,[&](U base,U count){K(wide_score,count,d.p,V(d.n),t,base,count,score[side]);});}
-   if(g.sparse->n){auto& d=*g.sparse;K(sparse_events,d.n,d.p,V(d.n),t,0,score[side],CUdeviceptr(0),CUdeviceptr(0),CUdeviceptr(0),CUdeviceptr(0));}
- }
- Dev<V> co(coeff.size()),sg(signs.size()),bd(bound.size()),norms(size_t(n)*2*L),scratch(size_t(n)*2*L),mark(n+1),off(n+1),error(1);co.upload(coeff.data());sg.upload(signs.data());bd.upload(bound.data());mark.zero();error.zero();
- K(wide_norms,n,t,sp,co.p,sg.p,s0.p,s1.p,o,norms.p,scratch.p,mark.p,error.p);if(error.get(0))throw std::logic_error("GPU limb bound overflow");s0.release();s1.release();scratch.release();co.release();sg.release();error.release();scan<V>(mark.p,off.p,n+1);V nc=off.get(n);if(!nc)return b;
- Dev<Candidate> cs(nc);Dev<V> res(size_t(nc)*2*L);K(wide_pack,n,t,L,mark.p,off.p,norms.p,cs.p,res.p);
- Dev<V> rank(n);K(wide_rank,n,n,mark.p,off.p,rank.p);norms.release();mark.release();off.release();
+// Device-resident factor base (one per side), replaced only when the host vector changes.
+struct Resident{const FBRoot* host=nullptr;size_t n=0;std::unique_ptr<Dev<FBRoot>> dev;};
+static std::array<Resident,2>& resident(){static auto* r=new std::array<Resident,2>;return *r;}
+// Entries per side: [base | extra], each sorted by modulus.  Dense congruences
+// (mod < w) get one row per thread in the score pass and are resieved by trial
+// division; the others are walked in row chunks.  The special-q's own root divides
+// every point of its lattice: it is never walked, its weight is a constant score
+// bias and q joins the trial-division list.
+struct Group{V lo,hi;bool dense;};
+struct SideEntries{std::unique_ptr<Dev<Entry>> es;std::vector<Group> groups;std::unique_ptr<Dev<V>> trial;V ntrial=0,bias=0;};
+static constexpr V WALK_CHUNK=64;
+static SideEntries build_entries(int side,Tile t,const std::vector<FBRoot>& base,const std::vector<FBRoot>& extra,Dev<V>& error){
+ auto& r=resident()[size_t(side)];if(r.host!=base.data()||r.n!=base.size()){r.dev=std::make_unique<Dev<FBRoot>>(base.size());r.dev->upload(base.data());r.host=base.data();r.n=base.size();}
+ SideEntries s;V nb=V(base.size()),nx=V(extra.size());s.es=std::make_unique<Dev<Entry>>(size_t(nb)+nx);
+ if(nb)K(make_entries,nb,r.dev->p,nb,t,s.es->p,error.p);
+ if(nx){Dev<FBRoot> x(nx);x.upload(extra.data());K(make_entries,nx,x.p,nx,t,s.es->p+U(nb)*sizeof(Entry),error.p);}
+ std::vector<V> tp;U det=mag(t.a0*t.b1-t.a1*t.b0);
+ auto add=[&](const std::vector<FBRoot>& v,V offset){V nv=V(v.size()),dense=V(std::lower_bound(v.begin(),v.end(),t.w,[](const FBRoot& z,V w){return z.mod<w;})-v.begin());
+  for(V i=0;i<dense;i++)tp.push_back(v[i].p);
+  std::vector<V> skip;if(det>1&&det<=UINT32_MAX){auto at=std::lower_bound(v.begin(),v.end(),V(det),[](const FBRoot& z,V m){return z.mod<m;});for(;at!=v.end()&&at->mod==det;++at){bool ok=true;Entry e=make_entry(*at,t,ok);if(ok&&e.step==1&&e.rowcoef==0){skip.push_back(V(at-v.begin()));s.bias+=e.weight;tp.push_back(e.p);}}}
+  V lo=0;for(V k:skip){if(k>lo)s.groups.push_back({offset+lo,offset+k,false});lo=k+1;}
+  // split [lo,nv) at the dense boundary
+  std::vector<Group> tmp;for(auto g:s.groups)tmp.push_back(g);s.groups.clear();tmp.push_back({offset+lo,offset+nv,false});
+  for(auto g:tmp){V a=g.lo,b=g.hi,d=offset+dense;if(a<std::min(b,d))s.groups.push_back({a,std::min(b,d),true});if(std::max(a,d)<b)s.groups.push_back({std::max(a,d),b,false});}};
+ std::vector<Group> all;add(base,0);all=s.groups;s.groups.clear();add(extra,nb);all.insert(all.end(),s.groups.begin(),s.groups.end());s.groups=all;
+ std::sort(tp.begin(),tp.end());tp.erase(std::unique(tp.begin(),tp.end()),tp.end());
+ s.ntrial=V(tp.size());s.trial=std::make_unique<Dev<V>>(tp.size());s.trial->upload(tp.data());
+ return s;}
+static void walk_all(const SideEntries& s,Tile t,int mode,CUdeviceptr score,CUdeviceptr rank,CUdeviceptr cnt,CUdeviceptr off,CUdeviceptr primes){
+ for(auto g:s.groups){if(g.lo==g.hi||(mode!=0&&g.dense))continue;V ne=g.hi-g.lo,chunk=g.dense?1:WALK_CHUNK;U tasks=U(ne)*((t.h+chunk-1)/chunk);CUdeviceptr es=s.es->p+U(g.lo)*sizeof(Entry);
+  // Bounded launches keep each kernel far below display-driver watchdog limits.
+  auto t0=std::chrono::steady_clock::now();for(U base=0;base<tasks;){U count=std::min<U>(tasks-base,U(1)<<24);K(walk,count,es,ne,t,chunk,base,count,mode,score,rank,cnt,off,primes);base+=count;}
+  if(driver().profile){auto& p=driver().profile_time["walk mode="+std::to_string(mode)+(g.dense?" dense":" sparse")];p.first+=std::chrono::duration<double>(std::chrono::steady_clock::now()-t0).count();p.second++;}}}
+static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot>*,2>& base,const std::array<std::vector<FBRoot>,2>& extra,Options o,WideSpec sp,const std::vector<V>& coeff,const std::vector<V>& signs,const std::vector<V>& bound){
+ WideBatch b;b.has_hits=true;for(auto& x:b.hit_offsets)x.push_back(0);V n=t.w*t.h;b.points=n;V L=sp.limbs;if(L>64)throw std::runtime_error("norm exceeds 64 GPU limbs; reduce tile or use --cpu");
+ Dev<V> error(1);error.zero();std::array<SideEntries,2> ent;for(int side=0;side<2;side++)ent[side]=build_entries(side,t,*base[side],extra[side],error);
+ Dev<V> s0(n),s1(n);s0.zero();s1.zero();CUdeviceptr score[]={s0.p,s1.p};
+ for(int side=0;side<2;side++)walk_all(ent[side],t,0,score[side],0,0,0,0);
+ Dev<V> co(coeff.size()),sg(signs.size()),bd(bound.size()),mark(n+1),off(n+1);co.upload(coeff.data());sg.upload(signs.data());bd.upload(bound.data());mark.zero();
+ std::vector<double> dv(signs.size());for(size_t j=0;j<signs.size();j++){double v=0;for(V k=L;k--;)v=v*4294967296.0+coeff[j*L+k];dv[j]=signs[j]?-v:v;}Dev<double> dco(dv.size());dco.upload(dv.data());
+ K(wide_mark,n,t,sp,co.p,sg.p,dco.p,s0.p,s1.p,ent[0].bias,ent[1].bias,o,mark.p,error.p);s0.release();s1.release();scan<V>(mark.p,off.p,n+1);V nc=off.get(n);if(error.get(0))throw std::logic_error("GPU limb bound overflow or entry inverse failure");if(!nc)return b;
+ Dev<Candidate> cs(nc);Dev<V> res(size_t(nc)*2*L);K(wide_pack,n,t,sp,co.p,sg.p,mark.p,off.p,cs.p,res.p,error.p);
+ Dev<V> rank(n);K(wide_rank,n,n,mark.p,off.p,rank.p);mark.release();off.release();co.release();sg.release();
  std::array<std::unique_ptr<Dev<U>>,2> hitidx;
  std::array<std::unique_ptr<Dev<V>>,2> hitprimes;
  for(int side=0;side<2;side++){
-   auto& g=groups[side];Dev<U> cnt(nc+1);cnt.zero();hitidx[side]=std::make_unique<Dev<U>>(nc+1);auto& idx=*hitidx[side];
-   for(auto d:{g.direct.get(),g.dense.get()})if(d->n)rows(*d,[&](U base,U count){K(wide_hit_count,count,d->p,t,base,count,rank.p,cnt.p);});
-   if(g.sparse->n){auto& d=*g.sparse;K(sparse_events,d.n,d.p,V(d.n),t,1,CUdeviceptr(0),rank.p,cnt.p,CUdeviceptr(0),CUdeviceptr(0));}
+   Dev<U> cnt(nc+1);cnt.zero();hitidx[side]=std::make_unique<Dev<U>>(nc+1);auto& idx=*hitidx[side];
+   walk_all(ent[side],t,1,0,rank.p,cnt.p,0,0);if(ent[side].ntrial)K(trial_hits,nc,nc,L,res.p,side,ent[side].trial->p,ent[side].ntrial,1,cnt.p,CUdeviceptr(0),CUdeviceptr(0));
    scan<U>(cnt.p,idx.p,nc+1);U hits=idx.get(nc);if(!hits)continue;
    if(hits>SIZE_MAX/sizeof(V))throw std::runtime_error("resieve CSR size overflow; reduce tile dimensions");
    hitprimes[side]=std::make_unique<Dev<V>>(static_cast<size_t>(hits));auto& primes=*hitprimes[side];cnt.zero();
-   for(auto d:{g.direct.get(),g.dense.get()})if(d->n)rows(*d,[&](U base,U count){K(wide_hit_emit,count,d->p,t,base,count,rank.p,idx.p,cnt.p,primes.p);});
-   if(g.sparse->n){auto& d=*g.sparse;K(sparse_events,d.n,d.p,V(d.n),t,2,CUdeviceptr(0),rank.p,cnt.p,idx.p,primes.p);}
+   walk_all(ent[side],t,2,0,rank.p,cnt.p,idx.p,primes.p);if(ent[side].ntrial)K(trial_hits,nc,nc,L,res.p,side,ent[side].trial->p,ent[side].ntrial,2,cnt.p,idx.p,primes.p);
    K(wide_strip_csr,nc,L,nc,res.p,side,idx.p,primes.p);
  }
- rank.release();for(auto& g:groups){g.direct.reset();g.dense.reset();g.sparse.reset();}
+ rank.release();for(auto& e:ent){e.es.reset();e.trial.reset();}if(error.get(0))throw std::logic_error("GPU limb bound overflow");
  Dev<V> m(nc+1),o2(nc+1);m.zero();K(wide_filter,nc,nc,L,res.p,bd.p,m.p);scan<V>(m.p,o2.p,nc+1);V no=o2.get(nc);b.rejected=nc-no;if(!no)return b;
  Dev<Candidate> out(no);Dev<V> ores(size_t(no)*2*L);K(wide_output,nc,nc,L,m.p,o2.p,cs.p,res.p,out.p,ores.p);cs.release();res.release();bd.release();
  for(int side=0;side<2;side++){
@@ -97,14 +130,21 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<std::vector<Entry>,2>& e
 }
 // Split only when CUDA reports allocation exhaustion. Row splitting preserves
 // row-major candidate order and logical tile coordinates; at h=1 split columns.
-WideBatch gpu_wide_batch(Tile t,const std::array<std::vector<Entry>,2>& es,Options o,WideSpec sp,const std::vector<V>& coeff,const std::vector<V>& signs,const std::vector<V>& bound){
- try{return gpu_wide_chunk(t,es,o,sp,coeff,signs,bound);}catch(const CudaError& e){if(e.code!=2||(t.h==1&&t.w==1))throw;}
+static WideBatch gpu_split(Tile t,const std::array<const std::vector<FBRoot>*,2>& base,const std::array<std::vector<FBRoot>,2>& extra,Options o,WideSpec sp,const std::vector<V>& coeff,const std::vector<V>& signs,const std::vector<V>& bound){
+ try{return gpu_wide_chunk(t,base,extra,o,sp,coeff,signs,bound);}catch(const CudaError& e){if(e.code!=2||(t.h==1&&t.w==1))throw;pool().trim();}
  Tile left=t,right=t;V offset;
  if(t.h>1){left.h=t.h/2;right.h=t.h-left.h;right.j0+=left.h;offset=left.h*t.w;}
  else{left.w=t.w/2;right.w=t.w-left.w;right.lo+=left.w;offset=left.w;}
- auto a=gpu_wide_batch(left,es,o,sp,coeff,signs,bound),b=gpu_wide_batch(right,es,o,sp,coeff,signs,bound);
+ auto a=gpu_split(left,base,extra,o,sp,coeff,signs,bound),b=gpu_split(right,base,extra,o,sp,coeff,signs,bound);
  for(auto& c:b.candidates)c.pos+=offset;
  a.points+=b.points;a.rejected+=b.rejected;a.candidates.insert(a.candidates.end(),b.candidates.begin(),b.candidates.end());a.residuals.insert(a.residuals.end(),b.residuals.begin(),b.residuals.end());a.factor_status.insert(a.factor_status.end(),b.factor_status.begin(),b.factor_status.end());a.factors.insert(a.factors.end(),b.factors.begin(),b.factors.end());a.factor_stride=std::max(a.factor_stride,b.factor_stride);for(int side=0;side<2;side++){U start=a.hit_primes[side].size();for(size_t i=1;i<b.hit_offsets[side].size();i++)a.hit_offsets[side].push_back(start+b.hit_offsets[side][i]);a.hit_primes[side].insert(a.hit_primes[side].end(),b.hit_primes[side].begin(),b.hit_primes[side].end());}return a;
+}
+WideBatch gpu_wide_batch(Tile t,const std::array<const std::vector<FBRoot>*,2>& base,const std::array<std::vector<FBRoot>,2>& extra,Options o,WideSpec sp,const std::vector<V>& coeff,const std::vector<V>& signs,const std::vector<V>& bound){
+ // The pipeline may call from a worker thread; bind the primary context there.
+ driver().check(driver().cuCtxSetCurrent(driver().ctx),"cuCtxSetCurrent");
+ auto sorted=[](const std::vector<FBRoot>& v){return std::is_sorted(v.begin(),v.end(),[](const FBRoot& a,const FBRoot& b){return a.mod<b.mod;});};
+ for(int side=0;side<2;side++)if(!sorted(*base[side])||!sorted(extra[side]))throw std::logic_error("factor-base roots must be sorted by modulus");
+ return gpu_split(t,base,extra,o,sp,coeff,signs,bound);
 }
 
 }

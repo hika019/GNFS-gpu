@@ -1,17 +1,13 @@
-v0.2.9 test report (Linux local GCC, direct compilation, not Bazel)
-PASS: legacy 10000 integer arithmetic tests
-PASS: 10000 wide arithmetic + 2500 signed homogeneous norm comparisons against Boost
-PASS: 50000 Montgomery multiplication / high half / exponentiation differential tests
-PASS: 50000 Euclidean floor sum / sparse row selection cases + 10000 lattice pullback cases
-PASS: ECM stage-2 continuation finds factor on a case where stage 1 returns no factor
-PASS: 1000 randomized GF(2) matrices, dependency nullity, independence and reconstruction
-PASS: 7 legacy CPU E2E GNFS factorizations
-PASS: RSA-129 / 512 / 1024 / 2048 / 4096-bit input plan + one CPU tile and journal recovery
-PASS: nonmonic degree 3 (10763 -> 47 * 229), degree 4 (1014077 -> 239 * 4243) native CPU GNFS
-PASS: 605 raw GGNFS relation norm products and primality, shard resume and config mismatch rejection
-PASS: sparse configuration raw CPU integration (1038 raw relations)
-PASS: GPU host binary compile/link + 7 CPU-mode E2E cases
-PASS: NVRTC smoke test host compile/link
-PASS: generated device code C++ syntax with host intrinsics stub (not a GPU or NVRTC test)
-NOT TESTED: Bazel, Windows, NVRTC runtime compilation, CUDA kernels/driver run, CADO import, GPU speed, Lean recheck
-NOT ACHIEVED: RSA-129 or larger complete factorization, production-scale GPU Block Wiedemann, full practical GNFS
+Test report after the yield / GPU-utilization changes (Windows 11, Bazel 8.5.0, LLVM/MinGW, NVRTC 13.0.2, RTX 4090 sm_89)
+PASS: //:unit //:wide_unit //:advanced_unit //:cpu_e2e //:scale_cpu //:advanced_cpu //:nvrtc_smoke
+PASS: //:gpu_e2e //:scale_gpu //:advanced_gpu (all GPU cases with --audit: GPU candidates, residuals and hit certificates equal the CPU reference)
+PASS: --exact-audit regression in advanced_cpu/advanced_gpu: 6694 of 6695 exact relations found, none outside the exact set
+PASS: --audit on RSA-129 tiles (CADO polynomial, B=1M, lp=2^28, 2048x1024, 3 special-q)
+MEASURED: RSA-129, CADO polynomial, lim=6M lpb=28 mfb=56 I=13, q in [1000000,1003000] (220 special-q):
+  CADO las 31980 relations / 18.6 s; this GPU code 32460 relations / 8.9 s; 30744 common;
+  5 CADO relations inside our sieve region were missed; sustained SM utilization ~93%
+MEASURED: 160-bit semiprime, B=300k lp=16M 2048x1024, 40 special-q: before 76813 relations / 32.3 s, after 80527 / 5.5 s
+NOTE: scale_cpu and scale_gpu cannot run in one bazel invocation (pre-existing duplicate .pyc action conflict)
+NOTE: the journal-resume case in tests/scale.py now uses a 32x16 tile; with b<0 lattice points kept, one 128x16 tile already factors 8051
+NOT ACHIEVED: RSA-129 complete factorization (native filtering / linear algebra / square root do not scale to ~3e7 relations)
+NOT TESTED: CADO-NFS import of the relation shards, Linux build of these changes, Lean recheck
