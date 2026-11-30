@@ -23,8 +23,7 @@ with tempfile.TemporaryDirectory() as temp:
         poly=temp/f'{n}.poly';poly.write_text(f'n: {n}\nY0: {y0}\nY1: {y1}\nskew: 1\n'+''.join(f'c{i}: {x}\n' for i,x in enumerate(c)))
         base=['--poly-file',poly,'--B',100,'--lp',300,'--width',256,'--height',32,'--tiles',32]
         factor(n,run(n,*base))
-        # --relation-dir selects raw export without a redundant --sieve-only.
-        out=temp/f'{n}.rels';opts=['--poly-file',poly,'--B',100,'--lp',300,'--width',64,'--height',16,'--relation-dir',out,'--all']
+        out=temp/f'{n}.rels';opts=['--poly-file',poly,'--B',100,'--lp',300,'--width',64,'--height',16,'--sieve-only','--relation-dir',out,'--all']
         run(n,*opts,'--tiles',2)
         saved=(out/'tile-0.rels').read_bytes();time=(out/'tile-0.rels').stat().st_mtime_ns
         run(n,*opts,'--tiles',3)
@@ -65,7 +64,7 @@ with tempfile.TemporaryDirectory() as temp:
                 expected+=1
                 power*=prime
     r=run(100160063,'--B',B,'--lp',600000,'--width',8,'--height',8,'--tiles',1,
-          '--all','--relation-dir',temp/'parallel-fb')
+          '--all','--sieve-only','--relation-dir',temp/'parallel-fb')
     assert int(re.search(r'factor base: rational=(\d+)',r.stderr)[1])==expected
     print('parallel factor base: independent prime-power root count OK')
 print('advanced integration tests OK')

@@ -7,7 +7,7 @@ if not binary.is_file():
  from python.runfiles import runfiles
  binary=Path(runfiles.Create().Rlocation(a.binary))
 def run(n,*opts):
- cmd=[str(binary.resolve()),str(n),*(['--audit'] if a.gpu else ['--cpu']),*opts];r=subprocess.run(cmd,text=True,capture_output=True,timeout=180);print(r.stderr,end='');print(r.stdout,end='');return r
+ cmd=[str(binary.resolve()),str(n),*(['--native','--audit'] if a.gpu else ['--cpu']),*opts];r=subprocess.run(cmd,text=True,capture_output=True,timeout=180);print(r.stderr,end='');print(r.stdout,end='');return r
 rsa129=114381625757888867669235779976146612010218296721242362562561842935706935245733897830597123563958705058989075147599290026879543541
 rng=random.Random(28)
 for n in [rsa129,*[(1<<(b-1))|rng.getrandbits(b-1)|1 for b in (512,1024,2048,4096)]]:

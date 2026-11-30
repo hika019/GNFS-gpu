@@ -304,10 +304,10 @@ def collect(args, job, target):
                 cmd += ['--' + key.replace('_', '-'), str(value)]
         else:
             cmd += ['--' + key.replace('_', '-'), str(value)]
-    subprocess.run(cmd, check=True)
+    subprocess.run(cmd + list(getattr(args, 'native_options', ())), check=True)
 
 
-def main():
+def main(argv=None, native_options=()):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--poly-file', type=Path, required=True)
     p.add_argument('--relation-dir', type=Path, required=True)
@@ -320,7 +320,8 @@ def main():
     p.add_argument('--max-tiles', type=int, default=0, help='0 = unlimited GPU tile budget')
     p.add_argument('--filter-only', action='store_true', help='do not collect missing reports')
     p.add_argument('--prepare-only', action='store_true')
-    args = p.parse_args()
+    args = p.parse_args(argv)
+    args.native_options = list(native_options)
     if args.threads < 1 or args.tiles_per_round < 1 or args.max_tiles < 0:
         p.error('threads and tiles-per-round must be positive; max-tiles must be >=0')
     if args.filter_only and args.gpu_binary:

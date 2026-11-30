@@ -70,3 +70,22 @@ Artifacts: out/optimization/{compare,final,adopted,q250}/{measurements,summary}.
   "final" contains the rejected cofactor experiment; "adopted" contains the shipped kernels.
 NOT MEASURED: full RSA-129 factorization time, required total relations, larger RSA inputs.
 No change was made to existing relation shards, fingerprints or default q/lp bounds.
+
+2026-11-30 JST: Unified public CLI (working tree based on 1ebe74e)
+The public //:gnfs command now collects and finishes a job. //:finish is an alias
+to the same target, with identical flags and help. --sieve-only explicitly stops
+after collection. --work-dir defaults to <relation-dir>.work; the GPU backend is
+resolved from runfiles. --tiles is the collection batch size in factorization
+mode and retains its cumulative-budget meaning in sieve-only mode.
+PASS: bazel run //:gnfs -- --help and bazel run //:finish -- --help.
+PASS: //:finish_unit (9 cases, including unified raw-budget passthrough, default
+  workdir/GPU selection and rejection of an N that mismatches saved relations).
+PASS: //:finish_e2e: a single public command on 1000000016000000063, no work-dir
+  or gpu-binary argument, fresh GPU collection of 3 tiles (6694 reports), CADO
+  insufficiency feedback, collection to 6 tiles (12766 raw / 12750 unique), then
+  block Wiedemann and sqrt produced 1000000007 * 1000000009. Product verified.
+PASS: //:advanced_cpu //:gpu_e2e //:advanced_gpu //:scale_gpu.
+PASS (cached): //:cpu_e2e.
+The preceding CLI notes supersede earlier examples that used separate finish
+arguments or made --relation-dir alone select sieve-only mode.
+Existing user relation data was not modified by the CLI migration or these tests.

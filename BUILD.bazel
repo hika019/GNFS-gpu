@@ -22,18 +22,28 @@ py_binary(
     python_version = "3.12",
 )
 
+py_library(
+    name = "cli_lib",
+    srcs = ["//tools:gnfs.py"],
+    deps = [":finish_lib", "@rules_python//python/runfiles"],
+)
+
 py_binary(
-    name = "finish",
-    srcs = ["//tools:finish.py"],
-    main = "//tools:finish.py",
+    name = "gnfs",
+    srcs = ["//tools:gnfs.py"],
+    main = "//tools:gnfs.py",
+    deps = [":finish_lib", "@rules_python//python/runfiles"],
+    data = [":gnfs_native"],
     python_version = "3.12",
 )
+
+alias(name = "finish", actual = ":gnfs")
 
 py_test(
     name = "finish_unit",
     srcs = ["tests/finish_unit.py"],
     main = "tests/finish_unit.py",
-    deps = [":finish_lib", ":tune_lib"],
+    deps = [":finish_lib", ":tune_lib", ":cli_lib"],
     python_version = "3.12",
 )
 
@@ -75,7 +85,7 @@ cc_library(
 )
 
 cc_binary(
-    name = "gnfs",
+    name = "gnfs_native",
     copts = CXX17,
     srcs = ["src/main.cpp"],
     deps = [":core", ":gpu_kernels", "@boost.multiprecision"],

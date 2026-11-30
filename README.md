@@ -1,6 +1,6 @@
 # GNFS CUDA / NVRTC
 
-実験的な GPU GNFS。special-q 格子ふるい、残余の GPU 補因子分解、Relation シャード出力、ネイティブの filtering・線形代数・平方根を持つ。CADO-NFS の classic polynomial 形式、非モニック・偶数次数の多項式を扱える。`//:finish` で保存済みシャードを CADO-NFS の filter・Block Wiedemann・平方根へ渡せる。小規模入力で GPU 追加収集を含む完走を実証したが、RSA-129 の再計算による完走は未実証。
+実験的な GPU GNFS。入口は `//:gnfs` に統一。通常実行は因子取得まで進み、小規模入力はネイティブ、大きな入力と `--relation-dir` を指定したジョブは GPU 収集と CADO-NFS の filter・Block Wiedemann・平方根を使う。`--sieve-only` を明示した場合だけ関係式の保存で止まる。`//:finish` は `//:gnfs` と同じ引数・同じ動作の互換名。小規模入力で GPU 追加収集を含む完走を実証したが、RSA-129 の再計算による完走は未実証。
 
 ## 性能と収率
 
@@ -27,29 +27,28 @@ bazel test //:gpu_e2e //:scale_gpu //:advanced_gpu --test_output=all
 
 `scale_cpu` と `scale_gpu` は同じソースから `.pyc` を生成するため、同一の `bazel test` 呼び出しには含めない。
 
-CPU のみで実行する場合は `bazel run //:gnfs_cpu -- 100160063 --cpu`。GPU は `bazel run //:gnfs -- 100160063`。GPU はデバイスの Compute Capability を実行時に検出する。`--config=ada` 等は互換用の別名。
+CPU のみで実行する場合は `bazel run //:gnfs -- 100160063 --cpu`。GPU は `bazel run //:gnfs -- 100160063`。GPU はデバイスの Compute Capability を実行時に検出する。`--config=ada` 等は互換用の別名。
 
 ## RSA-129 の実行例
 
 ```sh
 bazel run //:gnfs -- 114381625757888867669235779976146612010218296721242362562561842935706935245733897830597123563958705058989075147599290026879543541 \
-  --poly-file /absolute/path/polys/rsa129.poly --sieve-only --relation-dir /absolute/path/rels --tiles 0
+  --poly-file /absolute/path/polys/rsa129.poly --relation-dir /absolute/path/rels --tiles 2000
 ```
 
 200 bit を超える入力では、B・lp・タイル形状・q の下限を CADO-NFS のパラメータファイル（lim0, lpb0, I, qmin）に合わせた既定値にする（RSA-129 では B=6M, lp=2^28, 8192×4096, q≥750000）。明示した引数が優先される。
 
 ### 保存済み Relation から因子まで進める
 
-Docker と `tools/cado/Dockerfile` から構築した `cado-nfs-local` イメージが必要。既存の `rels` を使い、関係式が不足した場合に GPU 収集へ戻る Windows の例:
+大規模な後処理には Docker と `tools/cado/Dockerfile` から構築した `cado-nfs-local` イメージが必要。新規収集と再開は同じコマンドを使う。`--work-dir` と `--gpu-binary` の指定は不要。既存の `rels` があれば先に filtering を試し、不足時に GPU 収集へ戻る。Windows の例:
 
 ```powershell
-bazel build //:gnfs
-bazel run //:finish -- --poly-file C:/Users/hikar/develop/GNFS-gpu/polys/rsa129.poly --relation-dir C:/Users/hikar/develop/GNFS-gpu/rels --work-dir C:/Users/hikar/develop/GNFS-gpu/out/rsa129 --gpu-binary C:/Users/hikar/develop/GNFS-gpu/bazel-bin/gnfs.exe --threads 20
+bazel run //:gnfs -- 114381625757888867669235779976146612010218296721242362562561842935706935245733897830597123563958705058989075147599290026879543541 --poly-file C:/Users/hikar/develop/GNFS-gpu/polys/rsa129.poly --relation-dir C:/Users/hikar/develop/GNFS-gpu/rels --tiles 2000
 ```
 
-N と収集パラメータは `manifest.txt` から復元する。`--tiles-per-round` は追加収集するタイル数（既定 10000）、`--max-tiles` は既存分を含むタイル上限（既定 0 = 無制限）。先に CADO filtering を試し、不足した場合だけ追加するため、固定の 3000 万件まで収集する必要はない。シャードの全証明書（座標の primitive 条件、両ノルムの素因子積、uint32 素因子の素数性）、ヘッダ、末尾件数を検査し、128 シャードずつ不変の gzip バンドルにまとめる。再開時には取込済みシャードの SHA-256 も検査する。全 Relation を RAM に保持しない。
+再開時の収集パラメータは `manifest.txt` から復元し、指定した N・多項式と照合する。通常モードの `--tiles` は1回の収集量（既定 10000）、不足時は同じ量を追加する。`--tiles 0` も無制限の完走モードとして扱う。全体の探索上限を設けたい場合は `--max-tiles`（既存分を含む、既定 0 = 無制限）を使う。`--sieve-only` モードでは従来どおり `--tiles` は累計のタイル上限で、0 は無制限。先に CADO filtering を試し、不足した場合だけ追加するため、固定の 3000 万件まで収集する必要はない。シャードの全証明書（座標の primitive 条件、両ノルムの素因子積、uint32 素因子の素数性）、ヘッダ、末尾件数を検査し、128 シャードずつ不変の gzip バンドルにまとめる。再開時には取込済みシャードの SHA-256 も検査する。全 Relation を RAM に保持しない。
 
-`--gpu-binary` を省くと不足分を CADO の CPU siever で追加し、そのまま因子まで進む。`--filter-only` は追加収集を行わず、足りなければ exit 1 で終了する。`--prepare-only` は検証と取込ファイルの準備だけを行う。最終因子がすべて非自明で積が N に一致した場合だけ `factor ...` と `factors.json` を出力する。`filtering.json` に一意な件数、purge 後の行・ideal 数と excess、`finish.log` に直近の CADO ログを保存する。中断後は同じコマンドで再開する。強制終了で `finish.lock` が残った場合は、その計算のコンテナが停止したことを確認してからロックを除去する。同じ work-dir / relation-dir の同時利用は非対応。
+後処理の保存先は既定で `<relation-dir>.work`（例: `rels.work`）。必要な場合だけ `--work-dir` で変更する。`--relation-dir` 自体も、大きな入力では省略時に `out/gnfs-<入力のハッシュ>/relations` を選ぶ。`--cpu` は初回収集と不足分の補完を CPU で行う。`--filter-only` は既存データの後処理だけを試し、足りなければ exit 1。`--prepare-only` は検証と取込ファイルの準備だけを行う。最終因子がすべて非自明で積が N に一致した場合だけ `factor ...` と `factors.json` を出力する。`filtering.json` に一意な件数、purge 後の行・ideal 数と excess、`finish.log` に直近の CADO ログを保存する。中断後は同じコマンドで再開する。強制終了で `finish.lock` が残った場合は、その計算のコンテナが停止したことを確認してからロックを除去する。同じ work-dir / relation-dir の同時利用は非対応。
 
 後処理連携の実機試験:
 
@@ -115,9 +114,9 @@ bazel run //:gnfs -- 100160063 --poly-file /absolute/path/job.poly --audit
 
 ## ディスクベースの Relation 収集
 
-`--relation-dir <dir>` は `--sieve-only` を自動で有効にし、各タイルを `tile-<index>.rels` として出力する。先頭行にタイルの q・根・格子基底・領域を記録する。`manifest.txt` で設定を照合し、完了ファイルのあるタイルをスキップする。書き込み完了後に同一ディレクトリ内で rename する。ネイティブ LA を実行せず、全 Relation の RAM 保持を避ける。同一ディレクトリへの複数プロセスの同時書き込みは非対応。別 q 範囲の仕事は別ディレクトリに分ける。電源断に対する fsync 保証はない。
+`--sieve-only --relation-dir <dir>` は各タイルを `tile-<index>.rels` として出力して終了する。`--relation-dir` だけでは後処理も実行する。先頭行にタイルの q・根・格子基底・領域を記録する。`manifest.txt` で設定を照合し、完了ファイルのあるタイルをスキップする。書き込み完了後に同一ディレクトリ内で rename する。全 Relation の RAM 保持を避ける。同一ディレクトリへの複数プロセスの同時書き込みは非対応。別 q 範囲の仕事は別ディレクトリに分ける。電源断に対する fsync 保証はない。
 
-出力形式は CADO `las` と同じ `a,b:rational_hex_factors:algebraic_hex_factors`。a,b は十進、素因子は十六進で、重複を含む完全なリスト。各 norm をホストで厳密に計算し、素因子の積と一致することを確認してから出力する。CADO-NFS への import は `//:finish` で扱い、小規模入力で filter/LA/sqrt まで、RSA-129 で import と singleton purge まで検証済み。
+出力形式は CADO `las` と同じ `a,b:rational_hex_factors:algebraic_hex_factors`。a,b は十進、素因子は十六進で、重複を含む完全なリスト。各 norm をホストで厳密に計算し、素因子の積と一致することを確認してから出力する。CADO-NFS への import は通常モードの `//:gnfs` が行い、小規模入力で filter/LA/sqrt まで、RSA-129 で import と singleton purge まで検証済み。
 
 ネイティブの end-to-end モードは `--checkpoint <file>` で再開できる。`--tiles 0` は無制限、q 範囲がある場合はその範囲が尽きるまで。
 
@@ -161,7 +160,7 @@ python tools/cado_compare.py --poly polys/rsa129.poly --ours rels --cado polys/l
 
 ## 残存制約
 
-- CADO の [params.c130](https://github.com/cado-nfs/cado-nfs/blob/master/parameters/factor/params.c130) の `rels_wanted=30000000` は収集目標であり、RSA-129 に数学的に必要な固定件数ではない。lim0=6M / lim1=7.5M、lpb0=28 / lpb1=29 に対する設定で、本実装の対称上限と条件も異なる。必要量は重複と singleton 除去後の excess で判断する。ネイティブ filtering / LA / sqrt はこの規模に不向きであり、`//:finish` は CADO-NFS を利用する。raw rels/s から LA・平方根を含む完走時間は予測できない。
+- CADO の [params.c130](https://github.com/cado-nfs/cado-nfs/blob/master/parameters/factor/params.c130) の `rels_wanted=30000000` は収集目標であり、RSA-129 に数学的に必要な固定件数ではない。lim0=6M / lim1=7.5M、lpb0=28 / lpb1=29 に対する設定で、本実装の対称上限と条件も異なる。必要量は重複と singleton 除去後の excess で判断する。ネイティブ filtering / LA / sqrt はこの規模に不向きであり、`//:gnfs` は大規模後処理に CADO-NFS を利用する。raw rels/s から LA・平方根を含む完走時間は予測できない。
 - N に固定桁数上限はない。ただし factor base / lp / q / prime power は uint32、座標は int64、タイル点数は scan 添字範囲、GPU ノルムは 64 limb（2048 bit）までに制限される。
 - 本格的な Kleinjung/Murphy E 多項式選択、side 別の lim/lpb/mfb、CADO の J 自動調整、最適化 ECM Stage 2、一般の number field sqrt、プロセス内 multi-GPU は未実装。
 - 大入力を受理してノルムを計算できることと、十分な Relation が集まり因数分解に成功することは別。既知の因子を参照するコードはない。

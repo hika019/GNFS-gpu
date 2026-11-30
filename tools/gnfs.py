@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""Collect GNFS relations and finish the factorization through one command."""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+from python.runfiles import runfiles
+from tools import finish
+
+
+def native_binary():
+    name = '_main/gnfs_native' + ('.exe' if os.name == 'nt' else '')
+    resolved = runfiles.Create().Rlocation(name)
+    if not resolved or not Path(resolved).is_file():
+        raise FileNotFoundError('native GNFS runfile missing; run bazel run //:gnfs')
+    return str(Path(resolved).resolve())
+
+
+def parse_args(argv):
+    p = argparse.ArgumentParser(description=__doc__, epilog=
+        'Other sieve options (--B, --lp, --q-min, --q-max, --audit, etc.) are forwarded.')
+    p.add_argument('n', nargs='?', help='decimal integer; may be omitted when resuming with --poly-file')
+    p.add_argument('--poly-file', type=Path)
+    p.add_argument('--relation-dir', type=Path)
+    p.add_argument('--work-dir', type=Path, help='default: <relation-dir>.work')
+    p.add_argument('--write-poly', type=Path)
+    p.add_argument('--sieve-only', action='store_true', help='save relations and stop before filtering')
+    p.add_argument('--tiles', '--tiles-per-round', dest='tiles', type=int,
+                   help='tiles per collection round; in --sieve-only mode, total tile budget')
+    p.add_argument('--max-tiles', type=int, default=0, help='total tile limit for factorization; 0=unlimited')
+    p.add_argument('--threads', type=int, default=os.cpu_count() or 1)
+    p.add_argument('--cpu', action='store_true')
+    p.add_argument('--plan', action='store_true')
+    p.add_argument('--filter-only', action='store_true')
+    p.add_argument('--prepare-only', action='store_true')
+    p.add_argument('--image', default='cado-nfs-local')
+    p.add_argument('--gpu-binary', type=Path, help=argparse.SUPPRESS)  # legacy finish spelling
+    p.add_argument('--native', action='store_true', help=argparse.SUPPRESS)
+    args, other = p.parse_known_args(argv)
+    if args.threads < 1 or args.max_tiles < 0 or (args.tiles is not None and args.tiles < 0):
+        p.error('threads must be positive; tiles and max-tiles must be nonnegative')
+    if args.sieve_only and (args.filter_only or args.prepare_only):
+        p.error('--sieve-only cannot be combined with --filter-only/--prepare-only')
+    base = Path(os.environ.get('BUILD_WORKING_DIRECTORY', os.getcwd()))
+    for key in ('poly_file', 'relation_dir', 'work_dir', 'write_poly', 'gpu_binary'):
+        value = getattr(args, key)
+        if value is not None:
+            setattr(args, key, (value if value.is_absolute() else base / value).resolve())
+    if args.n is None and args.poly_file:
+        match = re.search(r'^\s*n:\s*(\d+)\s*(?:#.*)?$', args.poly_file.read_text(), re.M)
+        if match:
+            args.n = match[1]
+    if args.n is None or not re.fullmatch(r'[0-9]+', args.n) or int(args.n) < 4:
+        p.error('provide N >= 4 as a decimal integer')
+    return args, other, base
+
+
+def main(argv=None):
+    args, other, base = parse_args(sys.argv[1:] if argv is None else argv)
+    backend = native_binary()
+    cmd = [backend, args.n, *other]
+    if args.poly_file:
+        cmd += ['--poly-file', str(args.poly_file)]
+    if args.cpu:
+        cmd.append('--cpu')
+    if args.write_poly:
+        cmd += ['--write-poly', str(args.write_poly)]
+    # Small ordinary inputs keep the native E2E; large jobs use scalable CADO
+    # postprocessing. Explicit raw collection always has the same semantics.
+    native = (args.native or args.plan or args.sieve_only or
+              (int(args.n).bit_length() <= 200 and args.relation_dir is None and
+               not args.filter_only and not args.prepare_only))
+    if native:
+        if args.plan:
+            cmd.append('--plan')
+        if args.sieve_only:
+            cmd.append('--sieve-only')
+        if args.relation_dir:
+            cmd += ['--relation-dir', str(args.relation_dir)]
+        if args.tiles is not None:
+            cmd += ['--tiles', str(args.tiles)]
+        return subprocess.run(cmd).returncode
+
+    if args.relation_dir is None:
+        key = hashlib.sha256(args.n.encode()).hexdigest()[:12]
+        args.relation_dir = base / 'out' / ('gnfs-' + key) / 'relations'
+    if args.work_dir is None:
+        args.work_dir = args.relation_dir.with_name(args.relation_dir.name + '.work')
+    manifest = args.relation_dir / 'manifest.txt'
+    snapshot = args.work_dir / 'job.poly'
+    batch = args.tiles or 10000
+    print(f'factorization: relations={args.relation_dir} work={args.work_dir}', file=sys.stderr)
+    if not manifest.exists():
+        if any(args.relation_dir.glob('tile-*.rels')):
+            raise ValueError('relation shards exist but manifest.txt is missing; restore it or use a new directory')
+        if args.filter_only or args.prepare_only:
+            raise ValueError('no relation manifest; run without --filter-only/--prepare-only to collect first')
+        args.work_dir.mkdir(parents=True, exist_ok=True)
+        if args.poly_file is None:
+            args.poly_file = args.write_poly or snapshot
+            cmd += ['--write-poly', str(args.poly_file)]
+        target = min(batch, args.max_tiles) if args.max_tiles else batch
+        result = subprocess.run(cmd + ['--sieve-only', '--relation-dir', str(args.relation_dir),
+                                       '--tiles', str(target)])
+        if result.returncode or not manifest.exists():
+            # Native pre-processing may already have printed verified factors.
+            return result.returncode
+    elif args.poly_file is None:
+        if not snapshot.is_file():
+            raise ValueError('resuming this job needs --poly-file (no saved polynomial in the work directory)')
+        args.poly_file = snapshot
+    job = finish.read_job(args.relation_dir, args.poly_file)
+    if job['n'] != int(args.n):
+        raise ValueError('N does not match the relation manifest')
+    # Validate explicit sieve overrides against the persisted job, and carry
+    # audit options into every subsequent collection round.
+    native_options = other + (['--cpu'] if args.cpu else [])
+    if other:
+        check = argparse.Namespace(gpu_binary=backend, poly_file=args.poly_file,
+                                   relation_dir=args.relation_dir, native_options=native_options)
+        finish.collect(check, job, 1)
+    opts = ['--poly-file', str(args.poly_file), '--relation-dir', str(args.relation_dir),
+            '--work-dir', str(args.work_dir), '--threads', str(args.threads), '--image', args.image,
+            '--tiles-per-round', str(batch), '--max-tiles', str(args.max_tiles)]
+    if args.filter_only:
+        opts.append('--filter-only')
+    elif args.prepare_only:
+        opts.append('--prepare-only')
+    elif not args.cpu:
+        opts += ['--gpu-binary', str(args.gpu_binary or backend)]
+    return finish.main(opts, native_options=native_options)
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        print(f'error: {error}', file=sys.stderr)
+        sys.exit(2)

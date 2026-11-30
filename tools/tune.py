@@ -61,7 +61,7 @@ def relation_stats(directory, bound):
 
 def command(binary, n, poly, directory, job, tiles):
     cmd = [str(binary), str(n), '--poly-file', str(poly), '--relation-dir', str(directory),
-           '--tiles', str(tiles)]
+           '--sieve-only', '--tiles', str(tiles)]
     for field in FIELDS:
         value = job[field]
         if field == 'all':

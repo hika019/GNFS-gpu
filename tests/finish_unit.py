@@ -11,9 +11,34 @@ from unittest.mock import patch
 from tools.finish import (cado_command, checked_shard, prepare, prime32,
                           read_job, run_cado)
 from tools.tune import relation_stats
+from tools import gnfs as cli
 
 
 class HandoffTest(unittest.TestCase):
+    def test_unified_sieve_only_preserves_native_budget(self):
+        with patch('tools.gnfs.native_binary', return_value='backend'), \
+             patch('tools.gnfs.subprocess.run') as run:
+            run.return_value.returncode = 0
+            self.assertEqual(cli.main(['10763', '--poly-file', str(self.poly),
+                                       '--relation-dir', str(self.rels), '--sieve-only',
+                                       '--tiles', '2000']), 0)
+            command = run.call_args.args[0]
+            self.assertIn('--sieve-only', command)
+            self.assertEqual(command[command.index('--tiles') + 1], '2000')
+
+    def test_unified_factorization_defaults_workdir_and_gpu(self):
+        with patch('tools.gnfs.native_binary', return_value='backend'), \
+             patch('tools.gnfs.finish.main', return_value=0) as finish_main:
+            self.assertEqual(cli.main(['10763', '--poly-file', str(self.poly),
+                                       '--relation-dir', str(self.rels), '--tiles', '2000']), 0)
+            command = finish_main.call_args.args[0]
+            self.assertEqual(command[command.index('--work-dir') + 1], str(self.root / 'rels.work'))
+            self.assertEqual(command[command.index('--gpu-binary') + 1], 'backend')
+            self.assertEqual(command[command.index('--tiles-per-round') + 1], '2000')
+        with patch('tools.gnfs.native_binary', return_value='backend'):
+            with self.assertRaisesRegex(ValueError, 'N does not match'):
+                cli.main(['10765', '--poly-file', str(self.poly), '--relation-dir', str(self.rels)])
+
     def test_quality_counts_use_parity_prime_ideals_and_unique_coordinates(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
