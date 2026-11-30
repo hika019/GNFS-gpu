@@ -12,7 +12,7 @@
 namespace gnfs {
 static_assert(sizeof(Poly)==40 && sizeof(Tile)==56 && sizeof(Entry)==32 && sizeof(Candidate)==24 && sizeof(Side)==544 && sizeof(Result)==1112 && sizeof(Options)==40, "host ABI mismatch");
 static U cache_hash(const char* data,size_t n){U h=14695981039346656037ULL;for(size_t i=0;i<n;i++){h^=static_cast<unsigned char>(data[i]);h*=1099511628211ULL;}return h;}
-static fs::path cubin_path(int major,int minor){auto dir=std::getenv("GNFS_NVRTC_CACHE");if(!dir||!*dir||std::getenv("GNFS_NVRTC"))return {};std::string key=std::string("cuda13.0.2;std=c++17;fmad=false;")+std::to_string(major)+"."+std::to_string(minor)+";"+std::to_string(cache_hash(device_source,std::strlen(device_source)));return fs::path(dir)/(key+".cubin-cache");}
+static fs::path cubin_path(int major,int minor){auto dir=std::getenv("GNFS_NVRTC_CACHE");if(!dir||!*dir||std::getenv("GNFS_NVRTC"))return {};std::string key=std::string("cuda13.0.2;std=c++17;fmad=false;ftz=false;")+std::to_string(major)+"."+std::to_string(minor)+";"+std::to_string(cache_hash(device_source,std::strlen(device_source)));return fs::path(dir)/(key+".cubin-cache");}
 static std::vector<char> read_cubin(const fs::path& p){if(p.empty())return {};std::ifstream in(p,std::ios::binary);U n=0,h=0;if(!in.read(reinterpret_cast<char*>(&n),sizeof n)||!in.read(reinterpret_cast<char*>(&h),sizeof h)||!n||n>64*1024*1024)return {};std::vector<char> data(static_cast<size_t>(n));if(!in.read(data.data(),data.size())||in.peek()!=EOF||cache_hash(data.data(),data.size())!=h)return {};return data;}
 static void save_cubin(const fs::path& p,const std::vector<char>& data){if(p.empty()||data.empty()||data.size()>64*1024*1024)return;try{fs::create_directories(p.parent_path());auto tmp=p;tmp+="."+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+"."+std::to_string(std::random_device{}())+".tmp";std::ofstream out(tmp,std::ios::binary|std::ios::trunc);U n=data.size(),h=cache_hash(data.data(),data.size());out.write(reinterpret_cast<const char*>(&n),sizeof n);out.write(reinterpret_cast<const char*>(&h),sizeof h);out.write(data.data(),data.size());out.close();std::error_code ec;if(out)fs::rename(tmp,p,ec);fs::remove(tmp,ec);}catch(const std::exception&){/* cache is an optional optimization */}}
 std::vector<char> compile_device_code(int major,int minor,bool cache){auto path=cache?cubin_path(major,minor):fs::path{};auto cached=read_cubin(path);if(!cached.empty())return cached;
@@ -32,7 +32,7 @@ std::vector<char> compile_device_code(int major,int minor,bool cache){auto path=
  RTC(nvrtcCreateProgram,(Handle*,const char*,const char*,int,const char* const*,const char* const*));RTC(nvrtcCompileProgram,(Handle,int,const char* const*));RTC(nvrtcGetProgramLogSize,(Handle,size_t*));RTC(nvrtcGetProgramLog,(Handle,char*));RTC(nvrtcGetCUBINSize,(Handle,size_t*));RTC(nvrtcGetCUBIN,(Handle,char*));RTC(nvrtcDestroyProgram,(Handle*));
 #undef RTC
  auto ok=[](int r,const char* n){if(r)throw std::runtime_error(std::string(n)+": NVRTC error "+std::to_string(r));};Handle program=nullptr;ok(nvrtcCreateProgram(&program,device_source,"gnfs_device.cu",0,nullptr,nullptr),"nvrtcCreateProgram");std::vector<char> code;
- try{std::string arch="--gpu-architecture=sm_"+std::to_string(major)+std::to_string(minor);const char* opts[]={arch.c_str(),"--std=c++17","--fmad=false"};int status=nvrtcCompileProgram(program,3,opts);if(status){size_t n=0;nvrtcGetProgramLogSize(program,&n);std::vector<char> log(n+1,0);if(n)nvrtcGetProgramLog(program,log.data());throw std::runtime_error(std::string("NVRTC compilation failed: ")+log.data());}size_t n=0;ok(nvrtcGetCUBINSize(program,&n),"nvrtcGetCUBINSize");code.resize(n);ok(nvrtcGetCUBIN(program,code.data()),"nvrtcGetCUBIN");}catch(...){nvrtcDestroyProgram(&program);throw;}ok(nvrtcDestroyProgram(&program),"nvrtcDestroyProgram");
+ try{std::string arch="--gpu-architecture=sm_"+std::to_string(major)+std::to_string(minor);const char* opts[]={arch.c_str(),"--std=c++17","--fmad=false","--ftz=false"};int status=nvrtcCompileProgram(program,4,opts);if(status){size_t n=0;nvrtcGetProgramLogSize(program,&n);std::vector<char> log(n+1,0);if(n)nvrtcGetProgramLog(program,log.data());throw std::runtime_error(std::string("NVRTC compilation failed: ")+log.data());}size_t n=0;ok(nvrtcGetCUBINSize(program,&n),"nvrtcGetCUBINSize");code.resize(n);ok(nvrtcGetCUBIN(program,code.data()),"nvrtcGetCUBIN");}catch(...){nvrtcDestroyProgram(&program);throw;}ok(nvrtcDestroyProgram(&program),"nvrtcDestroyProgram");
  save_cubin(path,code);return code;
 }
 Driver::Driver(){
@@ -68,7 +68,7 @@ inline int grid(U n){return int((n+BLOCK-1)/BLOCK);}
 #define K(name,n,...) driver().launch(#name,grid(n),BLOCK,__VA_ARGS__)
 template<class T> void scan(CUdeviceptr in,CUdeviceptr out,V n){if(!n)return;V blocks=V(grid(n));Dev<T> totals(blocks);driver().launch(sizeof(T)==8?"scan_block64":"scan_block32",blocks,BLOCK,in,out,totals.p,n);if(blocks>1){Dev<T> offsets(blocks);scan<T>(totals.p,offsets.p,blocks);driver().launch(sizeof(T)==8?"scan_add64":"scan_add32",blocks,BLOCK,out,offsets.p,n);}}
 // Device-resident factor base (one per side), replaced only when the host vector changes.
-struct Resident{const FBRoot* host=nullptr;size_t n=0;std::unique_ptr<Dev<FBRoot>> dev;V density_min=0;double density=0;}; // density: cached sum of 1/mod over roots with mod >= density_min
+struct Resident{const FBRoot* host=nullptr;size_t n=0;std::unique_ptr<Dev<FBRoot>> dev;V density_min=0,bucket_min=0;double density=0,bucket_density=0;}; // density: cached sum of 1/mod over roots with mod >= density_min
 static std::array<Resident,2>& resident(){static auto* r=new std::array<Resident,2>;return *r;}
 static std::mutex& resident_mutex(){static auto* m=new std::mutex;return *m;} // tiles in flight share the resident base
 // Entries per side: [base | extra], each sorted by modulus.  Dense congruences
@@ -77,9 +77,12 @@ static std::mutex& resident_mutex(){static auto* m=new std::mutex;return *m;} //
 // every point of its lattice: it is never walked, its weight is a constant score
 // bias and q joins the trial-division list.
 struct Group{V lo,hi;bool dense;bool cooperative=false;bool fk=false;};
-struct SideEntries{std::unique_ptr<Dev<Entry>> es;std::vector<Group> groups;std::unique_ptr<Dev<V>> trial;std::unique_ptr<Dev<U>> recip;V ntrial=0,bias=0;double density=0;}; // recip: Barrett constants floor((2^64-1)/p) of the trial primes; density: sum of 1/mod over sparse roots (expected hits per point)
+struct SideEntries{std::unique_ptr<Dev<Entry>> es;std::vector<Group> groups;std::unique_ptr<Dev<V>> trial;std::unique_ptr<Dev<U>> recip;V ntrial=0,bias=0;double density=0,bucket_density=0;}; // recip: Barrett constants floor((2^64-1)/p) of the trial primes; density: sum of 1/mod over sparse roots (expected hits per point)
 static constexpr V WALK_CHUNK=64,RESIEVE_SLOTS=64;
 static V env_v(const char* k,V d){auto v=std::getenv(k);return v&&*v?V(std::stoul(v)):d;}
+// The fused path wins for large rows; the measured 2048-wide RSA100 region
+// did not benefit and stays on the legacy path unless explicitly forced.
+static bool fused_enabled(Tile t){return U(t.w)*4<=48*1024&&!std::getenv("GNFS_NO_GATHER")&&env_v("GNFS_FUSED_SIEVE",t.w>=4096);}
 static V coop_max(){static V c=env_v("GNFS_COOP_MAX",512);return c;} // warp-per-entry below this modulus
 // Resieve (modes 1-3) uses FK above this modulus; below it the row walk is as fast.
 static V fk_min(Tile t){static V f=env_v("GNFS_FK_MIN",0);return f?f:V(std::min<U>(U(t.w)*128,UINT32_MAX));} // measured on RSA-129, w=8192: 1M is the joint optimum of score + resieve
@@ -87,7 +90,7 @@ static SideEntries build_entries(int side,Tile t,const std::vector<FBRoot>& base
  auto& r=resident()[size_t(side)];std::lock_guard<std::mutex> resident_lock(resident_mutex());
  // A replacement waits for every stream (other tiles may still read the old base), and
  // the new upload completes before any other stream can see it.
- if(r.host!=base.data()||r.n!=base.size()){if(r.dev)CK(cuCtxSynchronize());r.dev=std::make_unique<Dev<FBRoot>>(base.size());r.dev->upload(base.data());CK(cuStreamSynchronize(current_stream()));r.host=base.data();r.n=base.size();r.density_min=0;}
+ if(r.host!=base.data()||r.n!=base.size()){if(r.dev)CK(cuCtxSynchronize());r.dev=std::make_unique<Dev<FBRoot>>(base.size());r.dev->upload(base.data());CK(cuStreamSynchronize(current_stream()));r.host=base.data();r.n=base.size();r.density_min=r.bucket_min=0;}
  SideEntries s;V nb=V(base.size()),nx=V(extra.size());s.es=std::make_unique<Dev<Entry>>(size_t(nb)+nx);
  if(nb)K(make_entries,nb,r.dev->p,nb,t,s.es->p,error.p);
  if(nx){Dev<FBRoot> x(nx);x.upload(extra.data());K(make_entries,nx,x.p,nx,t,s.es->p+U(nb)*sizeof(Entry),error.p);}
@@ -95,6 +98,8 @@ static SideEntries build_entries(int side,Tile t,const std::vector<FBRoot>& base
  auto add=[&](const std::vector<FBRoot>& v,V offset){V nv=V(v.size()),dense=V(std::lower_bound(v.begin(),v.end(),t.w,[](const FBRoot& z,V w){return z.mod<w;})-v.begin());
   for(V i=0;i<dense;i++)tp.push_back(v[i].p);V fm=fk_min(t);auto density=[&]{double d=0;for(auto at=std::lower_bound(v.begin(),v.end(),fm,[](const FBRoot& z,V m){return z.mod<m;});at!=v.end();++at)d+=1.0/at->mod;return d;};
   if(&v==&base){if(r.density_min!=fm){r.density=density();r.density_min=fm;}s.density+=r.density;}else s.density+=density();
+  auto bucket_density=[&]{double d=0;for(auto at=v.begin()+dense;at!=v.end();++at)d+=1.0/at->mod;return d;};
+  if(&v==&base){if(r.bucket_min!=t.w){r.bucket_density=bucket_density();r.bucket_min=t.w;}s.bucket_density+=r.bucket_density;}else s.bucket_density+=bucket_density();
   std::vector<V> skip;if(det>1&&det<=UINT32_MAX){auto at=std::lower_bound(v.begin(),v.end(),V(det),[](const FBRoot& z,V m){return z.mod<m;});for(;at!=v.end()&&at->mod==det;++at){bool ok=true;Entry e=make_entry(*at,t,ok);if(ok&&e.step==1&&e.rowcoef==0){skip.push_back(V(at-v.begin()));s.bias+=e.weight;tp.push_back(e.p);}}}
   V lo=0;for(V k:skip){if(k>lo)s.groups.push_back({offset+lo,offset+k,false});lo=k+1;}
   // split [lo,nv) at the dense boundary
@@ -131,21 +136,67 @@ static void score_side(const SideEntries& s,Tile t,CUdeviceptr score){
  Dev<V> rg(ranges.size());rg.upload(ranges.data());
  driver().launch_shared("row_sieve",t.h,256,t.w*4,s.es->p,rg.p,V(ranges.size()/3),t,buckets.p,bcount.p,cap,score);
  if(driver().profile){auto& p=driver().profile_time["score_side"];p.first+=std::chrono::duration<double>(std::chrono::steady_clock::now()-t0).count();p.second++;}}
+// All sparse hits are bucketed, so a row can finish both scoring and the
+// conservative norm test without a global per-point score array. Proven side 1
+// marks gate side 0's bucket writes and norm work. Overflow reruns the old path.
+static bool fused_mark(Tile t,WideSpec sp,const std::array<SideEntries,2>& ent,CUdeviceptr co,CUdeviceptr signs,CUdeviceptr dc,CUdeviceptr fc,U margin,int shift0,int shift1,int coeff_shift0,int coeff_shift1,CUdeviceptr bits,CUdeviceptr error){
+ if(!fused_enabled(t))return false;
+ V n=t.w*t.h,nw=V((U(n)+31)/32),capacity=env_v("GNFS_FUSED_LIST_CAP",std::max<V>(n/16,1024));
+ capacity=std::max<V>(1,std::min(capacity,n));
+ static const V max_threads=[](){int m=0;auto& d=driver();d.check(d.cuFuncGetAttribute(&m,0,d.function("row_pre_mark")),"row_pre_mark max threads");return V(m);}();
+ V threads=std::max<V>(32,std::min(env_v("GNFS_FUSED_THREADS",512),max_threads)/32*32);
+ Dev<V> gate(nw),positions(capacity),scores(capacity),count(1);gate.zero();
+ for(int side:{1,0}){
+  const auto& e=ent[side];
+  double fraction=side?1.0:0.125;
+  V cap=std::max<V>(1,V(std::min<double>(t.w,double(t.w)*e.bucket_density*fraction*1.25+256)));
+  cap=std::min<V>(t.w,std::max<V>(1,env_v("GNFS_FUSED_BUCKET_CAP",cap)));
+  Dev<V> buckets(size_t(t.h)*cap),bcount(t.h),overflow(1);bcount.zero();overflow.zero();count.zero();
+  CUdeviceptr mask=side?0:gate.p;std::vector<V> ranges;
+  for(auto g:e.groups){if(g.lo==g.hi)continue;if(g.dense){ranges.push_back(g.lo);ranges.push_back(g.hi);ranges.push_back(g.cooperative);continue;}
+   V ne=g.hi-g.lo;U tasks=U(ne)*((t.h+63)/64);CUdeviceptr es=e.es->p+U(g.lo)*sizeof(Entry);
+   for(U base=0;base<tasks;){U amount=std::min<U>(tasks-base,U(1)<<24);K(bucket_walk,amount,es,ne,t,base,amount,g.fk,mask,buckets.p,bcount.p,cap,overflow.p);base+=amount;}}
+  Dev<V> rg(ranges.size());rg.upload(ranges.data());V first=side?2:0,degree=side?sp.degree:1;
+  driver().launch_shared("row_pre_mark",t.h,threads,t.w*4,e.es->p,rg.p,V(ranges.size()/3),t,buckets.p,bcount.p,cap,mask,overflow.p,dc+U(first)*sizeof(double),fc+U(first)*sizeof(float),degree,e.bias,margin,side?shift1:shift0,side?coeff_shift1:coeff_shift0,positions.p,scores.p,count.p,capacity,side?gate.p:CUdeviceptr(0));
+  if(overflow.get(0)){driver().count("fused_bucket_fallback",1);return false;}
+  V amount=count.get(0);driver().count(side?"fused_side1_uncertain":"fused_side0_kept",amount);
+  if(amount>capacity){driver().count("fused_list_fallback",1);return false;}
+  K(exact_side_list,amount,amount,positions.p,scores.p,t,sp,co+U(first)*sp.limbs*sizeof(V),signs+U(first)*sizeof(V),degree,e.bias,margin,side==0,side?gate.p:bits,error);
+ }
+ driver().count("fused_tiles",1);return true;
+}
 static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot>*,2>& base,const std::array<std::vector<FBRoot>,2>& extra,Options o,WideSpec sp,const std::vector<V>& coeff,const std::vector<V>& signs,const std::vector<V>& bound){
  WideBatch b;b.has_hits=true;for(auto& x:b.hit_offsets)x.push_back(0);V n=t.w*t.h;b.points=n;V L=sp.limbs;if(L>64)throw std::runtime_error("norm exceeds 64 GPU limbs; reduce tile or use --cpu");
  Dev<V> error(1);error.zero();std::array<SideEntries,2> ent;for(int side=0;side<2;side++)ent[side]=build_entries(side,t,*base[side],extra[side],error);
- Dev<V> s0(n),s1(n);s0.zero();s1.zero();CUdeviceptr score[]={s0.p,s1.p};
- for(int side=0;side<2;side++)score_side(ent[side],t,score[side]);
  // Survivors live in a 1-bit map (n/32 words); rank = exclusive popcount prefix per word.
  V nw=V((U(n)+31)/32);Dev<V> co(coeff.size()),sg(signs.size()),bd(bound.size()),bits(nw);co.upload(coeff.data());sg.upload(signs.data());bd.upload(bound.data());bits.zero();
  std::vector<double> dv(signs.size());for(size_t j=0;j<signs.size();j++){double v=0;for(V k=L;k--;)v=v*4294967296.0+coeff[j*L+k];dv[j]=signs[j]?-v:v;}Dev<double> dco(dv.size());dco.upload(dv.data());std::vector<float> fv(dv.begin(),dv.end());Dev<float> fco(fv.size());fco.upload(fv.data());
  // Power-of-two scale per side keeping every float term below about 2^100.
  auto ext=[](I c0,I c1,I lo,I hi){return double(mag(c0))*std::max(std::fabs(double(lo)),std::fabs(double(hi)))+double(mag(c1))*std::fabs(double(hi));};
  double M=std::max({ext(t.a0,t.a1,t.lo,t.lo+I(t.w)),ext(t.b0,t.b1,t.lo,t.lo+I(t.w)),1.0});M=std::max(M,double(mag(t.j0)+t.h)*std::max(double(mag(t.a1)),double(mag(t.b1))));
- auto shift=[&](V first,V d){double c=1;for(V k=0;k<=d;k++)c=std::max(c,std::fabs(dv[first+k]));double need=(std::log2(c)+double(d)*std::log2(M)+double(d+1)-100)/double(d);return int(std::max(0.0,std::ceil(need)));};
+ auto shift=[&](V first,V d){double c=1;for(V k=0;k<=d;k++)c=std::max(c,std::fabs(dv[first+k]));double need=(std::log2(c)+double(d)*std::log2(M)+double(d+1)-100)/double(d);if(!std::isfinite(need))return 0;return int(std::max(0.0,std::ceil(need)));};
  int shift0=shift(0,1),shift1=shift(2,sp.degree);
- U margin=U(o.k)*weight(o.lp)+U(o.slack)+128;bool full=o.all;if(!full){V cap=std::max<V>(n/16,1024);Dev<V> list(cap),lc(1);lc.zero();K(pre_mark,n,t,sp.degree,dco.p,fco.p,s0.p,s1.p,ent[0].bias,ent[1].bias,margin,list.p,lc.p,cap,shift0,shift1);V m=lc.get(0);driver().count("premarked",m);if(m>cap)full=true;else K(wide_mark_list,m,list.p,m,t,sp,co.p,sg.p,s0.p,s1.p,ent[0].bias,ent[1].bias,o,margin,bits.p,error.p);}
- if(full)K(wide_mark,n,t,sp,co.p,sg.p,dco.p,s0.p,s1.p,ent[0].bias,ent[1].bias,o,margin,bits.p,error.p);s0.release();s1.release();
+ U margin=U(o.k)*weight(o.lp)+U(o.slack)+128;bool marked=false,use_fused=!o.all&&fused_enabled(t);
+ if(use_fused){
+ // Normalize coefficients as well as coordinates in the fused FP32 pass.
+ // This prevents powers of a very small scaled b from underflowing before
+ // multiplication by a large coefficient. All nonzero FP32 coefficients stay normal.
+ std::vector<float> fused_fc(fv.size());
+ auto fused_scale=[&](V first,V d){double largest=1,smallest=INFINITY;for(V k=0;k<=d;k++)if(dv[first+k]){largest=std::max(largest,std::fabs(dv[first+k]));smallest=std::min(smallest,std::fabs(dv[first+k]));}
+  int e=0;if(std::isfinite(largest))e=int(std::max(0.0,std::min(std::floor(std::log2(largest))-20,std::floor(std::log2(smallest))+100)));
+  for(V k=0;k<=d;k++)fused_fc[first+k]=float(std::ldexp(dv[first+k],-e));
+  double need=(std::log2(largest)-e+double(d)*std::log2(M)+double(d+1)-100)/d;
+  int q=std::isfinite(need)?int(std::max(0.0,std::ceil(need))):0;return std::pair<int,int>{q,e};};
+ auto fs0=fused_scale(0,1),fs1=fused_scale(2,sp.degree);Dev<float> fused_co(fused_fc.size());fused_co.upload(fused_fc.data());
+  marked=fused_mark(t,sp,ent,co.p,sg.p,dco.p,fused_co.p,margin,fs0.first,fs1.first,fs0.second,fs1.second,bits.p,error.p);
+ }
+ if(!marked){
+  if(use_fused)bits.zero();Dev<V> s0(n),s1(n);s0.zero();s1.zero();CUdeviceptr score[]={s0.p,s1.p};
+  for(int side=0;side<2;side++)score_side(ent[side],t,score[side]);
+  bool full=o.all;if(!full){V cap=std::max<V>(n/16,1024);Dev<V> list(cap),lc(1);lc.zero();K(pre_mark,n,t,sp.degree,dco.p,fco.p,s0.p,s1.p,ent[0].bias,ent[1].bias,margin,list.p,lc.p,cap,shift0,shift1);V m=lc.get(0);driver().count("premarked",m);if(m>cap)full=true;else K(wide_mark_list,m,list.p,m,t,sp,co.p,sg.p,s0.p,s1.p,ent[0].bias,ent[1].bias,o,margin,bits.p,error.p);}
+  if(full)K(wide_mark,n,t,sp,co.p,sg.p,dco.p,s0.p,s1.p,ent[0].bias,ent[1].bias,o,margin,bits.p,error.p);
+ }
+
  Dev<V> rank(size_t(nw)+1);{Dev<V> wc(size_t(nw)+1);K(bit_counts,U(nw)+1,nw,bits.p,wc.p);scan<V>(wc.p,rank.p,nw+1);}
  V nc=rank.get(nw);driver().count("points",n);driver().count("marked",nc);if(error.get(0))throw std::logic_error("GPU limb bound overflow or entry inverse failure");if(!nc)return b;
  Dev<Candidate> cs(nc);Dev<V> res(size_t(nc)*2*L);{Dev<V> pos(nc);K(bits_list,nw,nw,bits.p,rank.p,pos.p);K(wide_pack,nc,nc,t,sp,co.p,sg.p,pos.p,cs.p,res.p,error.p);}co.release();sg.release();

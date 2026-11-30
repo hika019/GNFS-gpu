@@ -56,14 +56,32 @@ extern "C" __global__ void fk_scatter(const Entry* es,V ne,Tile t,U count,V* buc
 }
 // ranges: triples (lo, hi, cooperative) of dense entries; cooperative ranges (small
 // moduli, many hits per row) are walked by a whole warp per entry.
-extern "C" __global__ void row_sieve(const Entry* es,const V* ranges,V nr,Tile t,const V* buckets,const V* bcount,V cap,V* score){
- extern __shared__ V sh[];V y=blockIdx.x,tid=threadIdx.x,nt=blockDim.x,lane=tid&31,warp=tid>>5,nw=nt>>5;
+__device__ inline void row_scores(const Entry* es,const V* ranges,V nr,Tile t,const V* buckets,const V* bcount,V cap,V* sh){
+ V y=blockIdx.x,tid=threadIdx.x,nt=blockDim.x,lane=tid&31,warp=tid>>5,nw=nt>>5;
  for(V x=tid;x<t.w;x+=nt)sh[x]=0;__syncthreads();
  for(V g=0;g<nr;g++){V lo=ranges[3*g],hi=ranges[3*g+1];
   if(ranges[3*g+2]){for(V i=lo+warp;i<hi;i+=nw){Entry e=es[i];Row r{};if(lane==0)r=row(e,t,y);r.first=__shfl_sync(0xffffffffu,r.first,0);r.step=__shfl_sync(0xffffffffu,r.step,0);r.count=__shfl_sync(0xffffffffu,r.count,0);for(V k=lane;k<r.count;k+=32)atomicAdd(sh+r.first+k*r.step,e.weight);}}
   else for(V i=lo+tid;i<hi;i+=nt){Entry e=es[i];Row r=row(e,t,y);for(V k=0;k<r.count;k++)atomicAdd(sh+r.first+k*r.step,e.weight);}}
  V n=bcount[y]<cap?bcount[y]:cap;const V* b=buckets+U(y)*cap;for(V k=tid;k<n;k+=nt){V v=b[k];atomicAdd(sh+(v>>11),v&2047u);}
- __syncthreads();V* out=score+U(y)*t.w;for(V x=tid;x<t.w;x+=nt)out[x]+=sh[x];
+ __syncthreads();
+}
+extern "C" __global__ void row_sieve(const Entry* es,const V* ranges,V nr,Tile t,const V* buckets,const V* bcount,V cap,V* score){
+ extern __shared__ V sh[];row_scores(es,ranges,nr,t,buckets,bcount,cap,sh);
+ V* out=score+U(blockIdx.x)*t.w;for(V x=threadIdx.x;x<t.w;x+=blockDim.x)out[x]+=sh[x];
+}
+
+// Region-local scoring and side-to-side gating, inspired by Cognition's glas
+// (cado-nfs-public b5ca9c4). Independent implementation: exact uint32 scores,
+// existing conservative norm bounds and no Hopper-specific instructions.
+// Every sparse hit goes to a row bucket. Overflow invalidates the fused result;
+// the caller reruns the legacy path rather than using an incomplete score.
+extern "C" __global__ void bucket_walk(const Entry* es,V ne,Tile t,U base,U count,bool use_fk,const V* gate,V* buckets,V* bcount,V cap,V* overflow){
+ U id=U(blockIdx.x)*blockDim.x+threadIdx.x;if(id>=count)return;id+=base;Entry e=es[id%ne];V chunk=V(id/ne);bool fk=use_fk&&fk_ok(e,t);if(fk&&chunk)return;
+ auto emit=[&](V y,V x){V pos=y*t.w+x;if(gate&&!((gate[pos>>5]>>(pos&31))&1))return;V k=atomicAdd(bcount+y,1u);if(k<cap)buckets[U(y)*cap+k]=(x<<11)|e.weight;else atomicExch(overflow,1u);};
+ if(fk){FK f=fk_reduce(I(e.mod),I(mul(e.slope,e.rowcoef,e.mod)),t.w);I x=-t.lo,y=-t.j0;while(y<0)fk_next(f,t.w,x,y);while(y<I(t.h)){emit(V(y),V(x));fk_next(f,t.w,x,y);}return;}
+ V y0=chunk*64;if(y0>=t.h)return;V y1=t.h-y0<64?t.h:y0+64;
+ if(e.divisor==1&&e.step==e.mod){U m=e.step,a=mul(e.slope,e.rowcoef,m),x=row(e,t,y0).first;for(V y=y0;y<y1;y++){for(U xx=x;xx<t.w;xx+=m)emit(y,V(xx));x+=a;if(x>=m)x-=m;}return;}
+ for(V y=y0;y<y1;y++){Row r=row(e,t,y);for(V k=0;k<r.count;k++)emit(y,r.first+k*r.step);}
 }
 // Small moduli have thousands of hits per row. Share each congruence across a
 // warp so the p=2 thread does not serialize an entire half-row of atomic adds.
@@ -110,6 +128,51 @@ __device__ inline bool surely_above_f(const float* fc,V degree,float a,float b,i
 // int64 -> float through 32-bit halves (2 roundings, inside the error bound above).
 // Magnitude split avoids the cancellation of a signed high half (x=-5 -> -2^32+(2^32-5)).
 __device__ inline float i64f(I x){U m=mag(x);float f=__uint2float_rn(unsigned(m>>32))*4294967296.0f+__uint2float_rn(unsigned(m));return x<0?-f:f;}
+// Classify the *exact* integer log threshold from the existing conservative
+// Horner interval. Only a range wholly within one power-of-two bin can decide;
+// cancellation, subnormals, infinities and bin boundaries use integer limbs.
+__device__ inline int norm_decision_f(const float* fc,V d,float a,float b,int shift,int coeff_shift,U allowance){
+ if(d>64)return 0;float v=fc[d],av=fabsf(v),bp=1,bp_error=0,underflow=0;
+ // Gradual-underflow error, including a tiny b^k subsequently multiplied by
+ // a large coefficient. The relative bound alone cannot cover that case.
+ for(V k=d;k--;){bp*=b;bp_error=bp_error*fabsf(b)+0x1p-148f;float term=fc[k]*bp;v=v*a+term;av=av*fabsf(a)+fabsf(term);underflow=underflow*fabsf(a)+fabsf(fc[k])*bp_error+0x1p-146f;}
+ float err=av*0x1p-14f+4*underflow+0x1p-120f,lo=fabsf(v)-err,hi=fabsf(v)+err;
+ if(!(lo>=0x1p-100f)||isinf(hi))return 0;
+ int el=((__float_as_int(lo)>>23)&255)-127,eh=((__float_as_int(hi)>>23)&255)-127;
+ if(el!=eh||el+int(d)*shift+coeff_shift<0)return 0;
+ return allowance>=44*U(el+int(d)*shift+coeff_shift)?1:-1;
+}
+__device__ inline int norm_decision_d(const double* dc,V d,double a,double b,U allowance){
+ if(d>64)return 0;double v=dc[d],av=fabs(v),bp=1;
+ for(V k=d;k--;){bp*=b;double term=dc[k]*bp;v=v*a+term;av=av*fabs(a)+fabs(term);}
+ double err=av*0x1p-40,lo=fabs(v)-err,hi=fabs(v)+err;
+ if(!(lo>=4.0)||isinf(hi))return 0;int el=ilogb(lo),eh=ilogb(hi);
+ if(el!=eh)return 0;return allowance>=44*U(el)?1:-1;
+}
+// Scores stay in shared memory. A proven side-1 pass sets the gate directly;
+// only uncertain norms leave for the limb kernel. Side 0 emits proven/uncertain
+// positions; the high position bit records a proof, and the final kernel checks
+// primitive coordinates. Tile positions are <2^30, so bit 31 is always free.
+extern "C" __global__ void row_pre_mark(const Entry* es,const V* ranges,V nr,Tile t,const V* buckets,const V* bcount,V bcap,const V* gate,const V* overflow,const double* dc,const float* fc,V degree,V bias,U margin,int shift,int coeff_shift,V* positions,V* scores,V* count,V capacity,V* output_gate){
+ if(*overflow)return;extern __shared__ V sh[];
+ if(gate){bool active=false;for(V x=threadIdx.x;x<t.w;x+=blockDim.x){V i=blockIdx.x*t.w+x;active|=(gate[i>>5]>>(i&31))&1;}if(!__syncthreads_or(active))return;}
+ row_scores(es,ranges,nr,t,buckets,bcount,bcap,sh);
+ for(V x=threadIdx.x;x<t.w;x+=blockDim.x){V i=blockIdx.x*t.w+x;if(gate&&!((gate[i>>5]>>(i&31))&1))continue;Candidate c=point(t,i);if(c.b==0)continue;
+  if(!((mag(c.a)|mag(c.b))&1)||(c.a%3==0&&c.b%3==0))continue;
+  U allowance=U(V(sh[x]+bias))+margin;
+  float fa=ldexpf(i64f(c.a),-shift),fb=ldexpf(i64f(c.b),-shift);int decision=0;
+  if((!c.a||fabsf(fa)>=0x1p-100f)&&fabsf(fb)>=0x1p-100f)decision=norm_decision_f(fc,degree,fa,fb,shift,coeff_shift,allowance);
+  if(!decision&&mag(c.a)<(U(1)<<53)&&mag(c.b)<(U(1)<<53))decision=norm_decision_d(dc,degree,double(c.a),double(c.b),allowance);
+  if(decision<0)continue;
+  if(decision>0&&output_gate){atomicOr(output_gate+(i>>5),1u<<(i&31));continue;}
+  V k=atomicAdd(count,1u);if(k<capacity){positions[k]=i|(decision>0?1u<<31:0);scores[k]=sh[x];}}
+}
+extern "C" __global__ void exact_side_list(V amount,const V* positions,const V* scores,Tile t,WideSpec sp,const V* co,const V* signs,V degree,V bias,U margin,bool final,V* bits,V* error){
+ V k=blockIdx.x*blockDim.x+threadIdx.x;if(k>=amount)return;V pos=positions[k],i=pos&0x7fffffffu;Candidate c=point(t,i);if(final&&gcd(mag(c.a),mag(c.b))!=1)return;
+ if(pos>>31){atomicOr(bits+(i>>5),1u<<(i&31));return;}
+ V n[WMAX],neg[WMAX],tmp[WMAX];if(!wnorm(n,neg,tmp,co,signs,degree,sp.limbs,c.a,c.b)){atomicExch(error,1);return;}
+ if(!wzero(n,sp.limbs)&&U(V(scores[k]+bias))+margin>=44*wfloorbits(n,sp.limbs))atomicOr(bits+(i>>5),1u<<(i&31));
+}
 extern "C" __global__ void wide_mark(Tile t,WideSpec sp,const V* co,const V* signs,const double* dco,const V* s0,const V* s1,V bias0,V bias1,Options o,U margin,V* bits,V* error){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=t.w*t.h)return;Candidate c=point(t,i);if(c.b==0)return;
  if(!o.all&&mag(c.a)<(U(1)<<53)&&mag(c.b)<(U(1)<<53)){double fa=double(c.a),fb=double(c.b);if(surely_above(dco,1,fa,fb,s0[i]+bias0+margin)||surely_above(dco+2,sp.degree,fa,fb,s1[i]+bias1+margin))return;}
  exact_mark(i,t,sp,co,signs,s0,s1,bias0,bias1,o,margin,bits,error);}

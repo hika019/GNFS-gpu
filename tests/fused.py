@@ -1,0 +1,100 @@
+"""Fused side gates must preserve exact relations, including overflow fallback."""
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+from python.runfiles import runfiles
+
+p = argparse.ArgumentParser()
+p.add_argument('binary')
+a = p.parse_args()
+binary = Path(a.binary)
+if not binary.is_file():
+    binary = Path(runfiles.Create().Rlocation(a.binary))
+binary = binary.resolve()
+
+with tempfile.TemporaryDirectory(prefix='gnfs-fused-') as temp:
+    root = Path(temp)
+    env = dict(os.environ, GNFS_NVRTC_CACHE=str(root / 'cache'), GNFS_PROFILE='1')
+    pairs = [(10763, -13, 2, [-5, 3, -1, 5]),
+             (1014077, -25, 2, [-3, 5, -1, -5, 3]),
+             (10763, -13, 2, [0, -pow(13 * pow(2, -1, 10763) % 10763, 2, 10763), 0, 1])]
+    used = 0
+    for case, (n, y0, y1, c) in enumerate(pairs):
+        poly = root / f'{case}.poly'
+        poly.write_text(f'n: {n}\nY0: {y0}\nY1: {y1}\nskew: 1\n' +
+                        ''.join(f'c{i}: {v}\n' for i, v in enumerate(c)))
+        variants = [('legacy', {'GNFS_FUSED_SIEVE': '0'}),
+                    ('fused', {'GNFS_FUSED_SIEVE': '1'}),
+                    ('bucket-overflow', {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_BUCKET_CAP': '1'}),
+                    ('list-overflow', {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_LIST_CAP': '1'})]
+        expected = None
+        for name, flags in variants:
+            directory = root / f'{case}-{name}'
+            cmd = [str(binary), str(n), '--poly-file', str(poly), '--B', '100', '--lp', '300',
+                   '--width', '63', '--height', '15', '--tiles', '3', '--audit',
+                   '--sieve-only', '--relation-dir', str(directory)]
+            result = subprocess.run(cmd, env=dict(env, **flags), capture_output=True, text=True, timeout=120)
+            assert result.returncode == 0, result.stderr
+            rows = [[line for line in shard.read_text().splitlines() if not line.startswith('#')]
+                    for shard in sorted(directory.glob('tile-*.rels'), key=lambda x: int(x.stem[5:]))]
+            assert any(rows), result.stderr
+            if expected is None:
+                expected = rows
+            assert rows == expected, (case, name)
+            if name == 'fused':
+                assert 'count=fused_tiles total=3' in result.stderr, result.stderr
+                used += 1
+            elif name == 'bucket-overflow':
+                assert 'count=fused_bucket_fallback total=' in result.stderr, result.stderr
+            elif name == 'list-overflow':
+                assert 'count=fused_list_fallback total=' in result.stderr, result.stderr
+        print(f'degree {len(c)-1}: fused, bucket overflow and list overflow match legacy per tile')
+    assert used == len(pairs)
+    # Preserve the root modulo N while spanning FP32/FP64 coefficient limits.
+    # Zero reports are valid here; --audit compares the entire candidate set
+    # and residuals against independent integer CPU scoring/norm evaluation.
+    for exponent in (100, 1200):
+        poly = root / f'large-{exponent}.poly'
+        c = [-5 + 10763 * (1 << exponent), 3, -1, 5]
+        poly.write_text('n: 10763\nY0: -13\nY1: 2\nskew: 1\n' +
+                        ''.join(f'c{i}: {v}\n' for i, v in enumerate(c)))
+        reference = None
+        for mode in ('0', '1'):
+            directory = root / f'large-{exponent}-{mode}'
+            cmd = [str(binary), '10763', '--poly-file', str(poly), '--B', '100', '--lp', '300',
+                   '--width', '63', '--height', '15', '--tiles', '1', '--audit',
+                   '--sieve-only', '--relation-dir', str(directory)]
+            result = subprocess.run(cmd, env=dict(env, GNFS_FUSED_SIEVE=mode),
+                                    capture_output=True, text=True, timeout=120)
+            assert result.returncode == 0, result.stderr
+            rows = [line for line in (directory / 'tile-0.rels').read_text().splitlines()
+                    if not line.startswith('#')]
+            if reference is None:
+                reference = rows
+            assert rows == reference, exponent
+            if mode == '1':
+                assert 'count=fused_tiles total=1' in result.stderr, result.stderr
+        print(f'{exponent}-bit coefficient scale: exact CPU audit matches')
+    # --all and rows larger than the shared-memory budget retain the reference path.
+    for label, width, extra in [('all', 63, ['--all']), ('wide', 16384, []), ('default-small', 63, [])]:
+        reference = None
+        for mode in ('0', '1'):
+            directory = root / f'{label}-{mode}'
+            cmd = [str(binary), '10763', '--poly-file', str(root / '0.poly'),
+                   '--B', '100', '--lp', '300', '--width', str(width), '--height', '1',
+                   '--tiles', '1', '--audit', '--sieve-only', '--relation-dir', str(directory), *extra]
+            flags = dict(env, GNFS_FUSED_SIEVE=mode)
+            if label == 'default-small' and mode == '1':
+                flags.pop('GNFS_FUSED_SIEVE', None)
+            result = subprocess.run(cmd, env=flags,
+                                    capture_output=True, text=True, timeout=120)
+            assert result.returncode == 0, result.stderr
+            rows = [line for line in (directory / 'tile-0.rels').read_text().splitlines()
+                    if not line.startswith('#')]
+            assert 'count=fused_tiles' not in result.stderr, result.stderr
+            if reference is None:
+                reference = rows
+            assert rows == reference, label
+print('fused gates / exact norms / odd row widths / both overflow fallbacks OK')

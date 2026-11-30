@@ -301,3 +301,58 @@ verified 38062 pending shards using 20 workers, and committed 2603673 raw
 reports / 58542 shards / 458 bundles (51.36 s prepare). Previously
 committed 20480 shards were reused. No bundle references are missing and the
 finish.lock was released. No additional sieving or factorization was started.
+
+2026-11-30 JST: region-local GPU scoring and algebraic-side gates
+Design reference (read-only source study, independently implemented):
+https://github.com/cognition-research/cado-nfs-public/blob/b5ca9c4fd3e331edc8978f93830f8de1e8dda70c/gpu-siever/src/sieve_core_gpu.cu
+Baseline: c870acd. No upstream source files, POSIX APIs, GMP/MPI/NCCL dependencies,
+Hopper-specific instructions or platform build changes were imported.
+New CUDA path: exact uint32 row scores in shared memory, algebraic-side survivors
+gate rational-side sparse bucket writes and norm evaluation; no whole-tile s0/s1
+score arrays. FP32 normalized coefficients/coordinates with relative and gradual
+underflow bounds, then FP64, then exact limb fallback for uncertain thresholds.
+Floating intervals decide only inside a single power-of-two bin. --ftz=false is
+explicit in NVRTC and the CUBIN cache key. Product/primality/host norm checks remain.
+Bucket/list overflow clears partial results and reruns the legacy scorer, preserving
+the candidate set. --all, GNFS_NO_GATHER and widths >12288 retain the legacy path.
+Default fusion: widths >=4096 fitting 48 KiB shared memory; small rows use legacy.
+GNFS_FUSED_SIEVE=0/1 is an optional override (still subject to shared memory/all).
+GNFS_FUSED_BUCKET_CAP, GNFS_FUSED_LIST_CAP, GNFS_FUSED_THREADS are diagnostics.
+
+PASS: fused_gpu, nvrtc_smoke, gpu_e2e, advanced_gpu.
+fused_gpu compares ordered relation lines per tile with legacy mode and runs the
+independent CPU --audit of candidates, coordinates, residuals and hit certificates.
+Cases: nonmonic cubic/quartic, cancellation/zero coefficient, odd width 63,
+forced bucket overflow and compact-list overflow, --all, width16384 fallback,
+default small-row policy; extra 2^100/2^1200 coefficient scales preserve the root
+modulo N and exercise normalized floating / nonfinite exact fallback.
+The large-scale coefficient cases permit zero reports; CPU candidate/residual
+audits are still mandatory. Normal comparison cases require nonzero reports.
+Windows and Ubuntu CI now compile the full device program via nvrtc_smoke.
+NOT TESTED LOCALLY: Linux runtime/build, other GPUs, full RSA129/RSA232 completion.
+Existing production relation directories were not modified by this work.
+
+Performance: RTX4090 / Windows / 20 logical CPUs / gpu-inflight=6, same saved
+polynomials, k=2. Warm CUBIN, GNFS_PROFILE unset, --log-every 0, native raw export.
+Order before/after/after/before/before/after, 3 samples each, automatic path policy.
+RSA100: B=650000 lp=2^25, 2048x1024, first1000 tiles q>=180000, legacy selected.
+Median seconds: backend 4.43565 -> 4.47414, host 2.17651 -> 2.18235,
+wall 2.47330 -> 2.45724, whole process 2.90216 -> 2.88051. Essentially unchanged;
+no meaningful RSA100 speedup claim. Forced fusion was slightly slower in pilots.
+RSA129: B=6000000 lp=2^28, 8192x4096, first220 tiles q>=25000, fusion selected.
+Median seconds: backend 10.66910 -> 9.77582, host 0.753013 -> 0.742221,
+wall 1.98122 -> 1.82649, whole process 3.05739 -> 2.91837.
+RSA129 sieve elapsed -7.8%, throughput +8.5%; backend durations overlap across
+streams and are not additive with host time or wall time. No LA/sqrt time claim.
+Every before/after run matches exact report count and ordered relation-line SHA:
+ RSA100 79072: e0f2ea0685f46233a112a32f79135f5c69b6c7aa64b9cb1bbf23b16ea9457d49
+ RSA129 80368: ef44cfbfc9105cb5c7906f862cbe357e6498de8e90c762af3a8d99bfbf8e3b94
+Binary SHA256 before: 9acfb57509be6511151f3b1759f6772371e0002b6d00f188f7d3124c3959f4cd
+Binary SHA256 after:  b65a3668d54b3063c19449cbc87856cce3ffb4ddad44e6bb9c1ae55969d53d3a
+Artifacts: out/cognition-integration/comparison-v5.json, binaries-v5.json,
+compare-final.py, bench.py, v5-*.log, and per-run tile shards. Relation hashes
+exclude headers/footer and concatenate relation lines in ascending tile order.
+Regressions: bazel test //:fused_gpu //:nvrtc_smoke //:gpu_e2e //:advanced_gpu
+ --test_output=errors --local_test_jobs=1. Final fused_gpu passed again (13.0 s)
+after removing the redundant bitmap clear from the non-fused legacy path.
+Generated src/device_source.hpp matches tools/generate_device.py; diff check clean.
