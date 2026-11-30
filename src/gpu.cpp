@@ -65,7 +65,7 @@ static std::array<Resident,2>& resident(){static auto* r=new std::array<Resident
 // every point of its lattice: it is never walked, its weight is a constant score
 // bias and q joins the trial-division list.
 struct Group{V lo,hi;bool dense;bool cooperative=false;bool fk=false;};
-struct SideEntries{std::unique_ptr<Dev<Entry>> es;std::vector<Group> groups;std::unique_ptr<Dev<V>> trial;V ntrial=0,bias=0;double density=0;}; // density: sum of 1/mod over sparse roots (expected hits per point)
+struct SideEntries{std::unique_ptr<Dev<Entry>> es;std::vector<Group> groups;std::unique_ptr<Dev<V>> trial;std::unique_ptr<Dev<U>> recip;V ntrial=0,bias=0;double density=0;}; // recip: Barrett constants floor((2^64-1)/p) of the trial primes; density: sum of 1/mod over sparse roots (expected hits per point)
 static constexpr V WALK_CHUNK=64,RESIEVE_SLOTS=64;
 static V env_v(const char* k,V d){auto v=std::getenv(k);return v&&*v?V(std::stoul(v)):d;}
 static V coop_max(){static V c=env_v("GNFS_COOP_MAX",512);return c;} // warp-per-entry below this modulus
@@ -89,6 +89,7 @@ static SideEntries build_entries(int side,Tile t,const std::vector<FBRoot>& base
  std::vector<Group> all;add(base,0);all=s.groups;s.groups.clear();add(extra,nb);all.insert(all.end(),s.groups.begin(),s.groups.end());s.groups=all;
  std::sort(tp.begin(),tp.end());tp.erase(std::unique(tp.begin(),tp.end()),tp.end());
  s.ntrial=V(tp.size());s.trial=std::make_unique<Dev<V>>(tp.size());s.trial->upload(tp.data());
+ std::vector<U> rp(tp.size());for(size_t i=0;i<tp.size();i++)rp[i]=UINT64_MAX/tp[i];s.recip=std::make_unique<Dev<U>>(rp.size());s.recip->upload(rp.data());
  return s;}
 static void walk_all(const SideEntries& s,Tile t,int mode,CUdeviceptr score,CUdeviceptr bits,CUdeviceptr rank,CUdeviceptr cnt,CUdeviceptr off,CUdeviceptr primes,V stride=0){
  for(auto g:s.groups){if(g.lo==g.hi||(mode!=0&&g.dense))continue;V ne=g.hi-g.lo,chunk=g.dense?1:WALK_CHUNK;U tasks=U(ne)*((t.h+chunk-1)/chunk);CUdeviceptr es=s.es->p+U(g.lo)*sizeof(Entry);
@@ -120,32 +121,34 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
  Dev<V> error(1);error.zero();std::array<SideEntries,2> ent;for(int side=0;side<2;side++)ent[side]=build_entries(side,t,*base[side],extra[side],error);
  Dev<V> s0(n),s1(n);s0.zero();s1.zero();CUdeviceptr score[]={s0.p,s1.p};
  for(int side=0;side<2;side++)score_side(ent[side],t,score[side]);
- Dev<V> co(coeff.size()),sg(signs.size()),bd(bound.size()),mark(n+1),off(n+1);co.upload(coeff.data());sg.upload(signs.data());bd.upload(bound.data());mark.zero();
+ // Survivors live in a 1-bit map (n/32 words); rank = exclusive popcount prefix per word.
+ V nw=V((U(n)+31)/32);Dev<V> co(coeff.size()),sg(signs.size()),bd(bound.size()),bits(nw);co.upload(coeff.data());sg.upload(signs.data());bd.upload(bound.data());bits.zero();
  std::vector<double> dv(signs.size());for(size_t j=0;j<signs.size();j++){double v=0;for(V k=L;k--;)v=v*4294967296.0+coeff[j*L+k];dv[j]=signs[j]?-v:v;}Dev<double> dco(dv.size());dco.upload(dv.data());std::vector<float> fv(dv.begin(),dv.end());Dev<float> fco(fv.size());fco.upload(fv.data());
  // Power-of-two scale per side keeping every float term below about 2^100.
  auto ext=[](I c0,I c1,I lo,I hi){return double(mag(c0))*std::max(std::fabs(double(lo)),std::fabs(double(hi)))+double(mag(c1))*std::fabs(double(hi));};
  double M=std::max({ext(t.a0,t.a1,t.lo,t.lo+I(t.w)),ext(t.b0,t.b1,t.lo,t.lo+I(t.w)),1.0});M=std::max(M,double(mag(t.j0)+t.h)*std::max(double(mag(t.a1)),double(mag(t.b1))));
  auto shift=[&](V first,V d){double c=1;for(V k=0;k<=d;k++)c=std::max(c,std::fabs(dv[first+k]));double need=(std::log2(c)+double(d)*std::log2(M)+double(d+1)-100)/double(d);return int(std::max(0.0,std::ceil(need)));};
  int shift0=shift(0,1),shift1=shift(2,sp.degree);
- U margin=U(o.k)*weight(o.lp)+U(o.slack)+128;bool full=o.all;if(!full){V cap=std::max<V>(n/16,1024);Dev<V> list(cap),lc(1);lc.zero();K(pre_mark,n,t,sp.degree,dco.p,fco.p,s0.p,s1.p,ent[0].bias,ent[1].bias,margin,list.p,lc.p,cap,shift0,shift1);V m=lc.get(0);driver().count("premarked",m);if(m>cap)full=true;else K(wide_mark_list,m,list.p,m,t,sp,co.p,sg.p,s0.p,s1.p,ent[0].bias,ent[1].bias,o,margin,mark.p,error.p);}
- if(full)K(wide_mark,n,t,sp,co.p,sg.p,dco.p,s0.p,s1.p,ent[0].bias,ent[1].bias,o,margin,mark.p,error.p);s0.release();s1.release();scan<V>(mark.p,off.p,n+1);V nc=off.get(n);driver().count("points",n);driver().count("marked",nc);if(error.get(0))throw std::logic_error("GPU limb bound overflow or entry inverse failure");if(!nc)return b;
- Dev<Candidate> cs(nc);Dev<V> res(size_t(nc)*2*L);K(wide_pack,n,t,sp,co.p,sg.p,mark.p,off.p,cs.p,res.p,error.p);
- Dev<V> rank(n),bits((size_t(n)+31)/32);K(wide_rank,n,n,mark.p,off.p,rank.p);K(mark_bits,(U(n)+31)/32*32,n,mark.p,bits.p);mark.release();off.release();co.release();sg.release();
+ U margin=U(o.k)*weight(o.lp)+U(o.slack)+128;bool full=o.all;if(!full){V cap=std::max<V>(n/16,1024);Dev<V> list(cap),lc(1);lc.zero();K(pre_mark,n,t,sp.degree,dco.p,fco.p,s0.p,s1.p,ent[0].bias,ent[1].bias,margin,list.p,lc.p,cap,shift0,shift1);V m=lc.get(0);driver().count("premarked",m);if(m>cap)full=true;else K(wide_mark_list,m,list.p,m,t,sp,co.p,sg.p,s0.p,s1.p,ent[0].bias,ent[1].bias,o,margin,bits.p,error.p);}
+ if(full)K(wide_mark,n,t,sp,co.p,sg.p,dco.p,s0.p,s1.p,ent[0].bias,ent[1].bias,o,margin,bits.p,error.p);s0.release();s1.release();
+ Dev<V> rank(size_t(nw)+1);{Dev<V> wc(size_t(nw)+1);K(bit_counts,U(nw)+1,nw,bits.p,wc.p);scan<V>(wc.p,rank.p,nw+1);}
+ V nc=rank.get(nw);driver().count("points",n);driver().count("marked",nc);if(error.get(0))throw std::logic_error("GPU limb bound overflow or entry inverse failure");if(!nc)return b;
+ Dev<Candidate> cs(nc);Dev<V> res(size_t(nc)*2*L);{Dev<V> pos(nc);K(bits_list,nw,nw,bits.p,rank.p,pos.p);K(wide_pack,nc,nc,t,sp,co.p,sg.p,pos.p,cs.p,res.p,error.p);}co.release();sg.release();
  std::array<std::unique_ptr<Dev<U>>,2> hitidx;
  std::array<std::unique_ptr<Dev<V>>,2> hitprimes;
  for(int side=0;side<2;side++){
    Dev<U> cnt(nc+1);cnt.zero();hitidx[side]=std::make_unique<Dev<U>>(nc+1);auto& idx=*hitidx[side];
    // One resieve pass into RESIEVE_SLOTS per candidate; exact counts make the CSR.
    Dev<V> slots(size_t(nc)*RESIEVE_SLOTS);
-   walk_all(ent[side],t,3,0,bits.p,rank.p,cnt.p,0,slots.p,RESIEVE_SLOTS);if(ent[side].ntrial)K(trial_hits,nc,nc,L,res.p,side,ent[side].trial->p,ent[side].ntrial,3,cnt.p,CUdeviceptr(0),slots.p,RESIEVE_SLOTS);
+   walk_all(ent[side],t,3,0,bits.p,rank.p,cnt.p,0,slots.p,RESIEVE_SLOTS);if(ent[side].ntrial)K(trial_hits,U(nc)*32,nc,L,res.p,side,ent[side].trial->p,ent[side].recip->p,ent[side].ntrial,3,cnt.p,CUdeviceptr(0),slots.p,RESIEVE_SLOTS);
    scan<U>(cnt.p,idx.p,nc+1);U hits=idx.get(nc);driver().count(side?"hits1":"hits0",hits);if(!hits)continue;
    if(hits>SIZE_MAX/sizeof(V))throw std::runtime_error("resieve CSR size overflow; reduce tile dimensions");
    hitprimes[side]=std::make_unique<Dev<V>>(static_cast<size_t>(hits));auto& primes=*hitprimes[side];
    Dev<V> overflow(1);overflow.zero();K(slots_csr,nc,nc,RESIEVE_SLOTS,cnt.p,idx.p,slots.p,primes.p,overflow.p);
-   if(overflow.get(0)){driver().count("resieve_fallback",1);cnt.zero();walk_all(ent[side],t,2,0,bits.p,rank.p,cnt.p,idx.p,primes.p);if(ent[side].ntrial)K(trial_hits,nc,nc,L,res.p,side,ent[side].trial->p,ent[side].ntrial,2,cnt.p,idx.p,primes.p,V(0));}
+   if(overflow.get(0)){driver().count("resieve_fallback",1);cnt.zero();walk_all(ent[side],t,2,0,bits.p,rank.p,cnt.p,idx.p,primes.p);if(ent[side].ntrial)K(trial_hits,U(nc)*32,nc,L,res.p,side,ent[side].trial->p,ent[side].recip->p,ent[side].ntrial,2,cnt.p,idx.p,primes.p,V(0));}
    K(wide_strip_csr,nc,L,nc,res.p,side,idx.p,primes.p);
  }
- rank.release();bits.release();for(auto& e:ent){e.es.reset();e.trial.reset();}if(error.get(0))throw std::logic_error("GPU limb bound overflow");
+ rank.release();bits.release();for(auto& e:ent){e.es.reset();e.trial.reset();e.recip.reset();}if(error.get(0))throw std::logic_error("GPU limb bound overflow");
  Dev<V> m(nc+1),o2(nc+1);m.zero();K(wide_filter,nc,nc,L,res.p,bd.p,m.p);scan<V>(m.p,o2.p,nc+1);V no=o2.get(nc);driver().count("filtered",no);b.rejected=nc-no;if(!no)return b;
  Dev<Candidate> out(no);Dev<V> ores(size_t(no)*2*L);K(wide_output,nc,nc,L,m.p,o2.p,cs.p,res.p,out.p,ores.p);cs.release();res.release();bd.release();
  // Residuals are bounded by lp^k, independent of the original N size. Default k=2

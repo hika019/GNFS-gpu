@@ -151,10 +151,12 @@ extern "C" __global__ void make_entries(const FBRoot* rs,V n,Tile t,Entry* out,V
 // mode 0: add log weight.  Resieve modes (ranked candidates only): 1 count hits,
 // 2 emit into the CSR `off`, 3 count and emit into fixed `stride` slots per candidate
 // (one pass; the host falls back to mode 2 with the exact counts on overflow).
-// The 1-bit candidate map (n/8 bytes, L2-resident) filters hits before the rank read.
+// The 1-bit candidate map (n/8 bytes, L2-resident) filters hits; the candidate index
+// is the exclusive per-word prefix `rank` plus the popcount of the lower bits of the word.
+__device__ inline V bit_rank(const V* bits,const V* rank,V pos,bool& hit){V w=bits[pos>>5],b=pos&31;hit=(w>>b)&1;return rank[pos>>5]+__popc(w&((1u<<b)-1));}
 extern "C" __global__ void walk(const Entry* es,V ne,Tile t,V chunk,U base,U count,int mode,V* score,const V* bits,const V* rank,U* cnt,const U* off,V* primes,V stride){
  U id=U(blockIdx.x)*blockDim.x+threadIdx.x;if(id>=count)return;id+=base;Entry e=es[id%ne];V y0=V(id/ne)*chunk;if(y0>=t.h)return;V y1=t.h-y0<chunk?t.h:y0+chunk;
- auto act=[&](V pos){if(mode==0){atomicAdd(score+pos,e.weight);return;}if(!((bits[pos>>5]>>(pos&31))&1))return;V j=rank[pos];U z=atomicAdd((unsigned long long*)(cnt+j),1ULL);if(mode==2)primes[off[j]+z]=e.p;else if(mode==3&&z<stride)primes[U(j)*stride+z]=e.p;};
+ auto act=[&](V pos){if(mode==0){atomicAdd(score+pos,e.weight);return;}bool hit;V j=bit_rank(bits,rank,pos,hit);if(!hit)return;U z=atomicAdd((unsigned long long*)(cnt+j),1ULL);if(mode==2)primes[off[j]+z]=e.p;else if(mode==3&&z<stride)primes[U(j)*stride+z]=e.p;};
  if(e.divisor==1&&e.step==e.mod){U m=e.step,a=mul(e.slope,e.rowcoef,m);Row r=row(e,t,y0);U x=r.first;for(V y=y0;y<y1;y++){for(U xx=x;xx<t.w;xx+=m)act(y*t.w+V(xx));x+=a;if(x>=m)x-=m;}return;}
  for(V y=y0;y<y1;y++){Row r=row(e,t,y);for(V k=0;k<r.count;k++)act(y*t.w+r.first+k*r.step);}
 }
@@ -165,7 +167,7 @@ extern "C" __global__ void walk(const Entry* es,V ne,Tile t,V chunk,U base,U cou
 // as in walk, so no single thread ever owns a full-height row loop.
 extern "C" __global__ void walk_fk(const Entry* es,V ne,Tile t,U count,int mode,V* score,const V* bits,const V* rank,U* cnt,const U* off,V* primes,V stride){
  U id=U(blockIdx.x)*blockDim.x+threadIdx.x;if(id>=count)return;Entry e=es[id%ne];V chunk=V(id/ne);bool ok=fk_ok(e,t);if(ok&&chunk)return;
- auto act=[&](V pos){if(mode==0){atomicAdd(score+pos,e.weight);return;}if(!((bits[pos>>5]>>(pos&31))&1))return;V j=rank[pos];U z=atomicAdd((unsigned long long*)(cnt+j),1ULL);if(mode==2)primes[off[j]+z]=e.p;else if(mode==3&&z<stride)primes[U(j)*stride+z]=e.p;};
+ auto act=[&](V pos){if(mode==0){atomicAdd(score+pos,e.weight);return;}bool hit;V j=bit_rank(bits,rank,pos,hit);if(!hit)return;U z=atomicAdd((unsigned long long*)(cnt+j),1ULL);if(mode==2)primes[off[j]+z]=e.p;else if(mode==3&&z<stride)primes[U(j)*stride+z]=e.p;};
  if(ok){I w=t.w,h=t.h;FK f=fk_reduce(I(e.mod),I(mul(e.slope,e.rowcoef,e.mod)),w);I x=-t.lo,y=-t.j0;while(y<0)fk_next(f,w,x,y);while(y<h){act(V(y)*t.w+V(x));fk_next(f,w,x,y);}return;}
  V y0=chunk*64;if(y0>=t.h)return;V y1=t.h-y0<64?t.h:y0+64;for(V y=y0;y<y1;y++){Row r=row(e,t,y);for(V k=0;k<r.count;k++)act(y*t.w+r.first+k*r.step);}
 }
@@ -215,13 +217,14 @@ __device__ inline bool surely_above(const double* dc,V degree,double a,double b,
  double sum=dc[degree],abs_sum=fabs(sum),bp=1;
  for(V k=degree;k--;){bp*=b;double term=dc[k]*bp;sum=sum*a+term;abs_sum=abs_sum*fabs(a)+fabs(term);}
  double low=fabs(sum)-abs_sum*0x1p-40;if(!(low>=4.0))return false;int e=ilogb(low);return e>=2&&U(allowance)<44*U(e-1);}
-// Exact multi-limb survivor test of point i (the reference semantics).
-__device__ inline void exact_mark(V i,Tile t,WideSpec sp,const V* co,const V* signs,const V* s0,const V* s1,V bias0,V bias1,Options o,U margin,V* mark,V* error){Candidate c=point(t,i);if(c.b==0)return;V L=sp.limbs;V n[WMAX],neg[WMAX],tmp[WMAX];
+// Exact multi-limb survivor test of point i (the reference semantics); survivors set
+// bit i of the zeroed candidate bitmap.
+__device__ inline void exact_mark(V i,Tile t,WideSpec sp,const V* co,const V* signs,const V* s0,const V* s1,V bias0,V bias1,Options o,U margin,V* bits,V* error){Candidate c=point(t,i);if(c.b==0)return;V L=sp.limbs;V n[WMAX],neg[WMAX],tmp[WMAX];
  if(!wnorm(n,neg,tmp,co,signs,1,L,c.a,c.b)){atomicExch(error,1);return;}
  if(wzero(n,L)||(!o.all&&s0[i]+bias0+margin<44*wfloorbits(n,L)))return;
  if(!wnorm(n,neg,tmp,co+U(2)*L,signs+2,sp.degree,L,c.a,c.b)){atomicExch(error,1);return;}
  if(wzero(n,L)||(!o.all&&s1[i]+bias1+margin<44*wfloorbits(n,L)))return;
- mark[i]=gcd(mag(c.a),mag(c.b))==1;}
+ if(gcd(mag(c.a),mag(c.b))==1)atomicOr(bits+(i>>5),1u<<(i&31));}
 // margin = k*weight(lp)+slack+128, computed once on the host.
 // Float version of surely_above for the prefilter (consumer GPUs run FP64 at 1/64
 // rate).  a and b arrive scaled by 2^-shift (exact) so that the terms stay far below
@@ -237,9 +240,9 @@ __device__ inline bool surely_above_f(const float* fc,V degree,float a,float b,i
 // int64 -> float through 32-bit halves (2 roundings, inside the error bound above).
 // Magnitude split avoids the cancellation of a signed high half (x=-5 -> -2^32+(2^32-5)).
 __device__ inline float i64f(I x){U m=mag(x);float f=__uint2float_rn(unsigned(m>>32))*4294967296.0f+__uint2float_rn(unsigned(m));return x<0?-f:f;}
-extern "C" __global__ void wide_mark(Tile t,WideSpec sp,const V* co,const V* signs,const double* dco,const V* s0,const V* s1,V bias0,V bias1,Options o,U margin,V* mark,V* error){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=t.w*t.h)return;Candidate c=point(t,i);if(c.b==0)return;
+extern "C" __global__ void wide_mark(Tile t,WideSpec sp,const V* co,const V* signs,const double* dco,const V* s0,const V* s1,V bias0,V bias1,Options o,U margin,V* bits,V* error){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=t.w*t.h)return;Candidate c=point(t,i);if(c.b==0)return;
  if(!o.all&&mag(c.a)<(U(1)<<53)&&mag(c.b)<(U(1)<<53)){double fa=double(c.a),fb=double(c.b);if(surely_above(dco,1,fa,fb,s0[i]+bias0+margin)||surely_above(dco+2,sp.degree,fa,fb,s1[i]+bias1+margin))return;}
- exact_mark(i,t,sp,co,signs,s0,s1,bias0,bias1,o,margin,mark,error);}
+ exact_mark(i,t,sp,co,signs,s0,s1,bias0,bias1,o,margin,bits,error);}
 // Two-kernel form of wide_mark: a light kernel (no limb arrays, full occupancy) runs
 // the conservative double test on every point and appends the few points it cannot
 // reject; the exact test then runs on that list only.  Same marks as wide_mark; on
@@ -248,21 +251,34 @@ extern "C" __global__ void pre_mark(Tile t,V degree,const double* dco,const floa
  {float fa=i64f(c.a),fb=i64f(c.b);if(surely_above_f(fco+2,degree,ldexpf(fa,-shift1),ldexpf(fb,-shift1),shift1,s1[i]+bias1+margin))return;if(surely_above_f(fco,1,ldexpf(fa,-shift0),ldexpf(fb,-shift0),shift0,s0[i]+bias0+margin))return;}
  if(mag(c.a)<(U(1)<<53)&&mag(c.b)<(U(1)<<53)){double fa=double(c.a),fb=double(c.b);if(surely_above(dco,1,fa,fb,s0[i]+bias0+margin)||surely_above(dco+2,degree,fa,fb,s1[i]+bias1+margin))return;}
  V k=atomicAdd(count,1u);if(k<cap)list[k]=i;}
-extern "C" __global__ void wide_mark_list(const V* list,V m,Tile t,WideSpec sp,const V* co,const V* signs,const V* s0,const V* s1,V bias0,V bias1,Options o,U margin,V* mark,V* error){V k=blockIdx.x*blockDim.x+threadIdx.x;if(k>=m)return;exact_mark(list[k],t,sp,co,signs,s0,s1,bias0,bias1,o,margin,mark,error);}
-extern "C" __global__ void wide_pack(Tile t,WideSpec sp,const V* co,const V* signs,const V* mark,const V* off,Candidate* cs,V* residuals,V* error){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=t.w*t.h||!mark[i])return;V L=sp.limbs,k=off[i];Candidate c=point(t,i);cs[k]=c;V* r=residuals+U(k)*2*L;V neg[WMAX],tmp[WMAX];
+extern "C" __global__ void wide_mark_list(const V* list,V m,Tile t,WideSpec sp,const V* co,const V* signs,const V* s0,const V* s1,V bias0,V bias1,Options o,U margin,V* bits,V* error){V k=blockIdx.x*blockDim.x+threadIdx.x;if(k>=m)return;exact_mark(list[k],t,sp,co,signs,s0,s1,bias0,bias1,o,margin,bits,error);}
+// Candidate bitmap -> exclusive per-word prefix (scan of bit_counts) -> positions in
+// row-major order.  Only n/32 words are scanned instead of one 32-bit flag per point.
+extern "C" __global__ void bit_counts(V nw,const V* bits,V* counts){V k=blockIdx.x*blockDim.x+threadIdx.x;if(k<nw)counts[k]=__popc(bits[k]);else if(k==nw)counts[k]=0;}
+extern "C" __global__ void bits_list(V nw,const V* bits,const V* rank,V* pos){V k=blockIdx.x*blockDim.x+threadIdx.x;if(k>=nw)return;V b=bits[k],o=rank[k];while(b){pos[o++]=k*32+V(__ffs(b)-1);b&=b-1;}}
+extern "C" __global__ void wide_pack(V nc,Tile t,WideSpec sp,const V* co,const V* signs,const V* pos,Candidate* cs,V* residuals,V* error){V k=blockIdx.x*blockDim.x+threadIdx.x;if(k>=nc)return;V L=sp.limbs;Candidate c=point(t,pos[k]);cs[k]=c;V* r=residuals+U(k)*2*L;V neg[WMAX],tmp[WMAX];
  if(!wnorm(r,neg,tmp,co,signs,1,L,c.a,c.b)||!wnorm(r+L,neg,tmp,co+U(2)*L,signs+2,sp.degree,L,c.a,c.b))atomicExch(error,1);}
+// Barrett reduction by a 32-bit p with m=floor((2^64-1)/p): the estimate q is at most
+// two below floor(x/p), so two conditional subtractions give the exact quotient and
+// remainder for every x < 2^64 (no 64-bit hardware division on the GPU).
+__device__ inline U bdivmod(U x,V p,U m,U& r){U q=__umul64hi(x,m);r=x-q*p;if(r>=p){r-=p;q++;}if(r>=p){r-=p;q++;}return q;}
+__device__ inline V brem(const V* a,V p,U m,V len){U r=0;for(V i=len;i--;)bdivmod((r<<32)|a[i],p,m,r);return V(r);}
+__device__ inline void bdiv(V* a,V p,U m,V len){U r=0;for(V i=len;i--;)a[i]=V(bdivmod((r<<32)|a[i],p,m,r));}
+__device__ inline V wlen(const V* a,V L){while(L&&!a[L-1])--L;return L;}
 // Resieve of the dense factor-base primes (mod < tile width) by trial division of the
 // few survivors: walking every hit of a small prime costs ~w*h/p per entry, while
-// survivors are ~1e-4 of the points.  Records each dividing prime once (the host
-// divides out the full power).  mode 1: count; mode 2: emit.
-extern "C" __global__ void trial_hits(V nc,V L,const V* norms,int side,const V* primes,V np,int mode,U* cnt,const U* off,V* out,V stride){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc)return;const V* n=norms+(U(i)*2+side)*L;V len=L;while(len&&!n[len-1])--len;U local=0;
- for(V k=0;k<np;k++){V p=primes[k];if(wrem(n,p,len))continue;if(mode==1)local++;else{U z=atomicAdd((unsigned long long*)(cnt+i),1ULL);if(mode==2)out[off[i]+z]=p;else if(z<stride)out[U(i)*stride+z]=p;}}
- if(mode==1&&local)atomicAdd((unsigned long long*)(cnt+i),local);}
-extern "C" __global__ void mark_bits(V n,const V* mark,V* bits){V i=blockIdx.x*blockDim.x+threadIdx.x;V b=__ballot_sync(0xffffffffu,i<n&&mark[i]);if((threadIdx.x&31)==0&&i<n)bits[i>>5]=b;}
+// survivors are ~1e-4 of the points.  One warp per candidate, primes split across
+// lanes; recip[k]=floor((2^64-1)/primes[k]).  Records each dividing prime once (the
+// host divides out the full power).  mode 1: count; mode 2: emit CSR; mode 3: slots.
+extern "C" __global__ void trial_hits(V nc,V L,const V* norms,int side,const V* primes,const U* recip,V np,int mode,U* cnt,const U* off,V* out,V stride){
+ U i=(U(blockIdx.x)*blockDim.x+threadIdx.x)>>5;V lane=threadIdx.x&31;if(i>=nc)return; // warp-uniform
+ const V* n=norms+(i*2+side)*L;V len=wlen(n,L);U local=0;
+ for(V k=lane;k<np;k+=32){V p=primes[k];if(brem(n,p,recip[k],len))continue;if(mode==1)local++;else{U z=atomicAdd((unsigned long long*)(cnt+i),1ULL);if(mode==2)out[off[i]+z]=p;else if(z<stride)out[i*stride+z]=p;}}
+ if(mode==1){for(V s=16;s;s>>=1)local+=__shfl_down_sync(0xffffffffu,local,s);if(lane==0&&local)atomicAdd((unsigned long long*)(cnt+i),local);}}
 // Fixed-stride slots to CSR; flags overflow (count above stride) for the exact fallback.
 extern "C" __global__ void slots_csr(V nc,V stride,const U* cnt,const U* off,const V* slots,V* primes,V* overflow){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc)return;U c=cnt[i];if(c>stride){atomicExch(overflow,1u);return;}for(U z=0;z<c;z++)primes[off[i]+z]=slots[U(i)*stride+z];}
-extern "C" __global__ void wide_rank(V n,const V* mark,const V* off,V* rank){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n)rank[i]=mark[i]?off[i]:UINT32_MAX;}
-extern "C" __global__ void wide_strip_csr(V L,V nc,V* residuals,int side,const U* off,const V* primes){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc)return;V* n=residuals+(U(i)*2+side)*L;for(U j=off[i];j<off[i+1];j++){V p=primes[j];while(!wrem(n,p,L))wdiv(n,p,L);}}
+extern "C" __global__ void wide_strip_csr(V L,V nc,V* residuals,int side,const U* off,const V* primes){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc)return;V* n=residuals+(U(i)*2+side)*L;
+ for(U j=off[i];j<off[i+1];j++){V p=primes[j];U m=~U(0)/p;V len=wlen(n,L);while(!brem(n,p,m,len)){bdiv(n,p,m,len);len=wlen(n,len);}}}
 extern "C" __global__ void wide_filter(V nc,V L,const V* res,const V* bound,V* mark){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<nc)mark[i]=wcmp(res+U(i)*2*L,bound,L)<=0&&wcmp(res+(U(i)*2+1)*L,bound,L)<=0;}
 extern "C" __global__ void wide_output(V nc,V L,const V* mark,const V* off,const Candidate* cs,const V* res,Candidate* out,V* outres){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc||!mark[i])return;V k=off[i];out[k]=cs[i];wcopy(outres+U(k)*2*L,res+U(i)*2*L,2*L);}
 
