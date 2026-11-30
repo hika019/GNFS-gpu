@@ -114,6 +114,12 @@ bazel run //:gnfs -- 100160063 --poly-file /absolute/path/job.poly --audit
 
 ## ディスクベースの Relation 収集
 
+進捗表示は既定で **10 タイルごと**。`--log-every 1` で毎タイル、`--log-every 0` で進捗行を停止できる。終了時には10個未満の端数も表示する。`batch_tiles`、`first_tile`、`tile` が集計対象を示し、points・候補・verified・区間時間はそのまとまりの合計、q/root と limbs は最後のタイルの値になる。エラー・最終結果・監査用のログは表示頻度によらず出力する。
+
+1行を文字列化してから stderr に1回で書き出す。関係式の保存・rename は引き続きタイルごとに行い、表示頻度は manifest の設定照合には含めないため、既存ジョブでも変更できる。最終の `progress_log_seconds` は進捗行の書式化と書き込みに要した累積経過時間であり、端末の非同期描画時間を表す値ではない。GPU 処理と重なるため backend_seconds に単純加算しない。
+
+RSA-129 の同じ300タイルを3回ずつ、stderr をファイルに出して測定した篩・検証・保存区間の中央値は、変更前 11.277 s、毎タイル表示 11.345 s、10タイル表示 11.369 s、進捗なし 11.444 s。実行間のばらつきがあり、全体の明確な高速化は確認できなかった。10タイル表示では進捗行が300→30行となり、書式化・書き込み時間は0.01029→0.00115秒へ減少した。実際の端末描画環境による差は未測定。
+
 `--sieve-only --relation-dir <dir>` は各タイルを `tile-<index>.rels` として出力して終了する。`--relation-dir` だけでは後処理も実行する。先頭行にタイルの q・根・格子基底・領域を記録する。`manifest.txt` で設定を照合し、完了ファイルのあるタイルをスキップする。書き込み完了後に同一ディレクトリ内で rename する。全 Relation の RAM 保持を避ける。同一ディレクトリへの複数プロセスの同時書き込みは非対応。別 q 範囲の仕事は別ディレクトリに分ける。電源断に対する fsync 保証はない。
 
 出力形式は CADO `las` と同じ `a,b:rational_hex_factors:algebraic_hex_factors`。a,b は十進、素因子は十六進で、重複を含む完全なリスト。各 norm をホストで厳密に計算し、素因子の積と一致することを確認してから出力する。CADO-NFS への import は通常モードの `//:gnfs` が行い、小規模入力で filter/LA/sqrt まで、RSA-129 で import と singleton purge まで検証済み。
@@ -148,6 +154,7 @@ python tools/cado_compare.py --poly polys/rsa129.poly --ours rels --cado polys/l
 |---|---|
 |`--B`, `--lp`, `--k`|因子基底上限、large prime 上限、片側の最大追加素因子数（両側共通）|
 |`--width`, `--height`, `--tiles`|タイル形状と探索予算|
+|`--log-every`|進捗の集計間隔（既定10、1=毎タイル、0=進捗なし）|
 |`--q`, `--q-min`, `--q-max`, `--q-tiles`|special-q/root ごとの探索|
 |`--power`, `--slack`, `--all`|Hensel lift 上限、候補閾値余裕、閾値無視|
 |`--rho`, `--curves`, `--ecm-b1`, `--ecm-b2`|残余因数分解予算|

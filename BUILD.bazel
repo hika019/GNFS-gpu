@@ -40,6 +40,16 @@ py_binary(
 alias(name = "finish", actual = ":gnfs")
 
 py_test(
+    name = "progress_e2e",
+    srcs = ["tests/progress.py"],
+    main = "tests/progress.py",
+    deps = ["@rules_python//python/runfiles"],
+    args = ["$(rlocationpath :gnfs_cpu)"],
+    data = [":gnfs_cpu"],
+    python_version = "3.12",
+)
+
+py_test(
     name = "finish_unit",
     srcs = ["tests/finish_unit.py"],
     main = "tests/finish_unit.py",

@@ -32,6 +32,8 @@ def parse_args(argv):
     p.add_argument('--tiles', '--tiles-per-round', dest='tiles', type=int,
                    help='tiles per collection round; in --sieve-only mode, total tile budget')
     p.add_argument('--max-tiles', type=int, default=0, help='total tile limit for factorization; 0=unlimited')
+    p.add_argument('--log-every', type=int, default=10,
+                   help='progress every N processed tiles (default 10; 0 disables progress)')
     p.add_argument('--threads', type=int, default=os.cpu_count() or 1)
     p.add_argument('--cpu', action='store_true')
     p.add_argument('--plan', action='store_true')
@@ -41,8 +43,8 @@ def parse_args(argv):
     p.add_argument('--gpu-binary', type=Path, help=argparse.SUPPRESS)  # legacy finish spelling
     p.add_argument('--native', action='store_true', help=argparse.SUPPRESS)
     args, other = p.parse_known_args(argv)
-    if args.threads < 1 or args.max_tiles < 0 or (args.tiles is not None and args.tiles < 0):
-        p.error('threads must be positive; tiles and max-tiles must be nonnegative')
+    if args.threads < 1 or args.max_tiles < 0 or args.log_every < 0 or (args.tiles is not None and args.tiles < 0):
+        p.error('threads must be positive; tiles, max-tiles and log-every must be nonnegative')
     if args.sieve_only and (args.filter_only or args.prepare_only):
         p.error('--sieve-only cannot be combined with --filter-only/--prepare-only')
     base = Path(os.environ.get('BUILD_WORKING_DIRECTORY', os.getcwd()))
@@ -62,7 +64,7 @@ def parse_args(argv):
 def main(argv=None):
     args, other, base = parse_args(sys.argv[1:] if argv is None else argv)
     backend = native_binary()
-    cmd = [backend, args.n, *other]
+    cmd = [backend, args.n, *other, '--log-every', str(args.log_every)]
     if args.poly_file:
         cmd += ['--poly-file', str(args.poly_file)]
     if args.cpu:
@@ -118,7 +120,7 @@ def main(argv=None):
         raise ValueError('N does not match the relation manifest')
     # Validate explicit sieve overrides against the persisted job, and carry
     # audit options into every subsequent collection round.
-    native_options = other + (['--cpu'] if args.cpu else [])
+    native_options = other + ['--log-every', str(args.log_every)] + (['--cpu'] if args.cpu else [])
     if other:
         check = argparse.Namespace(gpu_binary=backend, poly_file=args.poly_file,
                                    relation_dir=args.relation_dir, native_options=native_options)

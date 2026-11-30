@@ -21,10 +21,11 @@ class HandoffTest(unittest.TestCase):
             run.return_value.returncode = 0
             self.assertEqual(cli.main(['10763', '--poly-file', str(self.poly),
                                        '--relation-dir', str(self.rels), '--sieve-only',
-                                       '--tiles', '2000']), 0)
+                                       '--tiles', '2000', '--log-every', '1']), 0)
             command = run.call_args.args[0]
             self.assertIn('--sieve-only', command)
             self.assertEqual(command[command.index('--tiles') + 1], '2000')
+            self.assertEqual(command[command.index('--log-every') + 1], '1')
 
     def test_unified_factorization_defaults_workdir_and_gpu(self):
         with patch('tools.gnfs.native_binary', return_value='backend'), \
@@ -35,6 +36,8 @@ class HandoffTest(unittest.TestCase):
             self.assertEqual(command[command.index('--work-dir') + 1], str(self.root / 'rels.work'))
             self.assertEqual(command[command.index('--gpu-binary') + 1], 'backend')
             self.assertEqual(command[command.index('--tiles-per-round') + 1], '2000')
+            native = finish_main.call_args.kwargs['native_options']
+            self.assertEqual(native[native.index('--log-every') + 1], '10')
         with patch('tools.gnfs.native_binary', return_value='backend'):
             with self.assertRaisesRegex(ValueError, 'N does not match'):
                 cli.main(['10765', '--poly-file', str(self.poly), '--relation-dir', str(self.rels)])

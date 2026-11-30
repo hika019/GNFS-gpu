@@ -89,3 +89,24 @@ PASS (cached): //:cpu_e2e.
 The preceding CLI notes supersede earlier examples that used separate finish
 arguments or made --relation-dir alone select sieve-only mode.
 Existing user relation data was not modified by the CLI migration or these tests.
+
+2026-11-30 JST: Batched progress logging
+Default --log-every=10; 1 prints each processed tile, 0 disables progress records.
+Records are formatted before one stderr write. Counters cover the reported batch,
+and a final partial batch is emitted. Shard commits and fingerprints are unchanged.
+Benchmark: RSA-129, B=6M, lp=2^28, 8192x4096, 300 tiles from q>=1000000,
+  warm CUBIN cache, GNFS_PROFILE unset, stderr redirected to a file, 3 runs/mode.
+Sieve/verification/export interval medians (and observed ranges), seconds:
+  old per-field stderr: 11.2774 (11.0157..11.2946), 300 progress lines.
+  new log-every=1:     11.3454 (11.0938..11.7317), 300 lines, logging 0.0102927 s.
+  new log-every=10:    11.3686 (11.2701..11.7250), 30 lines, logging 0.0011479 s.
+  new log-every=0:     11.4444 (11.1997..11.6612), 0 lines.
+No clear total-throughput improvement was measured. Actual terminal rendering
+was not benchmarked. Logging time measures formatting/writing, not all UI work.
+All 12 runs: 44218 raw / 44180 unique reports, identical relation SHA-256:
+  81307ce310f542434b8a6f1f47fb4712897faa606db7e6d3fe09fe8a7373d3e7.
+PASS: //:progress_e2e (1/10/off equivalence, summed counters, final 3-tile batch,
+  verbosity change on resume and unchanged bytes/mtimes of saved shards).
+PASS: //:finish_unit (9 cases, including CLI forwarding into subsequent rounds).
+PASS: //:cpu_e2e //:advanced_gpu (including exact-audit and GPU/CPU certificates).
+Artifacts: out/logging/{benchmark.py,measurements.json,summary.json} and run logs.
