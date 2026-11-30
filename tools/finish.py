@@ -7,6 +7,7 @@ Without it, CADO's CPU siever supplies any missing relations. No known factors
 are used. All paths passed to this tool may be absolute (recommended with Bazel).
 """
 import argparse
+import errno
 from concurrent.futures import ThreadPoolExecutor
 import gzip
 import hashlib
@@ -72,6 +73,167 @@ def atomic_json(path, value):
             # A scanner may still hold an uncommitted temp after failure. Only
             # the last successfully replaced JSON is authoritative on resume.
             pass
+
+
+def _pid_alive(pid):
+    if os.name == 'nt':
+        import ctypes
+        from ctypes import wintypes
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel.WaitForSingleObject.restype = wintypes.DWORD
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = kernel.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+        if not handle:
+            if ctypes.get_last_error() == 87:  # invalid PID
+                return False
+            raise OSError(ctypes.get_last_error(), f'cannot check process {pid}')
+        try:
+            status = kernel.WaitForSingleObject(handle, 0)
+            if status not in (0, 258):
+                raise OSError(f'cannot check process {pid}')
+            return status == 258
+        finally:
+            kernel.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+class FinishLock:
+    """Kernel-held guard plus diagnostic/recovery state, not an existence lock.
+
+    Never unlink the guard inode: otherwise two POSIX owners can lock different
+    inodes. Child/container state prevents takeover of an orphaned writer after
+    the controller is killed. Only the controller commits Python import bundles.
+    """
+    def __init__(self, work):
+        self.path = work / 'finish.lock'
+        self.guard = work / '.finish.guard'
+        self.fd = None
+        self.state = dict(version=1, pid=os.getpid(), pending_launch=False,
+                          child_pid=None, container=None)
+
+    def _unlock(self):
+        try:
+            if os.name == 'nt':
+                import msvcrt
+                os.lseek(self.fd, 0, os.SEEK_SET)
+                msvcrt.locking(self.fd, msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self.fd, fcntl.LOCK_UN)
+        finally:
+            os.close(self.fd)
+            self.fd = None
+
+    def acquire(self):
+        self.fd = os.open(self.guard, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            if os.name == 'nt':
+                import msvcrt
+                msvcrt.locking(self.fd, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            os.close(self.fd)
+            self.fd = None
+            if error.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                raise RuntimeError(f'another finish process holds {self.path}; '
+                                   'wait for it to finish; do not delete the guard') from error
+            raise
+        try:
+            if self.path.exists():
+                text = self.path.read_text(encoding='utf-8').strip()
+                if text.isdecimal():
+                    pid = int(text)
+                    state = 'running' if pid > 0 and _pid_alive(pid) else 'stale'
+                    raise RuntimeError(f'{state} legacy finish.lock (PID {pid}): {self.path}; '
+                                       'check for GPU processes/CADO containers before removing it')
+                try:
+                    previous = json.loads(text)
+                except ValueError as error:
+                    raise RuntimeError(f'unrecognized finish.lock: {self.path}; '
+                                       'check existing writers before removing it') from error
+                if (not isinstance(previous, dict) or previous.get('version') != 1 or
+                        not {'pid', 'pending_launch', 'child_pid', 'container'} <= previous.keys()):
+                    raise RuntimeError(f'unrecognized finish.lock: {self.path}')
+                child = previous['child_pid']
+                container = previous['container']
+                if ((child is not None and (type(child) is not int or not 0 < child <= 0xffffffff)) or
+                        (container is not None and (not isinstance(container, str) or
+                                                   not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', container)))):
+                    raise RuntimeError(f'unrecognized finish.lock: {self.path}')
+                if previous.get('pending_launch'):
+                    raise RuntimeError(f'finish was interrupted while launching a child: {self.path}; '
+                                       'check GPU processes/containers before removing it')
+                if child and _pid_alive(child):
+                    raise RuntimeError(f'previous finish child PID {child} is still running; '
+                                       f'cannot take over {self.path}')
+                if container:
+                    running = subprocess.check_output(
+                        ['docker', 'ps', '--format', '{{.Names}}'], text=True, timeout=15)
+                    if container in running.splitlines():
+                        raise RuntimeError(f'previous CADO container {container} is still running; '
+                                           f'cannot take over {self.path}')
+                print(f'recovered interrupted finish: {self.path}', file=sys.stderr, flush=True)
+            atomic_json(self.path, self.state)
+        except BaseException:
+            self._unlock()
+            raise
+        return self
+
+    def popen(self, cmd, container=None, **kwargs):
+        self.state.update(pending_launch=True, container=container)
+        atomic_json(self.path, self.state)
+        proc = None
+        try:
+            proc = subprocess.Popen(cmd, **kwargs)
+            self.state.update(pending_launch=False, child_pid=proc.pid)
+            atomic_json(self.path, self.state)
+            return proc
+        except BaseException as error:
+            if proc is not None:
+                proc.terminate()
+                proc.wait()
+            elif isinstance(error, FileNotFoundError):
+                self.state.update(pending_launch=False, container=None)
+                atomic_json(self.path, self.state)
+            # Preserve pending/child/container state if publication failed.
+            raise
+
+    def child_done(self):
+        if self.state['container']:
+            running = subprocess.check_output(
+                ['docker', 'ps', '--format', '{{.Names}}'], text=True, timeout=15)
+            if self.state['container'] in running.splitlines():
+                raise RuntimeError(f'CADO container {self.state["container"]} is still running')
+        self.state.update(pending_launch=False, child_pid=None, container=None)
+        atomic_json(self.path, self.state)
+
+    def release(self):
+        try:
+            if not any(self.state[k] for k in ('pending_launch', 'child_pid', 'container')):
+                try:
+                    self.path.unlink(missing_ok=True)
+                except OSError:
+                    # The next owner can safely recover this diagnostic marker.
+                    pass
+        finally:
+            self._unlock()
+
+    def __enter__(self):
+        return self.acquire()
+
+    def __exit__(self, *exc):
+        self.release()
 
 
 def read_job(directory, polynomial):
@@ -343,12 +505,15 @@ def cado_command(args, job, qnext):
     return cmd
 
 
-def run_cado(cmd, logfile, n):
+def run_cado(cmd, logfile, n, lock=None):
     print('running CADO filtering / linear algebra / sqrt', file=sys.stderr, flush=True)
     factors, needs_more, summary = None, False, {}
     with logfile.open('w', encoding='utf-8') as log:
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, encoding='utf-8', errors='replace')
+        options = dict(stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                       text=True, encoding='utf-8', errors='replace')
+        container = cmd[cmd.index('--name') + 1] if '--name' in cmd else None
+        proc = (lock.popen(cmd, container=container, **options) if lock else
+                subprocess.Popen(cmd, **options))
         try:
             for line in proc.stdout:
                 log.write(line)
@@ -372,15 +537,21 @@ def run_cado(cmd, logfile, n):
                     if all(1 < f < n for f in values) and math.prod(values) == n:
                         factors = values
             rc = proc.wait()
+            if lock:
+                lock.child_done()
         except BaseException:
             if '--name' in cmd:
                 # Terminating only the Docker client can leave the writer alive.
                 # Stop this invocation's uniquely named container before unlock.
-                subprocess.run(['docker', 'stop', '-t', '10', cmd[cmd.index('--name') + 1]],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                               timeout=30, check=False)
+                stopped = subprocess.run(['docker', 'stop', '-t', '10', container],
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                         timeout=30, check=False)
+            else:
+                stopped = None
             proc.terminate()
             proc.wait()
+            if lock and (stopped is None or stopped.returncode == 0):
+                lock.child_done()
             raise
     summary.update(cado_exit_code=rc, needs_more_relations=needs_more,
                    product_verified=bool(rc == 0 and factors))
@@ -422,7 +593,24 @@ def collect(args, job, target, relation_count=0):
                 cmd += ['--' + key.replace('_', '-'), str(value)]
         else:
             cmd += ['--' + key.replace('_', '-'), str(value)]
-    subprocess.run(cmd + list(getattr(args, 'native_options', ())), check=True)
+    cmd += list(getattr(args, 'native_options', ()))
+    lock = getattr(args, 'work_lock', None)
+    if lock is None:
+        subprocess.run(cmd, check=True)
+        return
+    proc = lock.popen(cmd)
+    try:
+        rc = proc.wait()
+        if rc:
+            raise subprocess.CalledProcessError(rc, cmd)
+    except BaseException:
+        if proc.poll() is None:
+            proc.terminate()
+        proc.wait()
+        raise
+    finally:
+        if proc.poll() is not None:
+            lock.child_done()
 
 
 def main(argv=None, native_options=()):
@@ -454,12 +642,10 @@ def main(argv=None, native_options=()):
         if value is not None:
             setattr(args, key, value.resolve())
     args.work_dir.mkdir(parents=True, exist_ok=True)
-    lock = args.work_dir / 'finish.lock'
-    # Keep work and imports immutable to other instances throughout CADO's run.
-    fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    lock = FinishLock(args.work_dir).acquire()
+    args.work_lock = lock
     started = time.monotonic()
     try:
-        os.write(fd, f'{os.getpid()}\n'.encode())
         job = read_job(args.relation_dir, args.poly_file)
         dest = args.work_dir / 'job.poly'
         if dest.exists() and dest.read_bytes() != args.poly_file.read_bytes():
@@ -489,7 +675,7 @@ def main(argv=None, native_options=()):
                 raise RuntimeError('GPU collection produced no new reports; q range may be exhausted')
         while True:
             factors, needs_more = run_cado(cado_command(args, job, qnext),
-                                           args.work_dir / 'finish.log', job['n'])
+                                           args.work_dir / 'finish.log', job['n'], lock)
             if factors:
                 atomic_json(args.work_dir / 'factors.json', {
                     'n': str(job['n']), 'factors': list(map(str, factors)),
@@ -518,8 +704,7 @@ def main(argv=None, native_options=()):
             if total <= previous:
                 raise RuntimeError('GPU collection produced no new reports; q range may be exhausted')
     finally:
-        os.close(fd)
-        lock.unlink()
+        lock.release()
 
 
 if __name__ == '__main__':

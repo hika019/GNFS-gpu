@@ -5,6 +5,8 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -88,6 +90,109 @@ class HandoffTest(unittest.TestCase):
         error = PermissionError(13, 'simulated Windows file lock')
         error.winerror = code
         return error
+
+    def test_finish_kernel_lock_blocks_second_owner_and_releases(self):
+        with finish.FinishLock(self.work):
+            self.assertEqual(json.loads((self.work / 'finish.lock').read_text())['pid'], os.getpid())
+            with self.assertRaisesRegex(RuntimeError, 'another finish process'):
+                finish.FinishLock(self.work).acquire()
+        self.assertFalse((self.work / 'finish.lock').exists())
+        self.assertTrue((self.work / '.finish.guard').exists())
+        with finish.FinishLock(self.work):
+            pass
+
+    def test_finish_kernel_lock_blocks_other_process_and_recovers_hard_exit(self):
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join(map(str, sys.path)))
+        code = ('import sys; from pathlib import Path; from tools.finish import FinishLock; '
+                'lock=FinishLock(Path(sys.argv[1])); lock.acquire(); ')
+        with finish.FinishLock(self.work):
+            child = subprocess.run([sys.executable, '-c', code, str(self.work)],
+                                   env=env, text=True, capture_output=True, timeout=30)
+            self.assertNotEqual(child.returncode, 0)
+            self.assertIn('another finish process', child.stderr)
+        child = subprocess.run([sys.executable, '-c', code + 'import os; os._exit(0)', str(self.work)],
+                               env=env, text=True, capture_output=True, timeout=30)
+        self.assertEqual(child.returncode, 0, child.stderr)
+        self.assertTrue((self.work / 'finish.lock').exists())
+        # os._exit skips cleanup, but the OS released the lock automatically.
+        with finish.FinishLock(self.work):
+            pass
+        self.assertFalse((self.work / 'finish.lock').exists())
+
+    def test_finish_stale_child_and_container_recovery(self):
+        marker = self.work / 'finish.lock'
+        state = dict(version=1, pid=os.getpid(), child_pid=os.getpid(),
+                     container=None, pending_launch=False)
+        marker.write_text(json.dumps(state))
+        with self.assertRaisesRegex(RuntimeError, 'child PID .* still running'):
+            finish.FinishLock(self.work).acquire()
+        self.assertEqual(json.loads(marker.read_text()), state)
+        with patch('tools.finish._pid_alive', return_value=False):
+            with finish.FinishLock(self.work):
+                pass
+        state.update(child_pid=None, container='gnfs-test-orphan')
+        marker.write_text(json.dumps(state))
+        with patch('tools.finish.subprocess.check_output', return_value='gnfs-test-orphan\n'):
+            with self.assertRaisesRegex(RuntimeError, 'container .* still running'):
+                finish.FinishLock(self.work).acquire()
+        self.assertEqual(json.loads(marker.read_text()), state)
+        with patch('tools.finish.subprocess.check_output', side_effect=OSError('Docker unavailable')):
+            with self.assertRaises(OSError):
+                finish.FinishLock(self.work).acquire()
+        with patch('tools.finish.subprocess.check_output', return_value='unrelated-container\n'):
+            with finish.FinishLock(self.work):
+                pass
+        self.assertFalse(marker.exists())
+
+    def test_finish_refuses_legacy_or_uncertain_launch_without_deleting_marker(self):
+        marker = self.work / 'finish.lock'
+        for text in (f'{os.getpid()}\n', '0\n', 'broken json',
+                     json.dumps(dict(version=1, pending_launch=True))):
+            with self.subTest(text=text):
+                marker.write_text(text)
+                with self.assertRaises(RuntimeError):
+                    finish.FinishLock(self.work).acquire()
+                self.assertEqual(marker.read_text(), text)
+        marker.unlink()
+        with finish.FinishLock(self.work):
+            pass
+
+    def test_finish_tracks_child_and_keeps_orphan_container_marker(self):
+        with finish.FinishLock(self.work) as lock:
+            child = lock.popen([sys.executable, '-c', 'pass'])
+            state = json.loads(lock.path.read_text())
+            self.assertEqual(state['child_pid'], child.pid)
+            self.assertFalse(state['pending_launch'])
+            child.wait(timeout=30)
+            lock.child_done()
+            with self.assertRaises(FileNotFoundError):
+                lock.popen([str(self.root / 'missing-executable')])
+            self.assertFalse(lock.state['pending_launch'])
+        with finish.FinishLock(self.work) as lock:
+            lock.state.update(container='gnfs-test-orphan', child_pid=123)
+            finish.atomic_json(lock.path, lock.state)
+            with patch('tools.finish.subprocess.check_output', return_value='gnfs-test-orphan\n'):
+                with self.assertRaisesRegex(RuntimeError, 'still running'):
+                    lock.child_done()
+        self.assertTrue((self.work / 'finish.lock').exists())
+
+    def test_failed_native_collection_releases_child_and_kernel_lock(self):
+        args = argparse.Namespace(gpu_binary='missing-backend', poly_file=self.poly,
+                                  relation_dir=self.rels)
+        for rc in (0, 2):
+            with self.subTest(returncode=rc), finish.FinishLock(self.work) as lock:
+                args.work_lock = lock
+                proc = unittest.mock.Mock(pid=123)
+                proc.wait.return_value = rc
+                proc.poll.return_value = rc
+                with patch('tools.finish.subprocess.Popen', return_value=proc):
+                    if rc:
+                        with self.assertRaises(subprocess.CalledProcessError):
+                            finish.collect(args, self.job, 1)
+                    else:
+                        finish.collect(args, self.job, 1)
+                self.assertIsNone(lock.state['child_pid'])
+        self.assertFalse((self.work / 'finish.lock').exists())
 
     def test_atomic_json_retries_windows_locks_with_closed_unique_temp(self):
         path = self.work / 'state.json'

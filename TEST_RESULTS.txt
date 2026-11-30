@@ -392,3 +392,41 @@ The full-mode samples have substantial startup/cache variability; these samples
 do not establish a stable speedup ratio or whole-factorization improvement.
 Artifacts: out/native-import/run-cs9et6an/results.json and 0.log through 3.log;
 reproduction harness: out/native-import/benchmark.py.
+PASS: finish_e2e (45.4 s): public CLI collected/exported/imported with structural
+checks, ran CADO filter/LA/sqrt, and verified 1000000007 * 1000000009 against N.
+The same test exercised real Windows spawn with 3 import workers and 258 shards
+in both structural and explicit full modes; inventory and all gzip bytes matched.
+
+2026-11-30 JST: recover interrupted finish without existence-based lock failures
+Replaced O_EXCL-only finish.lock with a persistent OS-held .finish.guard:
+Windows msvcrt byte lock / Linux fcntl.flock, nonblocking. Never unlink the guard
+inode. finish.lock now holds atomic JSON diagnostic state (owner PID, child PID,
+container name, pending-launch flag) and is normally removed before unlock.
+Abrupt controller exit automatically releases the OS lock; the next run recovers
+the marker only after checking that recorded child/container writers are gone.
+Live children/containers, unknown launch state, invalid markers and failed process
+or Docker queries fail closed. Legacy PID-only markers require manual inspection
+before removal because they do not identify orphaned writers. Normal collection
+waits/stops its native child before clearing state; CADO cleanup retains its
+container record when a stop cannot be confirmed. No relation format changes.
+PASS: finish_unit 29 cases (8.0 s test target), polyselect_unit, finish_e2e (41.3 s).
+Tests include real cross-process exclusion and os._exit with no cleanup followed
+by successful acquisition, same-process exclusion, stale-child/container checks,
+legacy/invalid/unknown-launch refusal without marker deletion, failed native
+collection cleanup, missing executable, and the unchanged full CADO factorization.
+Local Windows execution; Linux branch is covered by Ubuntu CI, not run locally.
+Production incident: legacy marker PID45632 had exited. Read-only process and
+Docker enumeration found no GNFS/Python writers or running containers. Removed
+only rels.work/finish.lock after confirming its content was unchanged. Existing
+inventory at inspection: 180864 shards / 13113296 reports / 1413 bundles.
+Production public //:finish --prepare-only then acquired the new lock and resumed
+140130 pending shards using 20 import workers. OS-only acquisition from a second
+process was rejected while the owner was active (no second import was started).
+Stopped this verification-only run with Ctrl+C after confirming resumed commits;
+full pending import was not completed. Reacquisition recovered its interrupted
+JSON marker automatically, released cleanly, and left finish.lock absent.
+Final committed inventory: 207872 shards / 14279119 reports / 1624 bundles;
+27008 additional shards and 1165823 reports retained. No new GPU collection or
+CADO computation was started for this production verification. The persistent
+.finish.guard remains intentionally; the same user command can resume remaining
+imports and factorization. Generated temporary bundles are not inventory inputs.
