@@ -67,4 +67,20 @@ with tempfile.TemporaryDirectory() as temp:
           '--all','--sieve-only','--relation-dir',temp/'parallel-fb')
     assert int(re.search(r'factor base: rational=(\d+)',r.stderr)[1])==expected
     print('parallel factor base: independent prime-power root count OK')
+    # Duplicate suppression: special-q below B, so many relations are found by several
+    # special-q.  The suppressed output must hold every distinct relation exactly once.
+    def keys(directory):
+        out=[]
+        for f in sorted(directory.glob('tile-*.rels')):
+            out+=[line.split(':',1)[0] for line in f.read_text().splitlines() if line and not line.startswith('#')]
+        return out
+    dup=['--B',3000,'--lp',60000,'--width',256,'--height',128,'--q-min',1000,'--q-max',1400,'--tiles',24,'--sieve-only']
+    import os
+    env=dict(os.environ,GNFS_KEEP_DUPLICATES='1')
+    cmd=[str(binary),'1000000016000000063',*(['--cpu'] if args.cpu else []),*map(str,dup)]
+    kept=subprocess.run(cmd+['--relation-dir',str(temp/'dup-keep')],text=True,capture_output=True,timeout=180,env=env);assert kept.returncode==0,kept.stderr
+    r=run(1000000016000000063,*dup,'--relation-dir',temp/'dup-on')
+    a,b=keys(temp/'dup-keep'),keys(temp/'dup-on');skipped=int(re.search(r'duplicates_skipped=(\d+)',r.stderr)[1])
+    assert len(a)>len(set(a)) and len(b)==len(set(b)) and set(a)==set(b) and skipped==len(a)-len(b),(len(a),len(set(a)),len(b),skipped)
+    print(f'duplicate suppression: {len(a)} raw -> {len(b)} unique, {skipped} skipped, no loss')
 print('advanced integration tests OK')

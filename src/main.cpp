@@ -19,6 +19,7 @@
 #include <future>
 #include <memory>
 #include <thread>
+#include <atomic>
 #include <boost/multiprecision/miller_rabin.hpp>
 using namespace gnfs;
 using Big=boost::multiprecision::cpp_int;
@@ -224,6 +225,22 @@ int main(int argc,char** argv){try{auto setup_start=std::chrono::steady_clock::n
   // counters and durations cover all batch_tiles actually processed.
   std::ostringstream line;line<<"tile="<<progress.last<<" first_tile="<<progress.first<<" batch_tiles="<<progress.count<<" q="<<progress.q<<":"<<progress.root<<" limbs="<<progress.limbs<<" points="<<progress.points<<" residual_candidates="<<progress.candidates<<" rejected="<<progress.rejected<<" gpu_cofactor_sides="<<progress.gpu_sides<<" gpu_rejected_sides="<<progress.gpu_rejects<<" cpu_cofactor_sides="<<progress.cpu_sides<<" verified="<<progress.verified<<" total="<<(sieve_only?exported:rs.size())<<" backend_seconds="<<progress.backend<<" audit_verify_seconds="<<progress.host<<" rels_per_sec="<<double(sieve_only?exported:rs.size())/std::max(1e-9,std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count())<<"\n";
   std::cerr<<line.str();progress_seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count();++progress_lines;progress=Progress{};};
+ // Duplicate suppression for saved (raw) relations, in the spirit of CADO las -dup.
+ // Special-q run in increasing order, so a relation found at q was already written
+ // at a smaller special-q p in [qmin,q) when (1) p divides the algebraic norm with an
+ // unramified affine root a/b mod p (the enumeration visits exactly those), (2) (a,b)
+ // or (-a,-b) lies in the sieved region of p's lattice, and (3) with p as special-q
+ // the large primes (> B, every copy of p excluded) are at most k and all <= lp.
+ // The rational side does not depend on the special-q.  GNFS_KEEP_DUPLICATES=1 keeps all.
+ const bool dedup=qmin&&!std::getenv("GNFS_KEEP_DUPLICATES");std::atomic<U> duplicates{0};
+ auto duplicate=[&](const Rel& r,V q){if(!dedup)return false;const auto& fa=r.factors[1];
+  for(size_t x=0;x<fa.size();x++){V p=fa[x];if((x&&fa[x-1]==p)||p==q||p<qmin||p>=q)continue;
+   U g=0,bi=inv(mod(r.c.b,p),p,g);if(g!=1)continue;U rt=mul(mod(r.c.a,p),bi,p);if(!deriv(f,rt,p))continue;
+   V large=0;bool fits=true;for(V z:fa)if(z>B&&z!=p){if(z>o.lp||++large>o.k){fits=false;break;}}if(!fits)continue;
+   Tile u=lattice(p,V(rt),w,h,1,f.skew_exp);Big det=Big(u.a0)*u.b1-Big(u.a1)*u.b0;if(det==0)continue;
+   Big ni=Big(r.c.a)*u.b1-Big(u.a1)*r.c.b,nj=Big(u.a0)*r.c.b-Big(u.b0)*r.c.a;if(ni%det!=0||nj%det!=0)continue;Big i=ni/det,j=nj/det;if(j<0){i=-i;j=-j;}
+   if(j>=1&&j<=Big(qtiles)*h&&i>=-Big(w/2)&&i<Big(w)-Big(w/2))return true;}
+  return false;};
  auto finish=[&](Work& wk){if(wk.fut.valid())wk.b=wk.fut.get();auto host_start=std::chrono::steady_clock::now();auto& b=wk.b;const Tile& t=wk.t;const Layout& l=wk.l;U k=wk.k;V qq=wk.q,root=wk.root;gpu_seconds+=wk.backend;
  if(o.audit&&!cpu){auto ref=cpu_wide(t,*wk.es,o,l);if(ref.candidates.size()!=b.candidates.size()||ref.residuals!=b.residuals||ref.rejected!=b.rejected)throw std::logic_error("wide GPU audit residual mismatch");for(size_t i=0;i<b.candidates.size();i++)if(b.candidates[i].pos!=ref.candidates[i].pos||b.candidates[i].a!=ref.candidates[i].a||b.candidates[i].b!=ref.candidates[i].b)throw std::logic_error("wide GPU audit position mismatch");}
  if(b.residuals.size()!=b.candidates.size()*size_t(2)*l.spec.limbs||(!b.factor_status.empty()&&(b.factor_status.size()!=b.candidates.size()*2||b.factors.size()!=b.factor_status.size()*b.factor_stride)))throw std::logic_error("GPU/CPU result layout mismatch");auto hits=b.has_hits?certificate_hits(b):collect_hits(t,*wk.es,b.candidates);if(o.audit&&b.has_hits){auto ref=collect_hits(t,*wk.es,b.candidates);auto distinct=[](HitLists x){for(auto& side:x)for(auto& v:side){std::sort(v.begin(),v.end());v.erase(std::unique(v.begin(),v.end()),v.end());}return x;};if(distinct(ref)!=distinct(hits))throw std::logic_error("GPU/CPU hit certificate mismatch");}size_t first=rs.size();std::vector<Rel> raw;
@@ -231,7 +248,7 @@ int main(int argc,char** argv){try{auto setup_start=std::chrono::steady_clock::n
  std::vector<size_t> todo;todo.reserve(b.candidates.size());for(size_t i=0;i<b.candidates.size();i++){bool rejected=!b.factor_status.empty()&&(b.factor_status[2*i]==UINT32_MAX-1||b.factor_status[2*i+1]==UINT32_MAX-1);if(!rejected||o.audit)todo.push_back(i);}
  // Exact Boost verification of the survivors, split across host threads; results are merged in candidate order.
  std::vector<Rel> found(todo.size());std::vector<char> ok(todo.size());{unsigned T=unsigned(std::min<size_t>(std::max(1u,std::thread::hardware_concurrency()),todo.size()/64+1));std::vector<std::thread> th;std::vector<std::exception_ptr> err(T);
-  for(unsigned id=0;id<T;id++)th.emplace_back([&,id]{try{for(size_t x=id;x<todo.size();x+=T){size_t i=todo[x];ok[x]=verify(f,t,hits,i,chars,o,b.candidates[i],b.residuals.data()+i*2*l.spec.limbs,l.spec.limbs,found[x],b,sieve_only);}}catch(...){err[id]=std::current_exception();}});
+  for(unsigned id=0;id<T;id++)th.emplace_back([&,id]{try{for(size_t x=id;x<todo.size();x+=T){size_t i=todo[x];ok[x]=verify(f,t,hits,i,chars,o,b.candidates[i],b.residuals.data()+i*2*l.spec.limbs,l.spec.limbs,found[x],b,sieve_only);if(ok[x]&&sieve_only&&duplicate(found[x],qq)){ok[x]=0;duplicates++;}}}catch(...){err[id]=std::current_exception();}});
   for(auto& x:th)x.join();for(auto& e:err)if(e)std::rethrow_exception(e);}
  for(size_t x=0;x<todo.size();x++)if(ok[x]){Rel& r=found[x];if(sieve_only)raw.push_back(std::move(r));else if(seen.emplace(r.c.a,r.c.b).second)rs.push_back(std::move(r));}if(sieve_only){shards.commit(k,qq,root,t,raw,wk.backend);exported+=raw.size();}
  if(exact_audit){std::set<V> found,sieved;for(size_t i=0;i<b.candidates.size();i++){sieved.insert(b.candidates[i].pos);Rel r;if(verify(f,t,hits,i,chars,o,b.candidates[i],b.residuals.data()+i*2*l.spec.limbs,l.spec.limbs,r,b,true))found.insert(b.candidates[i].pos);}
@@ -260,5 +277,5 @@ int main(int argc,char** argv){try{auto setup_start=std::chrono::steady_clock::n
  if(exact_audit)std::cerr<<"exact_audit total exact="<<audit_exact<<" backend="<<audit_gpu<<" both="<<audit_both<<" missed_by_sieve="<<audit_sieve_miss<<" missed_by_cofactor="<<audit_cofactor_miss<<" recall="<<(audit_exact?double(audit_both)/double(audit_exact):1.0)<<"\n";
  emit_progress();
  std::cerr<<"time backend_seconds="<<gpu_seconds<<" host_seconds="<<host_seconds<<" wall_seconds="<<std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count()<<" progress_log_seconds="<<progress_seconds<<" progress_lines="<<progress_lines<<"\n";
- if(sieve_only){std::cerr<<"sieve-only: new relations="<<exported<<" factorization=not_attempted\n";return 0;}if(!solved)solved=solve();std::cerr<<"seconds="<<std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count()<<"\n";if(solved)return 0;std::cerr<<"no nontrivial factor within search budget\n";return 1;
+ if(sieve_only){std::cerr<<"sieve-only: new relations="<<exported<<" duplicates_skipped="<<duplicates.load()<<" factorization=not_attempted\n";return 0;}if(!solved)solved=solve();std::cerr<<"seconds="<<std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count()<<"\n";if(solved)return 0;std::cerr<<"no nontrivial factor within search budget\n";return 1;
  }catch(const std::exception& e){std::cerr<<"error: "<<e.what()<<'\n';return 2;}}
