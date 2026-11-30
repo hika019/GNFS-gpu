@@ -82,7 +82,16 @@ static void lifts(std::vector<Root>& out,const Polynomial& f,int side,V p,V maxp
 static std::array<std::vector<Root>,2> factorbase(const Polynomial& f,V B,V maxpower){
  std::array<std::vector<Root>,2> r;V root=V(std::sqrt(double(B)));while(U(root+1)*(root+1)<=B)root++;while(U(root)*root>B)root--;
  std::vector<V> small;std::vector<bool> composite(size_t(root)+1);for(V p=2;p<=root;p++)if(!composite[p]){small.push_back(p);for(U m=U(p)*p;m<=root;m+=p)composite[size_t(m)]=true;}
- constexpr U segment=1<<18;for(U lo=2;lo<=B;lo+=segment){U hi=std::min<U>(U(B)+1,lo+segment);std::vector<bool> marked(size_t(hi-lo));for(V p:small){if(U(p)*p>=hi)break;U begin=std::max<U>(U(p)*p,((lo+p-1)/p)*p);for(U m=begin;m<hi;m+=p)marked[size_t(m-lo)]=true;}for(U p=lo;p<hi;p++)if(!marked[size_t(p-lo)]){lifts(r[0],f,0,V(p),maxpower);lifts(r[1],f,1,V(p),maxpower);}}
+ // Independent segments retain prime order when joined. Root finding dominates
+ // setup for large B; keep small inputs on the calling thread.
+ constexpr U segment=1<<18;size_t ns=size_t((U(B)-2)/segment+1);
+ std::vector<std::array<std::vector<Root>,2>> parts(ns);
+ unsigned nt=unsigned(std::min<size_t>(std::max(1u,std::thread::hardware_concurrency()),ns));
+ std::vector<std::exception_ptr> errors(nt);
+ auto work=[&](unsigned id){try{for(size_t k=id;k<ns;k+=nt){U lo=2+U(k)*segment,hi=std::min<U>(U(B)+1,lo+segment);auto& part=parts[k];std::vector<bool> marked(size_t(hi-lo));for(V p:small){if(U(p)*p>=hi)break;U begin=std::max<U>(U(p)*p,((lo+p-1)/p)*p);for(U m=begin;m<hi;m+=p)marked[size_t(m-lo)]=true;}for(U p=lo;p<hi;p++)if(!marked[size_t(p-lo)]){lifts(part[0],f,0,V(p),maxpower);lifts(part[1],f,1,V(p),maxpower);}}}catch(...){errors[id]=std::current_exception();}};
+ if(nt==1)work(0);else{std::vector<std::thread> threads;for(unsigned id=0;id<nt;id++)threads.emplace_back(work,id);for(auto& thread:threads)thread.join();}
+ for(auto& error:errors)if(error)std::rethrow_exception(error);
+ for(int side=0;side<2;side++){size_t count=0;for(auto& part:parts)count+=part[side].size();r[side].reserve(count);for(auto& part:parts)r[side].insert(r[side].end(),part[side].begin(),part[side].end());}
  by_modulus(r[0]);by_modulus(r[1]);return r;
 }
 static std::vector<Entry> entries(const std::vector<Root>& rs,Tile t){std::vector<Entry> es;es.reserve(rs.size());for(auto z:rs){bool ok=true;es.push_back(make_entry(z,t,ok));if(!ok)throw std::logic_error("inverse");}return es;}

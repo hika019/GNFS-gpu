@@ -25,13 +25,27 @@ extern "C" __global__ void walk(const Entry* es,V ne,Tile t,V chunk,U base,U cou
  if(e.divisor==1&&e.step==e.mod){U m=e.step,a=mul(e.slope,e.rowcoef,m);Row r=row(e,t,y0);U x=r.first;for(V y=y0;y<y1;y++){for(U xx=x;xx<t.w;xx+=m)act(y*t.w+V(xx));x+=a;if(x>=m)x-=m;}return;}
  for(V y=y0;y<y1;y++){Row r=row(e,t,y);for(V k=0;k<r.count;k++)act(y*t.w+r.first+k*r.step);}
 }
+// Small moduli have thousands of hits per row. Share each congruence across a
+// warp so the p=2 thread does not serialize an entire half-row of atomic adds.
+extern "C" __global__ void walk_small(const Entry* es,V ne,Tile t,U base,U count,V* score){
+ U thread=U(blockIdx.x)*blockDim.x+threadIdx.x,warp=thread/32;if(warp>=count)return;
+ V lane=threadIdx.x%32;U id=base+warp;Entry e=es[id%ne];V y=V(id/ne);Row r{};
+ if(lane==0)r=row(e,t,y);
+ r.first=__shfl_sync(0xffffffff,r.first,0);r.step=__shfl_sync(0xffffffff,r.step,0);r.count=__shfl_sync(0xffffffff,r.count,0);
+ for(V k=lane;k<r.count;k+=32)atomicAdd(score+y*t.w+r.first+k*r.step,e.weight);
+}
 // Norms are evaluated in thread-local limbs; only survivors are stored (wide_pack).
 #define WMAX 64
 // Conservative early reject: a double evaluation of the homogeneous norm with an
 // error bound far above the true rounding error (2^-40 of the sum of |terms|).
 // Rejects only when the exact floor(log2|norm|) provably exceeds the threshold,
 // so the surviving set equals the exact multi-limb test; NaN/inf never reject.
-__device__ inline bool surely_above(const double* dc,V degree,double a,double b,U allowance){double sum=0,abs_sum=0;for(V k=0;k<=degree;k++){double x=dc[k];for(V j=0;j<k;j++)x*=a;for(V j=k;j<degree;j++)x*=b;sum+=x;abs_sum+=fabs(x);}
+__device__ inline bool surely_above(const double* dc,V degree,double a,double b,U allowance){
+ if(degree>64)return false; // keep the 2^-40 error margin conservative at high degree
+ // Homogeneous Horner: O(degree) operations, including the sum of absolute
+ // monomials used by the conservative rounding bound. No division by b.
+ double sum=dc[degree],abs_sum=fabs(sum),bp=1;
+ for(V k=degree;k--;){bp*=b;double term=dc[k]*bp;sum=sum*a+term;abs_sum=abs_sum*fabs(a)+fabs(term);}
  double low=fabs(sum)-abs_sum*0x1p-40;if(!(low>=4.0))return false;int e=ilogb(low);return e>=2&&U(allowance)<44*U(e-1);}
 extern "C" __global__ void wide_mark(Tile t,WideSpec sp,const V* co,const V* signs,const double* dco,const V* s0,const V* s1,V bias0,V bias1,Options o,V* mark,V* error){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=t.w*t.h)return;Candidate c=point(t,i);if(c.b==0)return;V L=sp.limbs;V n[WMAX],neg[WMAX],tmp[WMAX];U margin=U(o.k)*weight(o.lp)+U(o.slack)+128;
  if(!o.all&&mag(c.a)<(U(1)<<53)&&mag(c.b)<(U(1)<<53)){double fa=double(c.a),fb=double(c.b);if(surely_above(dco,1,fa,fb,s0[i]+bias0+margin)||surely_above(dco+2,sp.degree,fa,fb,s1[i]+bias1+margin))return;}

@@ -6,6 +6,22 @@ py_library(
     srcs = ["//tools:finish.py"],
 )
 
+py_library(
+    name = "tune_lib",
+    srcs = ["//tools:tune.py"],
+    deps = [":finish_lib"],
+)
+
+py_binary(
+    name = "tune",
+    srcs = ["//tools:tune.py"],
+    main = "//tools:tune.py",
+    deps = [":finish_lib"],
+    data = [":gnfs"],
+    imports = ["tools"],
+    python_version = "3.12",
+)
+
 py_binary(
     name = "finish",
     srcs = ["//tools:finish.py"],
@@ -17,7 +33,7 @@ py_test(
     name = "finish_unit",
     srcs = ["tests/finish_unit.py"],
     main = "tests/finish_unit.py",
-    deps = [":finish_lib"],
+    deps = [":finish_lib", ":tune_lib"],
     python_version = "3.12",
 )
 

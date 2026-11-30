@@ -37,3 +37,36 @@ PASS: CPU-siever supplementation mode (manual, same 60-bit input and initial 669
   and produced 1000000007 * 1000000009. Wrapper wall time 24.6 s including preparation.
 NOT RUN: RSA-129 collection to completion and its final LA/sqrt, Linux build, Lean recheck.
 No GPU kernel speedup is claimed by this change.
+
+2026-11-30 JST: Sieve speed and yield changes (working tree based on 7c186ee)
+Environment: same RTX 4090 / Windows x64, 20 CPU threads. Warm NVRTC/CUBIN cache,
+  GNFS_PROFILE unset, native executable wall time measured outside the process.
+  All benchmarks ran without concurrent tests or other agent-started GPU work.
+Implemented: parallel segmented factor-base roots (stable concatenation order),
+  warp-cooperative score updates for moduli <=64, conservative homogeneous Horner prefilter.
+Same polynomial, B=6000000, lp=268435456, k=2, 8192x4096, first 220 tiles from q>=750000.
+Three-run medians:
+  before: setup 8.05296 s, sieve interval 9.04088 s, native process 17.1778506 s.
+  after:  setup 0.995789 s, sieve interval 8.32217 s, native process 9.3968163 s.
+  35335 raw / 35307 unique reports in every run, identical relation hash:
+  7e4e98dd97a05365a7a6c3cd6e4f7a569340b83f2762a6b3b4b39dbadebd6725.
+  Native process throughput 1.83x; sieve-interval throughput 1.086x.
+Yield experiment: same polynomial/bounds/shape and 220 tiles, q>=250000 instead:
+  51946 raw / 51826 unique, sieve 8.54212 s, native process 9.5950043 s (3-run medians).
+  6067 unique/s vs 4243 unique/s with q>=750000 on the optimized executable.
+  Full B-smooth reports: 521 vs 341. Initial large-prime singleton fractions:
+  99.4361% vs 99.5964%. These are sample diagnostics, not final matrix dimensions.
+  Different q starts cover different lattice regions, so this is a yield comparison.
+Bound experiment, q>=1000000: lp 2^28 / 2^27 / 2^26 gave 32460 / 17392 / 8764 raw reports.
+  CADO purge was insufficient in all three 220-tile samples. No lower-lp default was adopted.
+  A specialized two-large-prime kernel also failed to improve the sieve time and was removed.
+PASS: //:advanced_cpu //:advanced_gpu (including independent prime-power FB count across
+  the parallel segment boundary; existing exact-audit, CSR certificates and resume cases).
+PASS: //:cpu_e2e //:gpu_e2e //:finish_e2e //:nvrtc_smoke //:finish_unit (7 cases).
+PASS (cached; shared arithmetic unchanged): //:unit //:wide_unit //:advanced_unit.
+NOTE: CPU/GPU py_test pairs sharing a source must be invoked separately due to the existing
+  Bazel PyCompile action conflict (run.py and advanced.py as well as scale.py).
+Artifacts: out/optimization/{compare,final,adopted,q250}/{measurements,summary}.json and logs.
+  "final" contains the rejected cofactor experiment; "adopted" contains the shipped kernels.
+NOT MEASURED: full RSA-129 factorization time, required total relations, larger RSA inputs.
+No change was made to existing relation shards, fingerprints or default q/lp bounds.

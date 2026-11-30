@@ -60,6 +60,31 @@ bazel test //:finish_e2e --test_output=errors
 
 2026-11-30 の検証では、60 bit 入力の 6694 raw reports では不足と判定され、GPU 10 タイルの追加後、26970 raw / 26879 unique reports から `1000000007 * 1000000009` を取得。RSA-129 の保存済み 371734 raw reports は 368592 unique、121650 free relations を加えた purge 後は 7 行 / 1325 ideals / excess -1318 であり、まだ不足していた。この値から完走に必要な raw 件数は推定できない。
 
+## 速度と収率の調整（2026-11-30）
+
+因子基底は素数区間ごとに並列生成し、結合後の根の順序を維持する。GPU は法が 64 以下の小さい合同式を warp 全体で加算する。候補判定の倍精度ノルム評価は homogeneous Horner に変更した。厳密なノルム判定・因子証明書の検査は従来どおり行う。
+
+RTX 4090 / Windows / 20 CPU threads、RSA-129 の同じ多項式、B=6M、lp=2^28、8192×4096、220 タイル。3 回の中央値、NVRTC/CUBIN を暖機済み、`GNFS_PROFILE` 無効。次の起動から終了までの時間は Bazel 自体の起動を含まない。
+
+|条件|一意な Relation|準備|篩区間|起動から終了|一意な Relation / 篩秒|
+|---|---:|---:|---:|---:|---:|
+|変更前、q≥750000|35307|8.053 s|9.041 s|17.178 s|3905|
+|変更後、同じ領域|35307|0.996 s|8.322 s|9.397 s|4243|
+|変更後、q≥250000 の最初の220タイル|51826|0.984 s|8.542 s|9.595 s|6067|
+
+同一領域の変更前後で raw 35335 件と関係式の SHA-256 が一致した。q の変更は別領域の比較であり、同じ関係式集合の比較ではない。B 以下の素因子だけから成る関係式は q≥750000 のサンプルで 341 件、q≥250000 で 521 件。これは品質の診断値であり、必要総件数や全工程の完走時間の保証ではない。lp=2^27 / 2^26 への縮小も実測したが、収率が落ち、サンプルの CADO purge でも十分な行列が残らなかったため既定値は変更していない。
+
+既存ジョブは同じ引数で高速化される。q の開始を変える場合は、新しい `--relation-dir` を使うこと（既存シャードの q と tile ID の対応が変わるため）。RSA-129 の新規収集では `--q-min 250000 --q-max 268435456` が今回測定した候補。元の `rels` はそのまま再開できる。
+
+自分の入力で再計測するには `//:tune` を使う。N と設定を参照ジョブの manifest から復元し、参照データを変更せず別ディレクトリに収集する。
+
+```powershell
+bazel build //:gnfs
+bazel run //:tune -- --binary C:/Users/hikar/develop/GNFS-gpu/bazel-bin/gnfs.exe --poly-file C:/Users/hikar/develop/GNFS-gpu/polys/rsa129.poly --reference-dir C:/Users/hikar/develop/GNFS-gpu/rels --work-dir C:/Users/hikar/develop/GNFS-gpu/out/new-tuning --tiles 220 --repeat 3 --q-min 250000 --lp-values 268435456 134217728 67108864
+```
+
+`--baseline-binary` で旧バイナリを指定すると、同じ領域の内容一致も検査する。`--filter` を付けると CADO の実際の purge 結果を記録する（Docker が必要）。`measurements.json` に各実行、`summary.json` に中央値を保存する。large-prime の統計は重複座標と偶数乗を除き、代数側では素数と根の組を別の列として数える。singleton の比率は **cascade purge 前** の診断値であり、CADO の excess の代用ではない。再測定には新しい work-dir を指定する。
+
 ## 多項式と入力
 
 N は十進任意精度整数。`--degree` は 3 以上。200 bit 以下の既定値は小さな入力向けのヒューリスティック。B/q を省略すると special-q を `[qmin, lp]` の範囲で走査する（qmin は上記の表、表外では `max(2,B/2)`）。`--auto-q` は B を指定した場合にも有効。`--q 0` は通常格子。

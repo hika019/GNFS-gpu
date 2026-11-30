@@ -64,7 +64,7 @@ static std::array<Resident,2>& resident(){static auto* r=new std::array<Resident
 // division; the others are walked in row chunks.  The special-q's own root divides
 // every point of its lattice: it is never walked, its weight is a constant score
 // bias and q joins the trial-division list.
-struct Group{V lo,hi;bool dense;};
+struct Group{V lo,hi;bool dense;bool cooperative=false;};
 struct SideEntries{std::unique_ptr<Dev<Entry>> es;std::vector<Group> groups;std::unique_ptr<Dev<V>> trial;V ntrial=0,bias=0;};
 static constexpr V WALK_CHUNK=64;
 static SideEntries build_entries(int side,Tile t,const std::vector<FBRoot>& base,const std::vector<FBRoot>& extra,Dev<V>& error){
@@ -79,13 +79,15 @@ static SideEntries build_entries(int side,Tile t,const std::vector<FBRoot>& base
   V lo=0;for(V k:skip){if(k>lo)s.groups.push_back({offset+lo,offset+k,false});lo=k+1;}
   // split [lo,nv) at the dense boundary
   std::vector<Group> tmp;for(auto g:s.groups)tmp.push_back(g);s.groups.clear();tmp.push_back({offset+lo,offset+nv,false});
-  for(auto g:tmp){V a=g.lo,b=g.hi,d=offset+dense;if(a<std::min(b,d))s.groups.push_back({a,std::min(b,d),true});if(std::max(a,d)<b)s.groups.push_back({std::max(a,d),b,false});}};
+  V small=offset+V(std::upper_bound(v.begin(),v.end(),std::min<V>(64,t.w-1),[](V m,const FBRoot& z){return m<z.mod;})-v.begin());
+  for(auto g:tmp){V a=g.lo,b=g.hi,d=offset+dense;if(a<std::min(b,small))s.groups.push_back({a,std::min(b,small),true,true});if(std::max(a,small)<std::min(b,d))s.groups.push_back({std::max(a,small),std::min(b,d),true});if(std::max(a,d)<b)s.groups.push_back({std::max(a,d),b,false});}};
  std::vector<Group> all;add(base,0);all=s.groups;s.groups.clear();add(extra,nb);all.insert(all.end(),s.groups.begin(),s.groups.end());s.groups=all;
  std::sort(tp.begin(),tp.end());tp.erase(std::unique(tp.begin(),tp.end()),tp.end());
  s.ntrial=V(tp.size());s.trial=std::make_unique<Dev<V>>(tp.size());s.trial->upload(tp.data());
  return s;}
 static void walk_all(const SideEntries& s,Tile t,int mode,CUdeviceptr score,CUdeviceptr rank,CUdeviceptr cnt,CUdeviceptr off,CUdeviceptr primes){
  for(auto g:s.groups){if(g.lo==g.hi||(mode!=0&&g.dense))continue;V ne=g.hi-g.lo,chunk=g.dense?1:WALK_CHUNK;U tasks=U(ne)*((t.h+chunk-1)/chunk);CUdeviceptr es=s.es->p+U(g.lo)*sizeof(Entry);
+  if(mode==0&&g.cooperative){for(U base=0;base<tasks;){U count=std::min<U>(tasks-base,U(1)<<19);K(walk_small,count*32,es,ne,t,base,count,score);base+=count;}continue;}
   // Bounded launches keep each kernel far below display-driver watchdog limits.
   auto t0=std::chrono::steady_clock::now();for(U base=0;base<tasks;){U count=std::min<U>(tasks-base,U(1)<<24);K(walk,count,es,ne,t,chunk,base,count,mode,score,rank,cnt,off,primes);base+=count;}
   if(driver().profile){auto& p=driver().profile_time["walk mode="+std::to_string(mode)+(g.dense?" dense":" sparse")];p.first+=std::chrono::duration<double>(std::chrono::steady_clock::now()-t0).count();p.second++;}}}

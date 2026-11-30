@@ -10,9 +10,26 @@ from unittest.mock import patch
 
 from tools.finish import (cado_command, checked_shard, prepare, prime32,
                           read_job, run_cado)
+from tools.tune import relation_stats
 
 
 class HandoffTest(unittest.TestCase):
+    def test_quality_counts_use_parity_prime_ideals_and_unique_coordinates(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / 'tile-0.rels').write_text(
+                '# synthetic parity matrix fixture\n'
+                '3,1:7:d\n4,1:7:d\n4,1:7:d\n5,1:7,7:d,d\n')
+            stats = relation_stats(root, 5)
+            self.assertEqual(stats['raw_reports'], 4)
+            self.assertEqual(stats['unique_relations'], 3)
+            # One rational ideal of degree 2; two different algebraic roots.
+            self.assertEqual(stats['large_prime_ideals'], 3)
+            self.assertEqual(stats['singleton_large_prime_ideals'], 2)
+            self.assertEqual(stats['large_prime_occurrences'], 4)
+            self.assertEqual(stats['no_large_prime_parity_relations'], 1)
+            self.assertEqual(stats['full_smooth_relations'], 0)
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)

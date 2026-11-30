@@ -50,4 +50,22 @@ with tempfile.TemporaryDirectory() as temp:
     r=run(1000000016000000063,'--B',3000,'--lp',60000,'--width',512,'--height',256,'--q-min',3001,'--q-max',3200,'--tiles',3,'--sieve-only','--relation-dir',temp/'exact','--exact-audit')
     m=re.search(r'exact_audit total exact=(\d+) backend=(\d+) both=(\d+)',r.stderr);assert m and int(m[1])>100 and int(m[3])>=0.99*int(m[1]),m and m.group(0)
     print('exact audit:',m.group(0))
+    # Cross the parallel factor-base segment boundary. The rational polynomial
+    # is linear and monic, so it has exactly one root per prime power <= B.
+    B=300000
+    composite=bytearray(B+1)
+    for prime in range(2,math.isqrt(B)+1):
+        if not composite[prime]:
+            composite[prime*prime:B+1:prime]=b'\1'*((B-prime*prime)//prime+1)
+    expected=0
+    for prime in range(2,B+1):
+        if not composite[prime]:
+            power=prime
+            while power<=B:
+                expected+=1
+                power*=prime
+    r=run(100160063,'--B',B,'--lp',600000,'--width',8,'--height',8,'--tiles',1,
+          '--all','--relation-dir',temp/'parallel-fb')
+    assert int(re.search(r'factor base: rational=(\d+)',r.stderr)[1])==expected
+    print('parallel factor base: independent prime-power root count OK')
 print('advanced integration tests OK')
