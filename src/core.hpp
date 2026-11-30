@@ -56,6 +56,23 @@ HD inline Row row(Entry e,Tile t,V y){U j=mod(t.j0+y,e.mod);U bj=U(e.rowcoef)*j%
 // Exact Euclidean floor sum for tile-sized inputs.  n < 2^30, m <= 2^32-1,
 // a < m, b < 2m at the external call, so all products/results fit uint64.
 HD inline U floor_sum(U n,U m,U a,U b){U ans=0;while(n){if(a>=m){ans+=(n*(n-1)/2)*(a/m);a%=m;}if(b>=m){ans+=n*(b/m);b%=m;}U y=a*n+b;if(y<m)break;n=y/m;b=y%m;U tmp=m;m=a;a=tmp;}return ans;}
+// Franke-Kleinjung enumeration of the hits of a congruence i = R*j (mod m), m >= w,
+// in the strip 0 <= x < w (x = i - lo).  The reduced basis a=(a0,a1), b=(b0,b1)
+// satisfies -w < a0 <= 0 <= b0 < w, b0 - a0 >= w, a1,b1 >= 0, and the next strip
+// point (in increasing y) is p+a, p+b or p+a+b: O(1) per hit instead of O(1) per row.
+// Degenerate bases (b0 == 0 or a0 == 0) keep a single column and step by b or a.
+struct FK{I a0,a1,b0,b1;};
+HD inline FK fk_reduce(I m,I R,I w){I a0=-m,a1=0,b0=R,b1=1;
+ while(true){
+  if(b0<w){if(b0>0){I k=(1-w-a0+b0-1)/b0;a0+=k*b0;a1+=k*b1;}break;}
+  I k=(-a0)/b0;a0+=k*b0;a1+=k*b1;
+  if(a0>-w){if(a0<0){I d=-a0,k2=(b0-w+d)/d;b0+=k2*a0;b1+=k2*a1;}break;}
+  k=b0/(-a0);b0+=k*a0;b1+=k*a1;}
+ return {a0,a1,b0,b1};}
+HD inline void fk_next(const FK& f,I w,I& x,I& y){if(x>=-f.a0){x+=f.a0;y+=f.a1;}else if(x<w-f.b0){x+=f.b0;y+=f.b1;}else{x+=f.a0+f.b0;y+=f.a1+f.b1;}} // b0-a0>=w: at most one of the first two holds
+// Entries eligible for FK in a tile: the lattice origin (i,j)=(0,0) is the strip
+// point x=-lo, y=-j0 from which the enumeration starts.
+HD inline bool fk_ok(Entry e,Tile t){return e.divisor==1&&e.step==e.mod&&e.mod>=t.w&&t.lo<=0&&t.lo>-I(t.w)&&t.j0>=0;}
 struct SparseRows{U m,a,b;V w,h;};
 HD inline bool use_sparse(Entry e,Tile t){return e.divisor==1&&U(e.step)>U(t.w)*8&&t.h>=64&&U(e.step)*2>=U(t.w)*t.h;}
 HD inline SparseRows sparse_rows(Entry e,Tile t){U m=e.step,a=mul(e.slope,e.rowcoef,m),b=sub(mul(a,mod(t.j0,m),m),mod(t.lo,m),m);return {m,a,b,t.w,t.h};}

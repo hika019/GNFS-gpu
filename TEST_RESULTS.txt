@@ -207,3 +207,33 @@ q=180259/180307 and (18466504,223) at q=180179/180379. Different special-q latti
 can visit the same primitive coordinate. Duplicated reports cost collection,
 cofactoring, checking and I/O; duplicate fraction is not a wall-time loss fraction.
 Global deduplication remains CADO's job; no new sieve dedup algorithm was added.
+
+2026-11-30 JST: GPU sieve restructuring (working tree based on f268f25)
+Ideas taken from the cuda-mpqs sieve design: shared-memory block (row) sieve with
+bucketed large-prime hits, a light first-pass scan before exact work, one-pass
+resieve with per-candidate slots, and keeping the GPU full during cofactorization.
+Implemented: Franke-Kleinjung strip enumeration for moduli >= 128*w (unit-tested
+against the row pullback, 20000 random cases), per-row buckets + shared-memory row
+sieve for dense moduli, candidate bitmap + single-pass resieve (exact two-pass
+fallback on slot overflow), float/double/exact three-stage candidate test (float
+scaled per tile by a power of two; error bound 2^-14 relative + 2^-120 absolute),
+staged cofactorization (classify both sides, split only sides whose partner
+survived) with one thread block per cofactor running lockstep Brent walks and
+parallel ECM curves; threads per block = resident GPU threads / jobs.
+Benchmark: RSA-129, polys/rsa129.poly, B=6M lp=2^28 k=2 8192x4096, 200 tiles from
+q>=1000000, GNFS_NVRTC set (no CUBIN cache), interleaved runs of HEAD and the new
+binary, 3 each: HEAD 7.898/7.855/7.832 s, new 3.229/3.235/3.241 s (median 2.43x).
+Both: 29410 relations; SHA-256 of the sorted relation lines identical
+(ecfe7bd5f06c33cf895424e16568aa95aa97f6fbbf8ce469355e12bc1964c98a).
+GNFS_PROFILE counts on 40 tiles identical to HEAD: 1042449 marked points, 471638
+filtered, 4585615 / 10348751 resieve hits, 5727 relations.
+CADO comparison region q in [1000000,1003000]: 32460 relations (same as before),
+4.62/4.62/4.72 s process wall. 800 tiles: 118192 relations / 12.8 s, SM ~85%.
+Cofactor block size on 40 tiles: auto 0.043 s, 128 threads 0.028 s, 1024 0.071 s
+(previous per-side kernel 0.260 s); auto is the default as requested.
+PASS: //:unit //:wide_unit //:advanced_unit //:gpu_e2e //:advanced_gpu //:nvrtc_smoke
+  //:scale_gpu //:cpu_e2e //:advanced_cpu //:finish_unit //:scale_cpu //:finish_e2e
+  //:progress_e2e
+NOT TESTED: Linux build, other GPUs, tiles wider than 12288 (row sieve falls back to
+  the global-memory walk there), full RSA-129 completion.
+

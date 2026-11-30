@@ -15,6 +15,14 @@ int main(){std::mt19937_64 rng(29);
  // Full pullback equivalence, including negative origins and sparse prime sizes.
  for(int i=0;i<10000;i++){V m=257+V(rng()%100000),w=1+V(rng()%32),h=64+V(rng()%128);Tile t{1,0,0,1,I(rng()%10000)-5000,I(rng()%10000)-5000,w,h};Entry e{m,m,0,1,m,V(rng()%m),1,V(rng()%m)};if(w>=m)continue;auto s=sparse_rows(e,t);std::vector<V> ref;for(V y=0;y<h;y++)if(row(e,t,y).count)ref.push_back(y);assert(sparse_prefix(s,h)==ref.size());for(U k=0;k<ref.size();k++)assert(sparse_select(s,k,0)==ref[k]);}
  std::cout<<"50000 sparse floor-sum + 10000 lattice pullback tests OK\n";
+ // Franke-Kleinjung strip enumeration equals the row-by-row pullback.
+ for(int i=0;i<20000;i++){V w=1+V(rng()%(i%3?64:2048)),m=w+V(rng()%(i%5?200000:4*w+1)),h=1+V(rng()%400);I lo=-I(rng()%w),j0=I(rng()%5);
+  Tile t{1,0,0,1,lo,j0,w,h};Entry e{m,m,0,1,m,V(rng()%m),1,V(i%11?rng()%m:0)};if(i%13==0)e.slope=0;assert(fk_ok(e,t));
+  std::vector<V> ref,got;for(V y=0;y<h;y++){Row r=row(e,t,y);for(V k=0;k<r.count;k++)ref.push_back(y*w+r.first+k*r.step);}
+  FK f=fk_reduce(I(m),I(mul(e.slope,e.rowcoef,m)),I(w));assert(f.a0<=0&&f.a0>-I(w)||f.b0==0);assert(f.b0>=0&&f.b0<I(w)||f.a0==0);assert(f.a1>=0&&f.b1>=0);
+  I x=-t.lo,y=-t.j0;while(y<0)fk_next(f,w,x,y);while(y<I(h)){assert(x>=0&&x<I(w));got.push_back(V(y)*w+V(x));fk_next(f,w,x,y);}
+  assert(got==ref);}
+ std::cout<<"20000 Franke-Kleinjung strip enumeration tests OK\n";
  bool stage2=false;for(U a:{101ULL,103ULL,107ULL,109ULL,113ULL,127ULL})for(U b:{131ULL,137ULL,139ULL,149ULL,151ULL})for(U sigma=6;sigma<40&&!stage2;sigma++){U n=a*b;if(!ecm(n,sigma,5)){U d=ecm(n,sigma,5,50);if(d>1&&d<n){assert(n%d==0);stage2=true;}}}assert(stage2);std::cout<<"ECM stage-2 continuation test OK\n";
  for(int t=0;t<1000;t++){unsigned n=1+rng()%64,c=1+rng()%64;std::vector<R> rs(n);std::vector<U> mat(n);for(unsigned i=0;i<n;i++)for(unsigned j=0;j<c;j++)if(rng()%7==0){rs[i].odd.push_back(std::to_string(j));mat[i]|=U(1)<<j;}auto deps=dependencies(rs,0,false);assert(deps.size()==n-rank64(mat));std::vector<U> dv;for(auto& ids:deps){U x=0,v=0;for(auto i:ids){assert(i<n);x^=mat[i];v^=U(1)<<i;}assert(x==0&&v);dv.push_back(v);}assert(rank64(dv)==deps.size());}
  std::cout<<"1000 sparse filtering / dependency rank and reconstruction tests OK\n";

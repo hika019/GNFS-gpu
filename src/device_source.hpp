@@ -56,6 +56,23 @@ HD inline Row row(Entry e,Tile t,V y){U j=mod(t.j0+y,e.mod);U bj=U(e.rowcoef)*j%
 // Exact Euclidean floor sum for tile-sized inputs.  n < 2^30, m <= 2^32-1,
 // a < m, b < 2m at the external call, so all products/results fit uint64.
 HD inline U floor_sum(U n,U m,U a,U b){U ans=0;while(n){if(a>=m){ans+=(n*(n-1)/2)*(a/m);a%=m;}if(b>=m){ans+=n*(b/m);b%=m;}U y=a*n+b;if(y<m)break;n=y/m;b=y%m;U tmp=m;m=a;a=tmp;}return ans;}
+// Franke-Kleinjung enumeration of the hits of a congruence i = R*j (mod m), m >= w,
+// in the strip 0 <= x < w (x = i - lo).  The reduced basis a=(a0,a1), b=(b0,b1)
+// satisfies -w < a0 <= 0 <= b0 < w, b0 - a0 >= w, a1,b1 >= 0, and the next strip
+// point (in increasing y) is p+a, p+b or p+a+b: O(1) per hit instead of O(1) per row.
+// Degenerate bases (b0 == 0 or a0 == 0) keep a single column and step by b or a.
+struct FK{I a0,a1,b0,b1;};
+HD inline FK fk_reduce(I m,I R,I w){I a0=-m,a1=0,b0=R,b1=1;
+ while(true){
+  if(b0<w){if(b0>0){I k=(1-w-a0+b0-1)/b0;a0+=k*b0;a1+=k*b1;}break;}
+  I k=(-a0)/b0;a0+=k*b0;a1+=k*b1;
+  if(a0>-w){if(a0<0){I d=-a0,k2=(b0-w+d)/d;b0+=k2*a0;b1+=k2*a1;}break;}
+  k=b0/(-a0);b0+=k*a0;b1+=k*a1;}
+ return {a0,a1,b0,b1};}
+HD inline void fk_next(const FK& f,I w,I& x,I& y){if(x>=-f.a0){x+=f.a0;y+=f.a1;}else if(x<w-f.b0){x+=f.b0;y+=f.b1;}else{x+=f.a0+f.b0;y+=f.a1+f.b1;}} // b0-a0>=w: at most one of the first two holds
+// Entries eligible for FK in a tile: the lattice origin (i,j)=(0,0) is the strip
+// point x=-lo, y=-j0 from which the enumeration starts.
+HD inline bool fk_ok(Entry e,Tile t){return e.divisor==1&&e.step==e.mod&&e.mod>=t.w&&t.lo<=0&&t.lo>-I(t.w)&&t.j0>=0;}
 struct SparseRows{U m,a,b;V w,h;};
 HD inline bool use_sparse(Entry e,Tile t){return e.divisor==1&&U(e.step)>U(t.w)*8&&t.h>=64&&U(e.step)*2>=U(t.w)*t.h;}
 HD inline SparseRows sparse_rows(Entry e,Tile t){U m=e.step,a=mul(e.slope,e.rowcoef,m),b=sub(mul(a,mod(t.j0,m),m),mod(t.lo,m),m);return {m,a,b,t.w,t.h};}
@@ -131,12 +148,50 @@ extern "C" __global__ void make_entries(const FBRoot* rs,V n,Tile t,Entry* out,V
 // Sieve walk. One thread owns one congruence over `chunk` consecutive rows.
 // For divisor==1 (almost all entries) the first hit of row y is (a*y+b) mod m,
 // updated by one addition per row; other entries use the exact row() pullback.
-// mode 0: add log weight; mode 1: count hits of ranked candidates; mode 2: emit primes.
-extern "C" __global__ void walk(const Entry* es,V ne,Tile t,V chunk,U base,U count,int mode,V* score,const V* rank,U* cnt,const U* off,V* primes){
+// mode 0: add log weight.  Resieve modes (ranked candidates only): 1 count hits,
+// 2 emit into the CSR `off`, 3 count and emit into fixed `stride` slots per candidate
+// (one pass; the host falls back to mode 2 with the exact counts on overflow).
+// The 1-bit candidate map (n/8 bytes, L2-resident) filters hits before the rank read.
+extern "C" __global__ void walk(const Entry* es,V ne,Tile t,V chunk,U base,U count,int mode,V* score,const V* bits,const V* rank,U* cnt,const U* off,V* primes,V stride){
  U id=U(blockIdx.x)*blockDim.x+threadIdx.x;if(id>=count)return;id+=base;Entry e=es[id%ne];V y0=V(id/ne)*chunk;if(y0>=t.h)return;V y1=t.h-y0<chunk?t.h:y0+chunk;
- auto act=[&](V pos){if(mode==0){atomicAdd(score+pos,e.weight);return;}V j=rank[pos];if(j==UINT32_MAX)return;U z=atomicAdd((unsigned long long*)(cnt+j),1ULL);if(mode==2)primes[off[j]+z]=e.p;};
+ auto act=[&](V pos){if(mode==0){atomicAdd(score+pos,e.weight);return;}if(!((bits[pos>>5]>>(pos&31))&1))return;V j=rank[pos];U z=atomicAdd((unsigned long long*)(cnt+j),1ULL);if(mode==2)primes[off[j]+z]=e.p;else if(mode==3&&z<stride)primes[U(j)*stride+z]=e.p;};
  if(e.divisor==1&&e.step==e.mod){U m=e.step,a=mul(e.slope,e.rowcoef,m);Row r=row(e,t,y0);U x=r.first;for(V y=y0;y<y1;y++){for(U xx=x;xx<t.w;xx+=m)act(y*t.w+V(xx));x+=a;if(x>=m)x-=m;}return;}
  for(V y=y0;y<y1;y++){Row r=row(e,t,y);for(V k=0;k<r.count;k++)act(y*t.w+r.first+k*r.step);}
+}
+// Sparse congruences (mod >= w): one thread per entry enumerates only its hits with
+// the Franke-Kleinjung basis (about w*h/mod of them) instead of visiting every row.
+// Thread id = chunk*ne + entry: chunk 0 runs FK for eligible entries; entries that are
+// not eligible (divisor > 1, unusual tile origin) walk rows [chunk*64, +64) exactly
+// as in walk, so no single thread ever owns a full-height row loop.
+extern "C" __global__ void walk_fk(const Entry* es,V ne,Tile t,U count,int mode,V* score,const V* bits,const V* rank,U* cnt,const U* off,V* primes,V stride){
+ U id=U(blockIdx.x)*blockDim.x+threadIdx.x;if(id>=count)return;Entry e=es[id%ne];V chunk=V(id/ne);bool ok=fk_ok(e,t);if(ok&&chunk)return;
+ auto act=[&](V pos){if(mode==0){atomicAdd(score+pos,e.weight);return;}if(!((bits[pos>>5]>>(pos&31))&1))return;V j=rank[pos];U z=atomicAdd((unsigned long long*)(cnt+j),1ULL);if(mode==2)primes[off[j]+z]=e.p;else if(mode==3&&z<stride)primes[U(j)*stride+z]=e.p;};
+ if(ok){I w=t.w,h=t.h;FK f=fk_reduce(I(e.mod),I(mul(e.slope,e.rowcoef,e.mod)),w);I x=-t.lo,y=-t.j0;while(y<0)fk_next(f,w,x,y);while(y<h){act(V(y)*t.w+V(x));fk_next(f,w,x,y);}return;}
+ V y0=chunk*64;if(y0>=t.h)return;V y1=t.h-y0<64?t.h:y0+64;for(V y=y0;y<y1;y++){Row r=row(e,t,y);for(V k=0;k<r.count;k++)act(y*t.w+r.first+k*r.step);}
+}
+// Score pass in the shape of a block sieve (cf. the GATHER/SCATTER split of SIQS GPU
+// sievers).  fk_scatter enumerates the hits of every sparse congruence and appends
+// (x<<11 | weight) to the bucket of its row; a bucket overflow (or an entry without
+// an FK basis) adds straight to global memory, so the score is exact either way.
+// row_sieve then owns one row in shared memory: the dense congruences (mod < w) and
+// the row's bucket are accumulated with shared atomics and the row is added to global
+// memory once, coalesced.  Weights are < 2048 (64*ln(2^32) < 1420) and w <= 2^21.
+extern "C" __global__ void fk_scatter(const Entry* es,V ne,Tile t,U count,V* buckets,V* bcount,V cap,V* score){
+ U id=U(blockIdx.x)*blockDim.x+threadIdx.x;if(id>=count)return;Entry e=es[id%ne];V chunk=V(id/ne);bool ok=fk_ok(e,t);if(ok&&chunk)return;
+ auto act=[&](V y,V x){V k=atomicAdd(bcount+y,1u);if(k<cap)buckets[U(y)*cap+k]=(x<<11)|e.weight;else atomicAdd(score+U(y)*t.w+x,e.weight);};
+ if(ok){I w=t.w,h=t.h;FK f=fk_reduce(I(e.mod),I(mul(e.slope,e.rowcoef,e.mod)),w);I x=-t.lo,y=-t.j0;while(y<0)fk_next(f,w,x,y);while(y<h){act(V(y),V(x));fk_next(f,w,x,y);}return;}
+ V y0=chunk*64;if(y0>=t.h)return;V y1=t.h-y0<64?t.h:y0+64;for(V y=y0;y<y1;y++){Row r=row(e,t,y);for(V k=0;k<r.count;k++)atomicAdd(score+U(y)*t.w+r.first+k*r.step,e.weight);}
+}
+// ranges: triples (lo, hi, cooperative) of dense entries; cooperative ranges (small
+// moduli, many hits per row) are walked by a whole warp per entry.
+extern "C" __global__ void row_sieve(const Entry* es,const V* ranges,V nr,Tile t,const V* buckets,const V* bcount,V cap,V* score){
+ extern __shared__ V sh[];V y=blockIdx.x,tid=threadIdx.x,nt=blockDim.x,lane=tid&31,warp=tid>>5,nw=nt>>5;
+ for(V x=tid;x<t.w;x+=nt)sh[x]=0;__syncthreads();
+ for(V g=0;g<nr;g++){V lo=ranges[3*g],hi=ranges[3*g+1];
+  if(ranges[3*g+2]){for(V i=lo+warp;i<hi;i+=nw){Entry e=es[i];Row r{};if(lane==0)r=row(e,t,y);r.first=__shfl_sync(0xffffffffu,r.first,0);r.step=__shfl_sync(0xffffffffu,r.step,0);r.count=__shfl_sync(0xffffffffu,r.count,0);for(V k=lane;k<r.count;k+=32)atomicAdd(sh+r.first+k*r.step,e.weight);}}
+  else for(V i=lo+tid;i<hi;i+=nt){Entry e=es[i];Row r=row(e,t,y);for(V k=0;k<r.count;k++)atomicAdd(sh+r.first+k*r.step,e.weight);}}
+ V n=bcount[y]<cap?bcount[y]:cap;const V* b=buckets+U(y)*cap;for(V k=tid;k<n;k+=nt){V v=b[k];atomicAdd(sh+(v>>11),v&2047u);}
+ __syncthreads();V* out=score+U(y)*t.w;for(V x=tid;x<t.w;x+=nt)out[x]+=sh[x];
 }
 // Small moduli have thousands of hits per row. Share each congruence across a
 // warp so the p=2 thread does not serialize an entire half-row of atomic adds.
@@ -160,22 +215,52 @@ __device__ inline bool surely_above(const double* dc,V degree,double a,double b,
  double sum=dc[degree],abs_sum=fabs(sum),bp=1;
  for(V k=degree;k--;){bp*=b;double term=dc[k]*bp;sum=sum*a+term;abs_sum=abs_sum*fabs(a)+fabs(term);}
  double low=fabs(sum)-abs_sum*0x1p-40;if(!(low>=4.0))return false;int e=ilogb(low);return e>=2&&U(allowance)<44*U(e-1);}
-extern "C" __global__ void wide_mark(Tile t,WideSpec sp,const V* co,const V* signs,const double* dco,const V* s0,const V* s1,V bias0,V bias1,Options o,V* mark,V* error){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=t.w*t.h)return;Candidate c=point(t,i);if(c.b==0)return;V L=sp.limbs;V n[WMAX],neg[WMAX],tmp[WMAX];U margin=U(o.k)*weight(o.lp)+U(o.slack)+128;
- if(!o.all&&mag(c.a)<(U(1)<<53)&&mag(c.b)<(U(1)<<53)){double fa=double(c.a),fb=double(c.b);if(surely_above(dco,1,fa,fb,s0[i]+bias0+margin)||surely_above(dco+2,sp.degree,fa,fb,s1[i]+bias1+margin))return;}
+// Exact multi-limb survivor test of point i (the reference semantics).
+__device__ inline void exact_mark(V i,Tile t,WideSpec sp,const V* co,const V* signs,const V* s0,const V* s1,V bias0,V bias1,Options o,U margin,V* mark,V* error){Candidate c=point(t,i);if(c.b==0)return;V L=sp.limbs;V n[WMAX],neg[WMAX],tmp[WMAX];
  if(!wnorm(n,neg,tmp,co,signs,1,L,c.a,c.b)){atomicExch(error,1);return;}
  if(wzero(n,L)||(!o.all&&s0[i]+bias0+margin<44*wfloorbits(n,L)))return;
  if(!wnorm(n,neg,tmp,co+U(2)*L,signs+2,sp.degree,L,c.a,c.b)){atomicExch(error,1);return;}
  if(wzero(n,L)||(!o.all&&s1[i]+bias1+margin<44*wfloorbits(n,L)))return;
  mark[i]=gcd(mag(c.a),mag(c.b))==1;}
+// margin = k*weight(lp)+slack+128, computed once on the host.
+// Float version of surely_above for the prefilter (consumer GPUs run FP64 at 1/64
+// rate).  a and b arrive scaled by 2^-shift (exact) so that the terms stay far below
+// FLT_MAX; the norm is then F(a,b) = F(a',b')*2^(degree*shift).  Horner in float has
+// relative error about (3d+5)*2^-24 of the sum of |terms| (conversions included), plus
+// an absolute underflow error below 2^-140; the bound 2^-14*sum + 2^-120 is far above
+// both for degree <= 64.  inf/NaN never reject, so every rejection here is also a
+// rejection of the exact test.
+__device__ inline bool surely_above_f(const float* fc,V degree,float a,float b,int shift,U allowance){
+ if(degree>64)return false;float sum=fc[degree],abs_sum=fabsf(sum),bp=1;
+ for(V k=degree;k--;){bp*=b;float term=fc[k]*bp;sum=sum*a+term;abs_sum=abs_sum*fabsf(a)+fabsf(term);}
+ float low=fabsf(sum)-abs_sum*0x1p-14f-0x1p-120f;if(!(low>=0x1p-100f)||isinf(low))return false;int e=((__float_as_int(low)>>23)&255)-127+int(degree)*shift;return e>=2&&U(allowance)<44*U(e-1);}
+// int64 -> float through 32-bit halves (2 roundings, inside the error bound above).
+// Magnitude split avoids the cancellation of a signed high half (x=-5 -> -2^32+(2^32-5)).
+__device__ inline float i64f(I x){U m=mag(x);float f=__uint2float_rn(unsigned(m>>32))*4294967296.0f+__uint2float_rn(unsigned(m));return x<0?-f:f;}
+extern "C" __global__ void wide_mark(Tile t,WideSpec sp,const V* co,const V* signs,const double* dco,const V* s0,const V* s1,V bias0,V bias1,Options o,U margin,V* mark,V* error){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=t.w*t.h)return;Candidate c=point(t,i);if(c.b==0)return;
+ if(!o.all&&mag(c.a)<(U(1)<<53)&&mag(c.b)<(U(1)<<53)){double fa=double(c.a),fb=double(c.b);if(surely_above(dco,1,fa,fb,s0[i]+bias0+margin)||surely_above(dco+2,sp.degree,fa,fb,s1[i]+bias1+margin))return;}
+ exact_mark(i,t,sp,co,signs,s0,s1,bias0,bias1,o,margin,mark,error);}
+// Two-kernel form of wide_mark: a light kernel (no limb arrays, full occupancy) runs
+// the conservative double test on every point and appends the few points it cannot
+// reject; the exact test then runs on that list only.  Same marks as wide_mark; on
+// list overflow the host reruns wide_mark.
+extern "C" __global__ void pre_mark(Tile t,V degree,const double* dco,const float* fco,const V* s0,const V* s1,V bias0,V bias1,U margin,V* list,V* count,V cap,int shift0,int shift1){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=t.w*t.h)return;Candidate c=point(t,i);if(c.b==0)return;
+ {float fa=i64f(c.a),fb=i64f(c.b);if(surely_above_f(fco+2,degree,ldexpf(fa,-shift1),ldexpf(fb,-shift1),shift1,s1[i]+bias1+margin))return;if(surely_above_f(fco,1,ldexpf(fa,-shift0),ldexpf(fb,-shift0),shift0,s0[i]+bias0+margin))return;}
+ if(mag(c.a)<(U(1)<<53)&&mag(c.b)<(U(1)<<53)){double fa=double(c.a),fb=double(c.b);if(surely_above(dco,1,fa,fb,s0[i]+bias0+margin)||surely_above(dco+2,degree,fa,fb,s1[i]+bias1+margin))return;}
+ V k=atomicAdd(count,1u);if(k<cap)list[k]=i;}
+extern "C" __global__ void wide_mark_list(const V* list,V m,Tile t,WideSpec sp,const V* co,const V* signs,const V* s0,const V* s1,V bias0,V bias1,Options o,U margin,V* mark,V* error){V k=blockIdx.x*blockDim.x+threadIdx.x;if(k>=m)return;exact_mark(list[k],t,sp,co,signs,s0,s1,bias0,bias1,o,margin,mark,error);}
 extern "C" __global__ void wide_pack(Tile t,WideSpec sp,const V* co,const V* signs,const V* mark,const V* off,Candidate* cs,V* residuals,V* error){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=t.w*t.h||!mark[i])return;V L=sp.limbs,k=off[i];Candidate c=point(t,i);cs[k]=c;V* r=residuals+U(k)*2*L;V neg[WMAX],tmp[WMAX];
  if(!wnorm(r,neg,tmp,co,signs,1,L,c.a,c.b)||!wnorm(r+L,neg,tmp,co+U(2)*L,signs+2,sp.degree,L,c.a,c.b))atomicExch(error,1);}
 // Resieve of the dense factor-base primes (mod < tile width) by trial division of the
 // few survivors: walking every hit of a small prime costs ~w*h/p per entry, while
 // survivors are ~1e-4 of the points.  Records each dividing prime once (the host
 // divides out the full power).  mode 1: count; mode 2: emit.
-extern "C" __global__ void trial_hits(V nc,V L,const V* norms,int side,const V* primes,V np,int mode,U* cnt,const U* off,V* out){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc)return;const V* n=norms+(U(i)*2+side)*L;V len=L;while(len&&!n[len-1])--len;U local=0;
- for(V k=0;k<np;k++){V p=primes[k];if(wrem(n,p,len))continue;if(mode==1)local++;else{U z=atomicAdd((unsigned long long*)(cnt+i),1ULL);out[off[i]+z]=p;}}
+extern "C" __global__ void trial_hits(V nc,V L,const V* norms,int side,const V* primes,V np,int mode,U* cnt,const U* off,V* out,V stride){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc)return;const V* n=norms+(U(i)*2+side)*L;V len=L;while(len&&!n[len-1])--len;U local=0;
+ for(V k=0;k<np;k++){V p=primes[k];if(wrem(n,p,len))continue;if(mode==1)local++;else{U z=atomicAdd((unsigned long long*)(cnt+i),1ULL);if(mode==2)out[off[i]+z]=p;else if(z<stride)out[U(i)*stride+z]=p;}}
  if(mode==1&&local)atomicAdd((unsigned long long*)(cnt+i),local);}
+extern "C" __global__ void mark_bits(V n,const V* mark,V* bits){V i=blockIdx.x*blockDim.x+threadIdx.x;V b=__ballot_sync(0xffffffffu,i<n&&mark[i]);if((threadIdx.x&31)==0&&i<n)bits[i>>5]=b;}
+// Fixed-stride slots to CSR; flags overflow (count above stride) for the exact fallback.
+extern "C" __global__ void slots_csr(V nc,V stride,const U* cnt,const U* off,const V* slots,V* primes,V* overflow){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc)return;U c=cnt[i];if(c>stride){atomicExch(overflow,1u);return;}for(U z=0;z<c;z++)primes[off[i]+z]=slots[U(i)*stride+z];}
 extern "C" __global__ void wide_rank(V n,const V* mark,const V* off,V* rank){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n)rank[i]=mark[i]?off[i]:UINT32_MAX;}
 extern "C" __global__ void wide_strip_csr(V L,V nc,V* residuals,int side,const U* off,const V* primes){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc)return;V* n=residuals+(U(i)*2+side)*L;for(U j=off[i];j<off[i+1];j++){V p=primes[j];while(!wrem(n,p,L))wdiv(n,p,L);}}
 extern "C" __global__ void wide_filter(V nc,V L,const V* res,const V* bound,V* mark){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<nc)mark[i]=wcmp(res+U(i)*2*L,bound,L)<=0&&wcmp(res+(U(i)*2+1)*L,bound,L)<=0;}
@@ -185,6 +270,50 @@ extern "C" __global__ void wide_output(V nc,V L,const V* mark,const V* off,const
 // is immaterial (atomic emit order). The host validates the exact norm product.
 extern "C" __global__ void hit_sizes(V nc,const V* mark,const V* off,const U* old,U* sizes){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<nc&&mark[i])sizes[off[i]]=old[i+1]-old[i];}
 extern "C" __global__ void hit_compact(V nc,const V* mark,const V* off,const U* old,const V* primes,const U* dst,V* output){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc||!mark[i])return;U start=dst[off[i]];for(U j=old[i];j<old[i+1];j++)output[start+j-old[i]]=primes[j];}
+// Staged cofactorization.  Only ~1% of the filtered candidates are relations, and a
+// candidate needs both sides, so the expensive splitting runs side by side on a
+// compacted list: the cheap classification (bound, primality) of both sides first,
+// then the split of one side, then the split of the other side only for candidates
+// whose first side survived.  Compaction keeps every warp on uniform rho/ECM work.
+// Status: count of factors, UINT32_MAX (host decides), UINT32_MAX-1 (rejected; set
+// also for a side skipped because the other side was rejected), COF_PENDING (internal).
+#define COF_PENDING (UINT32_MAX-2)
+__device__ inline bool cof_load(const V* residuals,V L,V i,U& n){const V* r=residuals+U(i)*L;for(V j=2;j<L;j++)if(r[j])return false;n=r[0];if(L>1)n|=U(r[1])<<32;return true;}
+__device__ inline void cof_store(Side& s,V i,V stride,V* status,V* factors){if(s.status==2){status[i]=UINT32_MAX-1;return;}if(s.status!=1||s.size>stride){status[i]=UINT32_MAX;return;}status[i]=s.size;for(V j=0;j<s.size;j++)factors[U(i)*stride+j]=V(s.factors[j]);}
+extern "C" __global__ void cof_quick(V nc,V L,const V* residuals,Options o,V stride,V* status,V* factors){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=2*nc)return;U n;if(!cof_load(residuals,L,i,n)){status[i]=UINT32_MAX;return;}Side s{};s.rem=n;classify(s,o);if(!s.status){status[i]=COF_PENDING;return;}cof_store(s,i,stride,status,factors);}
+// Collect every pending side whose other side was not rejected by cof_quick.
+// List order is atomic order; each job's result depends only on its own seed.
+extern "C" __global__ void cof_select(V jobs,const V* status,V* list,V* count){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=jobs)return;if(status[i]==COF_PENDING&&status[i^1]!=UINT32_MAX-1)list[atomicAdd(count,1u)]=i;}
+// One thread block per cofactor. A few hundred cofactors per tile cannot fill the
+// GPU, so a single Brent walk is pure latency; instead every thread walks its own
+// map x^2+c in lockstep (same doubling schedule, block vote after each gcd batch)
+// and the lowest thread with a proper factor wins.  The first four threads use the
+// seeds of the sequential retries.  The final prime factorization is unique, so the
+// relation set does not depend on which walk succeeds first.
+__device__ U coop_brent(U n,U seed,U budget,V* pick,U* value){
+ V lane=threadIdx.x;if(!(n&1))return 2;if(n<4)return 0;Mont64 m(n);U sd=seed+2*U(lane),c=m.enc(sd%(n-1)+1),y=m.enc(sd%(n-3)+2),x=y,ys=y,q=m.one,g=1,r=1,used=0;bool dead=false;
+ while(true){x=y;for(U i=0;i<r;i++)y=add(m.prod(y,y),c,n);used+=r;bool any=false;
+  for(U k=0;k<r;){ys=y;U lim=r-k<64?r-k:64;for(U i=0;i<lim;i++){y=add(m.prod(y,y),c,n);q=m.prod(q,x>y?x-y:y-x);}g=dead?1:gcd(q,n);k+=lim;if(__syncthreads_or(g!=1)){any=true;break;}}
+  used+=r;r*=2;
+  if(any){U d=0;if(g==n){for(V i=0;i<=64;i++){ys=add(m.prod(ys,ys),c,n);g=gcd(x>ys?x-ys:ys-x,n);if(g!=1)break;}}if(g>1&&g<n)d=g;else if(g!=1)dead=true;
+   if(lane==0)*pick=UINT32_MAX;__syncthreads();if(d)atomicMin(pick,lane);__syncthreads();V w=*pick;if(w!=UINT32_MAX){if(lane==w)*value=d;__syncthreads();U f=*value;__syncthreads();return f;}}
+  if(__syncthreads_and(dead)||used>budget)return 0;}}
+// Parallel ECM fallback: thread j runs curve j (threads below o.curves reproduce the
+// sequential curves).  Every thread must call; the result is block-uniform.
+__device__ U coop_ecm(U n,U seed,Options o,V* pick,U* value){V lane=threadIdx.x;U d=ecm(n,6+seed%100000+17*U(lane),o.ecm_b1,o.ecm_b2);if(d<=1||d>=n||n%d)d=0;
+ if(lane==0)*pick=UINT32_MAX;__syncthreads();if(d)atomicMin(pick,lane);__syncthreads();V w=*pick;if(w!=UINT32_MAX&&lane==w)*value=d;__syncthreads();U f=w==UINT32_MAX?0:*value;__syncthreads();return f;}
+// Same factor tree as split_stage, driven block-uniformly from shared memory.
+extern "C" __global__ void cof_coop(const V* list,const V* count,V L,const V* residuals,const Candidate* cs,Options o,V stride,V* status,V* factors){
+ if(blockIdx.x>=*count)return;V lane=threadIdx.x,i=list[blockIdx.x];U n;cof_load(residuals,L,i,n);Side s{};s.rem=n;classify(s,o);U seed=U(cs[i/2].pos)+31*(i%2)+1;
+ __shared__ U st[MAXF],ou[MAXF],value;__shared__ V pick;__shared__ int top,cnt,state;
+ if(lane==0){st[0]=s.rem;top=1;cnt=0;state=s.status?-1:0;}
+ while(true){__syncthreads();if(state!=0||top==0)break;U x=st[top-1];bool one=x==1,pr=!one&&prime(x);__syncthreads();
+  if(one){if(lane==0)top--;continue;}
+  if(pr){if(lane==0){top--;if(x>o.lp||int(s.size-s.small)+cnt>=int(o.k))state=2;else ou[cnt++]=x;}continue;}
+  U d=coop_brent(x,seed,o.rho,&pick,&value);if(!d)d=coop_ecm(x,seed,o,&pick,&value);
+  if(lane==0){if(d<=1||d>=x||x%d||top+1>MAXF)state=3;else{top--;st[top++]=d;st[top++]=x/d;}}}
+ if(lane)return;if(state==0){bool ok=true;for(int j=0;j<cnt&&ok;j++)ok=append(s,ou[j],o);if(ok)s.status=1;}else if(state>0)s.status=V(state);cof_store(s,i,stride,status,factors);}
+extern "C" __global__ void cof_finish(V n,V* status){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n&&status[i]==COF_PENDING)status[i]=UINT32_MAX-1;}
 extern "C" __global__ void wide_cofactor(V nc,V L,const V* residuals,const Candidate* cs,Options o,V stride,V* status,V* factors){
  V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=2*nc)return;const V* r=residuals+U(i)*L;
  for(V j=2;j<L;j++)if(r[j]){status[i]=UINT32_MAX;return;}
