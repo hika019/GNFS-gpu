@@ -1,7 +1,8 @@
-"""Manual integration: GPU feedback, CADO block Wiedemann and square root."""
+"""Manual integration: bulk GPU collection, CADO block Wiedemann and square root."""
 import argparse
 import json
 import math
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -40,9 +41,11 @@ with tempfile.TemporaryDirectory(prefix='gnfs-handoff-') as temp:
     factors = list(map(int, record['factors']))
     assert sorted(factors) == [1000000007, 1000000009] and math.prod(factors) == n
     assert 'Linear Algebra: Starting' in result.stderr and 'Square Root: finished' in result.stderr
-    assert 'Need to sieve more' in result.stderr
+    target = re.search(r'initial raw relation target=(\d+)', result.stderr)
+    assert target and record['imported_raw_reports'] >= int(target[1])
+    assert result.stderr.index('sieve-only: new relations=') < result.stderr.index('running CADO')
     state = json.loads((work / 'imports.json').read_text())
-    assert len(state['sources']) > 3, 'must actually collect additional GPU tiles'
+    assert len(state['sources']) > 3, 'initial collection must exceed the small per-round tile batch'
     summary = json.loads((work / 'filtering.json').read_text())
     assert summary['product_verified'] and summary['excess'] > 0
     # Exercise real Windows spawn from the public Bazel zip, with enough shards

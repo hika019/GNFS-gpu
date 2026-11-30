@@ -68,4 +68,21 @@ with tempfile.TemporaryDirectory() as temp:
     for name, saved in old.items():
         path = temp / 'ten' / name
         assert (path.read_bytes(), path.stat().st_mtime_ns) == saved
+    # A count target stops at a completed tile, can resume, and respects tile limits.
+    directory = temp / 'count-target'
+    cmd = [str(binary), '100160063', '--cpu', '--B', '100', '--lp', '300',
+           '--width', '64', '--height', '16', '--all', '--sieve-only',
+           '--relation-dir', str(directory), '--tiles', '50', '--relations-target', '1']
+    result = subprocess.run(cmd, text=True, capture_output=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert len(list(directory.glob('tile-*.rels'))) == 1
+    first = (directory / 'tile-0.rels').read_bytes()
+    result = subprocess.run(cmd, text=True, capture_output=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert len(list(directory.glob('tile-*.rels'))) == 2
+    assert first == (directory / 'tile-0.rels').read_bytes()
+    cmd[cmd.index('--tiles') + 1] = '2'
+    result = subprocess.run(cmd, text=True, capture_output=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert len(list(directory.glob('tile-*.rels'))) == 2
 print('progress 1/10/off: identical reports, full counters, final partial batch and resume OK')

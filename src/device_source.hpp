@@ -304,15 +304,19 @@ __device__ U coop_ecm(U n,U seed,Options o,V* pick,U* value){V lane=threadIdx.x;
  if(lane==0)*pick=UINT32_MAX;__syncthreads();if(d)atomicMin(pick,lane);__syncthreads();V w=*pick;if(w!=UINT32_MAX&&lane==w)*value=d;__syncthreads();U f=w==UINT32_MAX?0:*value;__syncthreads();return f;}
 // Same factor tree as split_stage, driven block-uniformly from shared memory.
 extern "C" __global__ void cof_coop(const V* list,const V* count,V L,const V* residuals,const Candidate* cs,Options o,V stride,V* status,V* factors){
- if(blockIdx.x>=*count)return;V lane=threadIdx.x,i=list[blockIdx.x];U n;cof_load(residuals,L,i,n);Side s{};s.rem=n;classify(s,o);U seed=U(cs[i/2].pos)+31*(i%2)+1;
- __shared__ U st[MAXF],ou[MAXF],value;__shared__ V pick;__shared__ int top,cnt,state;
- if(lane==0){st[0]=s.rem;top=1;cnt=0;state=s.status?-1:0;}
- while(true){__syncthreads();if(state!=0||top==0)break;U x=st[top-1];bool one=x==1,pr=!one&&prime(x);__syncthreads();
-  if(one){if(lane==0)top--;continue;}
-  if(pr){if(lane==0){top--;if(x>o.lp||int(s.size-s.small)+cnt>=int(o.k))state=2;else ou[cnt++]=x;}continue;}
+ if(blockIdx.x>=*count)return;V lane=threadIdx.x,i=list[blockIdx.x];U n;cof_load(residuals,L,i,n);Side s{};s.rem=n;U seed=U(cs[i/2].pos)+31*(i%2)+1;
+ // cof_select supplies only composites already classified as pending. Subsequent
+ // factor-tree primality tests run once per block, not once per Brent walker.
+ __shared__ U st[MAXF],ou[MAXF],value;__shared__ V pick;__shared__ int top,cnt,state,kind;
+ if(lane==0){st[0]=n;top=1;cnt=0;state=0;}
+ while(true){__syncthreads();if(state!=0||top==0)break;U x=st[top-1];if(lane==0)kind=x==1?1:(x!=n&&prime(x)?2:0);__syncthreads();
+  if(kind==1){if(lane==0)top--;continue;}
+  if(kind==2){if(lane==0){top--;if(x>o.lp||int(s.size-s.small)+cnt>=int(o.k))state=2;else ou[cnt++]=x;}continue;}
   U d=coop_brent(x,seed,o.rho,&pick,&value);if(!d)d=coop_ecm(x,seed,o,&pick,&value);
   if(lane==0){if(d<=1||d>=x||x%d||top+1>MAXF)state=3;else{top--;st[top++]=d;st[top++]=x/d;}}}
  if(lane)return;if(state==0){bool ok=true;for(int j=0;j<cnt&&ok;j++)ok=append(s,ou[j],o);if(ok)s.status=1;}else if(state>0)s.status=V(state);cof_store(s,i,stride,status,factors);}
+// Clear only definitive cofactor rejects, preserving UINT32_MAX CPU fallbacks.
+extern "C" __global__ void cof_prune_hits(V nc,V* mark,const V* off,const V* status){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc||!mark[i])return;V k=off[i];if(status[2*k]==UINT32_MAX-1||status[2*k+1]==UINT32_MAX-1)mark[i]=0;}
 extern "C" __global__ void cof_finish(V n,V* status){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n&&status[i]==COF_PENDING)status[i]=UINT32_MAX-1;}
 extern "C" __global__ void wide_cofactor(V nc,V L,const V* residuals,const Candidate* cs,Options o,V stride,V* status,V* factors){
  V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=2*nc)return;const V* r=residuals+U(i)*L;

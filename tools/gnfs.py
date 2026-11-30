@@ -44,6 +44,7 @@ def parse_args(argv):
     p.add_argument('--plan', action='store_true')
     p.add_argument('--filter-only', action='store_true')
     p.add_argument('--prepare-only', action='store_true')
+    p.add_argument('--recheck-imported', action='store_true', help='rehash already imported source shards')
     p.add_argument('--image', default='cado-nfs-local')
     p.add_argument('--gpu-binary', type=Path, help=argparse.SUPPRESS)  # legacy finish spelling
     p.add_argument('--native', action='store_true', help=argparse.SUPPRESS)
@@ -108,6 +109,7 @@ def main(argv=None):
         if args.filter_only or args.prepare_only:
             raise ValueError('no relation manifest; run without --filter-only/--prepare-only to collect first')
         args.work_dir.mkdir(parents=True, exist_ok=True)
+        settings = None
         if args.poly_file is None:
             if n.bit_length() > 200 and '--poly' not in other:
                 settings = json.loads(subprocess.check_output([backend, args.n, *other, '--settings'], text=True))
@@ -118,9 +120,12 @@ def main(argv=None):
             else:
                 args.poly_file = args.write_poly or snapshot
                 cmd += ['--write-poly', str(args.poly_file)]
-        target = min(batch, args.max_tiles) if args.max_tiles else batch
+        if settings is None:
+            settings = json.loads(subprocess.check_output([backend, args.n, *other, '--settings'], text=True))
+        wanted = finish.relation_target(settings)
+        print(f'initial raw relation target={wanted}; filtering determines sufficiency', file=sys.stderr)
         result = subprocess.run(cmd + ['--sieve-only', '--relation-dir', str(args.relation_dir),
-                                       '--tiles', str(target)])
+                                       '--tiles', str(args.max_tiles), '--relations-target', str(wanted)])
         if result.returncode or not manifest.exists():
             # Native pre-processing may already have printed verified factors.
             return result.returncode
@@ -141,6 +146,8 @@ def main(argv=None):
     opts = ['--poly-file', str(args.poly_file), '--relation-dir', str(args.relation_dir),
             '--work-dir', str(args.work_dir), '--threads', str(args.threads), '--image', args.image,
             '--tiles-per-round', str(batch), '--max-tiles', str(args.max_tiles)]
+    if args.recheck_imported:
+        opts.append('--recheck-imported')
     if args.filter_only:
         opts.append('--filter-only')
     elif args.prepare_only:

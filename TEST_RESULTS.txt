@@ -237,3 +237,67 @@ PASS: //:unit //:wide_unit //:advanced_unit //:gpu_e2e //:advanced_gpu //:nvrtc_
 NOT TESTED: Linux build, other GPUs, tiles wider than 12288 (row sieve falls back to
   the global-memory walk there), full RSA-129 completion.
 
+
+2026-11-30 JST: bulk initial collection, import reuse, GPU/host verification
+Initial raw budget = ceil(0.81 * 2 * lp / ln(lp)), not a success criterion.
+New jobs collect to actual exported count in one native invocation; resumed jobs
+collect the remaining budget before the first filter. max-tiles, prepare-only and
+filter-only are respected. --relations-target counts NEW reports per invocation,
+commits whole tiles and may finish one already-pipelined GPU tile beyond the count.
+Normal resume trusts committed immutable gzip bundles and never opens imported
+original shards. --recheck-imported restores parallel SHA-256 checks explicitly.
+New reports retain complete certificate/header/footer checking.
+Host: bounded thread-local prime cache, persistent workers, direct GPU CSR access,
+no raw-mode parity strings or duplicate norm evaluation. GPU: transfer hit primes
+only for non-rejected candidates, preserve CPU fallbacks and audit certificates;
+cofactor blocks reuse the quick composite classification and test subsequent
+factors once per block. Exact norm/residual/product/primality checks remain.
+Benchmark: RSA100, same saved polynomial (SHA-256
+c8fb1fee3784b8277abceee0ab665550c3f3e57d54eaaf9b5636e6496408377a),
+RTX4090 / Windows / 20 logical CPUs, B=650000 lp=2^25 k=2, 2048x1024,
+first 1000 tiles from q>=180000. Warm CUBIN, GNFS_PROFILE unset, progress disabled.
+Order before / after / after / before / before / after, 3 samples each.
+Median seconds: backend 4.47734 -> 4.36010, host 3.13754 -> 1.94500,
+wall (pipelined sieve including verification/output) 4.67183 -> 4.53384,
+whole native process (including factor-base setup) 5.08295 -> 4.96728.
+Host -38.0%, backend -2.6%, sieve throughput +3.0%; no completion-time claim.
+Every run: 79072 reports, ordered relation-line SHA-256
+ e0f2ea0685f46233a112a32f79135f5c69b6c7aa64b9cb1bbf23b16ea9457d49
+Binary SHA-256 before bf4d33aff881794550edcdd7cf272317fe2bb268558da93fb91c0eb6d3d74117
+Binary SHA-256 after  acf37e3c1d5a39a44cec647f5d5f18e1f6367e34ea56c7fb6c879cd4c42dc6f0
+Import resume: same 60000 committed shards / 3448209 reports, separate work
+with hardlinked bundles; skip/check/check/skip, 20 threads for checks.
+Median elapsed: check 7.15646 s, skip 0.46091 s. Original data left unchanged.
+Raw records and commands: out/host-speed/comparison.json, resume.json, *.log.
+PASS: unit, wide_unit, advanced_unit, cpu_e2e, advanced_cpu, finish_unit,
+polyselect_unit, progress_e2e, nvrtc_smoke, gpu_e2e, advanced_gpu.
+Persistent pool tests cover empty/small/growing/shrinking batches and worker
+exceptions followed by reuse. Count stop tests cover resume and tile cap.
+Import tests prove old source files are not opened, explicit audit detects
+changes, and damaged new certificates/truncated shards still fail.
+Ubuntu/Windows CI now includes finish_unit, polyselect_unit and progress_e2e.
+NOT TESTED HERE: Linux runtime, other GPUs, full RSA129 or RSA232 factorization.
+Baseline source commit: dae54a4d94d4c32d67c8f4007591ebad2e4d4c66.
+PASS: finish_e2e (29.9 s): one public CLI call collected 12750 raw reports
+before the first filter (target 8835), computed 1000000007 * 1000000009 via
+CADO filtering / block Wiedemann / square root, verified the product and
+exercised 3-worker Windows spawn on 258 new shards. The old assertion requiring
+an insufficient first batch was replaced with assertions about the initial
+budget and collection-before-filter order. Separate finish_unit coverage checks
+additional collection after an insufficient filter. finish_unit: 14 cases pass.
+
+2026-11-30 JST: recover from transient Windows inventory replacement failures
+JSON updates now use a unique same-directory tempfile, close it before rename,
+and retry only Windows errors 5/32/33 with bounded exponential backoff (5 s).
+Bundle promotion uses the same replacement retry. No delete/truncate fallback
+is used for committed JSON. Resume trusts only the last committed inventory;
+an uncommitted bundle is safely regenerated and committed once.
+PASS: finish_unit (19 cases), polyselect_unit. Tests include a real Windows
+CreateFileW reader without FILE_SHARE_DELETE, synthetic 5/32/33 retry, bounded
+persistent denial, immediate failure for unrelated I/O errors, preservation
+of the prior JSON, and resume after failure on the second bundle commit.
+Production recovery PASS: public //:finish --prepare-only resumed the existing rels.work,
+verified 38062 pending shards using 20 workers, and committed 2603673 raw
+reports / 58542 shards / 458 bundles (51.36 s prepare). Previously
+committed 20480 shards were reused. No bundle references are missing and the
+finish.lock was released. No additional sieving or factorization was started.

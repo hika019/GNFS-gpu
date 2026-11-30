@@ -148,13 +148,6 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
  rank.release();bits.release();for(auto& e:ent){e.es.reset();e.trial.reset();}if(error.get(0))throw std::logic_error("GPU limb bound overflow");
  Dev<V> m(nc+1),o2(nc+1);m.zero();K(wide_filter,nc,nc,L,res.p,bd.p,m.p);scan<V>(m.p,o2.p,nc+1);V no=o2.get(nc);driver().count("filtered",no);b.rejected=nc-no;if(!no)return b;
  Dev<Candidate> out(no);Dev<V> ores(size_t(no)*2*L);K(wide_output,nc,nc,L,m.p,o2.p,cs.p,res.p,out.p,ores.p);cs.release();res.release();bd.release();
- for(int side=0;side<2;side++){
-  auto& offsets=b.hit_offsets[side];offsets.assign(size_t(no)+1,0);if(!hitprimes[side])continue;
-  Dev<U> sizes(no+1),dst(no+1);sizes.zero();K(hit_sizes,nc,nc,m.p,o2.p,hitidx[side]->p,sizes.p);scan<U>(sizes.p,dst.p,no+1);U count=dst.get(no);CK(cuMemcpyDtoH_v2(offsets.data(),dst.p,offsets.size()*sizeof(U)));if(count>SIZE_MAX/sizeof(V))throw std::runtime_error("certificate size overflow");
-  if(count){Dev<V> packed{size_t(count)};K(hit_compact,nc,nc,m.p,o2.p,hitidx[side]->p,hitprimes[side]->p,dst.p,packed.p);b.hit_primes[side].resize(size_t(count));CK(cuMemcpyDtoH_v2(b.hit_primes[side].data(),packed.p,size_t(count)*sizeof(V)));}
-  hitidx[side].reset();hitprimes[side].reset();
- }
- m.release();o2.release();b.candidates.resize(no);b.residuals.resize(size_t(no)*2*L);CK(cuMemcpyDtoH_v2(b.candidates.data(),out.p,no*sizeof(Candidate)));CK(cuMemcpyDtoH_v2(b.residuals.data(),ores.p,b.residuals.size()*sizeof(V)));
  // Residuals are bounded by lp^k, independent of the original N size. Default k=2
  // and uint32 lp imply a 64-bit bound. Wider sides remain exact CPU fallback.
  b.factor_stride=std::min<V>(o.k,64);Dev<V> statuses(size_t(no)*2),fac(size_t(no)*2*b.factor_stride);fac.zero();
@@ -164,6 +157,16 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
   count.zero();K(cof_select,U(no)*2,V(no*2),statuses.p,list.p,count.p);V m=count.get(0);driver().count("pending",m);
   if(m)driver().launch("cof_coop",m,coop_threads(m),list.p,count.p,L,ores.p,out.p,o,b.factor_stride,statuses.p,fac.p);
   K(cof_finish,U(no)*2,V(no*2),statuses.p);}
+ // Certificates are needed only when both cofactor sides can survive. Keep all
+ // candidates/statuses for diagnostics; audit mode retains every certificate.
+ if(!o.audit)K(cof_prune_hits,nc,nc,m.p,o2.p,statuses.p);
+ for(int side=0;side<2;side++){
+  auto& offsets=b.hit_offsets[side];offsets.assign(size_t(no)+1,0);if(!hitprimes[side])continue;
+  Dev<U> sizes(no+1),dst(no+1);sizes.zero();K(hit_sizes,nc,nc,m.p,o2.p,hitidx[side]->p,sizes.p);scan<U>(sizes.p,dst.p,no+1);U count=dst.get(no);CK(cuMemcpyDtoH_v2(offsets.data(),dst.p,offsets.size()*sizeof(U)));if(count>SIZE_MAX/sizeof(V))throw std::runtime_error("certificate size overflow");
+  if(count){Dev<V> packed{size_t(count)};K(hit_compact,nc,nc,m.p,o2.p,hitidx[side]->p,hitprimes[side]->p,dst.p,packed.p);b.hit_primes[side].resize(size_t(count));CK(cuMemcpyDtoH_v2(b.hit_primes[side].data(),packed.p,size_t(count)*sizeof(V)));}
+  hitidx[side].reset();hitprimes[side].reset();
+ }
+ m.release();o2.release();b.candidates.resize(no);b.residuals.resize(size_t(no)*2*L);CK(cuMemcpyDtoH_v2(b.candidates.data(),out.p,no*sizeof(Candidate)));CK(cuMemcpyDtoH_v2(b.residuals.data(),ores.p,b.residuals.size()*sizeof(V)));
  b.factor_status.resize(size_t(no)*2);b.factors.resize(size_t(no)*2*b.factor_stride);
  CK(cuMemcpyDtoH_v2(b.factor_status.data(),statuses.p,b.factor_status.size()*sizeof(V)));if(driver().profile){U ok=0,ok0=0,ok1=0;for(V i=0;i<no;i++){bool x=b.factor_status[2*i]<UINT32_MAX-1,y=b.factor_status[2*i+1]<UINT32_MAX-1;ok0+=x;ok1+=y;ok+=x&&y;}driver().count("cof_ok0",ok0);driver().count("cof_ok1",ok1);driver().count("cof_both",ok);}if(!b.factors.empty())CK(cuMemcpyDtoH_v2(b.factors.data(),fac.p,b.factors.size()*sizeof(V)));
  return b;

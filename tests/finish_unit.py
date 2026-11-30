@@ -3,6 +3,7 @@ import argparse
 import gzip
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -12,6 +13,7 @@ from tools.finish import (cado_command, checked_shard, prepare, prime32,
                           read_job, run_cado)
 from tools.tune import relation_stats
 from tools import gnfs as cli
+from tools import finish
 
 
 class HandoffTest(unittest.TestCase):
@@ -81,6 +83,145 @@ class HandoffTest(unittest.TestCase):
         self.shard = self.rels / 'tile-0.rels'
         self.shard.write_text(self.valid)
 
+    @staticmethod
+    def windows_lock_error(code):
+        error = PermissionError(13, 'simulated Windows file lock')
+        error.winerror = code
+        return error
+
+    def test_atomic_json_retries_windows_locks_with_closed_unique_temp(self):
+        path = self.work / 'state.json'
+        legacy = path.with_suffix('.tmp')
+        legacy.write_text('old interrupted update')
+        for code in (5, 32, 33):
+            with self.subTest(winerror=code):
+                path.write_text('{"old": true}')
+                original_replace = Path.replace
+                attempts = []
+                def locked(source, target):
+                    attempts.append(source)
+                    self.assertEqual(source.parent, path.parent)
+                    self.assertNotEqual(source, legacy)
+                    self.assertEqual(json.loads(source.read_text()), {'new': code})
+                    self.assertEqual(json.loads(path.read_text()), {'old': True})
+                    if len(attempts) <= 2:
+                        raise self.windows_lock_error(code)
+                    return original_replace(source, target)
+                with patch.object(Path, 'replace', locked), \
+                     patch('tools.finish.time.sleep') as sleep:
+                    finish.atomic_json(path, {'new': code})
+                self.assertEqual(len(attempts), 3)
+                self.assertEqual(sleep.call_count, 2)
+                self.assertEqual(len(set(attempts)), 1)
+                self.assertEqual(json.loads(path.read_text()), {'new': code})
+                self.assertFalse(attempts[0].exists())
+        self.assertEqual(legacy.read_text(), 'old interrupted update')
+
+    def test_atomic_json_timeout_and_other_errors_keep_previous_inventory(self):
+        path = self.work / 'state.json'
+        previous = b'{"committed": true}\n'
+        path.write_bytes(previous)
+        error = self.windows_lock_error(5)
+        with patch.object(Path, 'replace', side_effect=error), \
+             patch('tools.finish.time.monotonic', side_effect=[0, 0, 6]), \
+             patch('tools.finish.time.sleep') as sleep:
+            with self.assertRaises(PermissionError) as caught:
+                finish.atomic_json(path, {'uncommitted': True})
+        self.assertIs(caught.exception, error)
+        self.assertEqual(sleep.call_count, 1)
+        self.assertEqual(path.read_bytes(), previous)
+        self.assertFalse(list(self.work.glob('.state.json.*.tmp')))
+        # Real permission / disk errors on other platforms fail immediately.
+        for error in (PermissionError(13, 'denied'), OSError(28, 'disk full')):
+            with self.subTest(error=error), \
+                 patch.object(Path, 'replace', side_effect=error), \
+                 patch('tools.finish.time.sleep') as sleep:
+                with self.assertRaises(OSError):
+                    finish.atomic_json(path, {'uncommitted': True})
+                sleep.assert_not_called()
+            self.assertEqual(path.read_bytes(), previous)
+
+    @unittest.skipUnless(os.name == 'nt', 'native Windows sharing semantics')
+    def test_atomic_json_with_real_windows_reader_without_delete_sharing(self):
+        import ctypes
+        from ctypes import wintypes
+        import threading
+        path = self.work / 'state.json'
+        path.write_text('{"old": true}')
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        create = kernel.CreateFileW
+        create.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                           wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+        create.restype = wintypes.HANDLE
+        close = kernel.CloseHandle
+        close.argtypes, close.restype = [wintypes.HANDLE], wintypes.BOOL
+        handle = create(str(path), 0x80000000, 1 | 2, None, 3, 0x80, None)
+        self.assertNotEqual(handle, wintypes.HANDLE(-1).value, ctypes.get_last_error())
+        released = threading.Event()
+        def release():
+            close(handle)
+            released.set()
+        timer = threading.Timer(0.1, release)
+        try:
+            probe = self.work / 'probe.tmp'
+            probe.write_text('probe')
+            with self.assertRaises(OSError) as caught:
+                probe.replace(path)
+            self.assertIn(caught.exception.winerror, (5, 32, 33))
+            timer.start()
+            finish.atomic_json(path, {'new': True})
+        finally:
+            timer.cancel()
+            if timer.ident is not None:
+                timer.join()
+            if not released.is_set():
+                release()
+        self.assertEqual(json.loads(path.read_text()), {'new': True})
+
+    def test_inventory_lock_retry_commits_bundle_once(self):
+        original_replace = Path.replace
+        attempts = 0
+        def locked(source, target):
+            nonlocal attempts
+            if target == self.work / 'imports.json':
+                attempts += 1
+                if attempts == 1:
+                    raise self.windows_lock_error(5)
+            return original_replace(source, target)
+        with patch.object(Path, 'replace', locked), \
+             patch('tools.finish.time.sleep'), \
+             patch('tools.finish._checked_bundle', wraps=finish._checked_bundle) as checked:
+            self.assertEqual(prepare(self.rels, self.work, self.job, threads=1), (2, 1))
+        self.assertEqual(checked.call_count, 1)
+        state = json.loads((self.work / 'imports.json').read_text())
+        self.assertEqual(len(state['bundles']), 1)
+        self.assertEqual(len(state['sources']), 1)
+        self.assertEqual(attempts, 2)
+
+    def test_failed_inventory_commit_resumes_from_last_committed_bundle(self):
+        for tile in range(1, 129):
+            (self.rels / f'tile-{tile}.rels').write_text(
+                self.valid.replace('tile 0 ', f'tile {tile} '))
+        original_replace = Path.replace
+        def denied(source, target):
+            if target == self.work / 'imports.json' and target.exists():
+                raise PermissionError(13, 'persistent access denial')
+            return original_replace(source, target)
+        with patch.object(Path, 'replace', denied):
+            with self.assertRaises(PermissionError):
+                prepare(self.rels, self.work, self.job, threads=1)
+        state = json.loads((self.work / 'imports.json').read_text())
+        self.assertEqual(len(state['sources']), 128)
+        self.assertEqual(len(state['bundles']), 1)
+        first = self.work / state['bundles'][0]
+        saved = first.read_bytes()
+        self.assertFalse(list((self.work / 'imports').glob('.verify-*')))
+        self.assertEqual(prepare(self.rels, self.work, self.job, threads=1), (258, 1))
+        state = json.loads((self.work / 'imports.json').read_text())
+        self.assertEqual(len(state['sources']), 129)
+        self.assertEqual(len(state['bundles']), 2)
+        self.assertEqual(first.read_bytes(), saved)
+
     def test_full_certificates_and_immutable_incremental_bundles(self):
         self.assertEqual(prepare(self.rels, self.work, self.job), (2, 1))
         state = json.loads((self.work / 'imports.json').read_text())
@@ -98,8 +239,75 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual(len(state['bundles']), 2)
         self.assertEqual(saved_bundle, bundle.read_bytes())
         self.shard.write_text(self.valid.replace('3,3', '3,5'))
+        # Normal resume consumes immutable bundles without opening old shards.
+        original_open = Path.open
+        def guard(path, *args, **kwargs):
+            if path.parent == self.rels:
+                raise AssertionError('old shard opened')
+            return original_open(path, *args, **kwargs)
+        with patch.object(Path, 'open', guard):
+            self.assertEqual(prepare(self.rels, self.work, self.job), (4, 1))
         with self.assertRaisesRegex(ValueError, 'shard changed'):
-            prepare(self.rels, self.work, self.job)
+            prepare(self.rels, self.work, self.job, recheck_imported=True)
+
+    def test_committed_bundles_allow_removed_original_shards(self):
+        prepare(self.rels, self.work, self.job)
+        self.shard.unlink()
+        # No original shards remain, but the committed bundles are sufficient.
+        self.assertEqual(prepare(self.rels, self.work, self.job), (2, 1))
+        with self.assertRaisesRegex(ValueError, 'missing|no completed'):
+            prepare(self.rels, self.work, self.job, recheck_imported=True)
+
+    def test_initial_collection_precedes_first_filter_and_honors_tile_budget(self):
+        opts = ['--poly-file', str(self.poly), '--relation-dir', str(self.rels),
+                '--work-dir', str(self.work), '--gpu-binary', 'backend', '--threads', '1']
+        for limit in (0, 20):
+            with self.subTest(limit=limit):
+                events = []
+                total = 0
+                def imported(*args):
+                    nonlocal total
+                    total = 10 if total == 0 else 100
+                    return total, 1
+                def collected(args, job, target, relation_count=0):
+                    events.append(('collect', target, relation_count))
+                def filtered(*args):
+                    events.append(('filter',))
+                    return [47, 229], False
+                with patch('tools.finish.prepare', side_effect=imported), \
+                     patch('tools.finish.next_tile_index', return_value=10), \
+                     patch('tools.finish.collect', side_effect=collected), \
+                     patch('tools.finish.run_cado', side_effect=filtered), \
+                     patch('tools.finish.subprocess.check_output', return_value='image-id'):
+                    self.assertEqual(finish.main(opts + ['--max-tiles', str(limit)]), 0)
+                wanted = finish.relation_target(self.job)
+                self.assertEqual(events, [('collect', limit, wanted - 10), ('filter',)])
+        # Filter/prepare-only must never precollect.
+        with patch('tools.finish.prepare', return_value=(10, 1)), \
+             patch('tools.finish.collect') as collect, \
+             patch('tools.finish.run_cado', return_value=(None, True)), \
+             patch('tools.finish.subprocess.check_output', return_value='image-id'):
+            self.assertEqual(finish.main(opts[:-4] + ['--filter-only']), 1)
+            collect.assert_not_called()
+
+    def test_filter_can_request_more_after_initial_budget(self):
+        opts = ['--poly-file', str(self.poly), '--relation-dir', str(self.rels),
+                '--work-dir', str(self.work), '--gpu-binary', 'backend', '--threads', '1',
+                '--tiles-per-round', '7']
+        events = []
+        def collected(args, job, target, relation_count=0):
+            events.append(('collect', target, relation_count))
+        def filtered(*args):
+            events.append(('filter',))
+            return (None, True) if len(events) == 2 else ([47, 229], False)
+        with patch('tools.finish.prepare', side_effect=[(10, 1), (100, 2), (150, 3)]), \
+             patch('tools.finish.next_tile_index', side_effect=[10, 40]), \
+             patch('tools.finish.collect', side_effect=collected), \
+             patch('tools.finish.run_cado', side_effect=filtered), \
+             patch('tools.finish.subprocess.check_output', return_value='image-id'):
+            self.assertEqual(finish.main(opts), 0)
+        self.assertEqual(events, [('collect', 0, finish.relation_target(self.job) - 10),
+                                  ('filter',), ('collect', 47, 0), ('filter',)])
 
     def test_bad_certificates_and_truncated_shards(self):
         for invalid in (self.valid.replace('3,3', '9'),  # composite factor, same product

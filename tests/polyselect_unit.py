@@ -106,13 +106,16 @@ class PolynomialTest(unittest.TestCase):
                 self.assertEqual(select.call_args.kwargs['seconds'], 45)
                 command = run.call_args.args[0]
                 self.assertEqual(command[command.index('--poly-file') + 1], str(selected))
-                self.assertEqual(command[command.index('--tiles') + 1], '13')
+                self.assertEqual(command[command.index('--tiles') + 1], '0')
+                self.assertEqual(int(command[command.index('--relations-target') + 1]),
+                                 gnfs.finish.relation_target(settings))
                 self.assertIn('--sieve-only', command)
 
     def test_explicit_polynomial_skips_search(self):
         n = str((1 << 256) + 17)
         with tempfile.TemporaryDirectory() as temp, \
              patch('tools.gnfs.native_binary', return_value='backend'), \
+             patch('tools.gnfs.subprocess.check_output', return_value=json.dumps({'lp': 268435456})), \
              patch('tools.gnfs.polyselect.select') as select, \
              patch('tools.gnfs.subprocess.run') as run:
             run.return_value.returncode = 7

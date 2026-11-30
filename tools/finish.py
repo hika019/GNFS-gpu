@@ -28,10 +28,48 @@ FIELDS = ('B lp k width height power q q_min q_max q_tiles chars slack all '
           'rho curves ecm_b1 ecm_b2').split()
 
 
+def _replace_file(source, target, timeout=5.0):
+    """Keep atomic replacement; tolerate transient Windows sharing/access errors."""
+    deadline, delay = time.monotonic() + timeout, 0.01
+    waiting = False
+    while True:
+        try:
+            source.replace(target)
+            return
+        except OSError as error:
+            # A Windows reader without FILE_SHARE_DELETE can briefly prevent a
+            # rename even after our writer has closed. Do not retry other I/O
+            # errors (including ordinary Linux permission errors).
+            if getattr(error, 'winerror', None) not in (5, 32, 33):
+                raise
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            if not waiting:
+                print(f'waiting for Windows file access: {target} '
+                      f'(error={error.winerror}, retry up to {timeout:g}s)',
+                      file=sys.stderr, flush=True)
+                waiting = True
+            time.sleep(min(delay, remaining))
+            delay = min(delay * 2, 0.25)
+
+
 def atomic_json(path, value):
-    tmp = path.with_suffix('.tmp')
-    tmp.write_text(json.dumps(value, indent=2) + '\n', encoding='utf-8')
-    tmp.replace(path)
+    # Unique, same-directory temporary files keep replacement atomic and avoid
+    # collisions with remnants of an interrupted update. Close before rename.
+    fd, name = tempfile.mkstemp(prefix=f'.{path.name}.', suffix='.tmp', dir=path.parent)
+    tmp = Path(name)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as out:
+            out.write(json.dumps(value, indent=2) + '\n')
+        _replace_file(tmp, path)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            # A scanner may still hold an uncommitted temp after failure. Only
+            # the last successfully replaced JSON is authoritative on resume.
+            pass
 
 
 def read_job(directory, polynomial):
@@ -182,7 +220,7 @@ def _verification_task(task):
     return _checked_bundle(batch, _verification_job, _verification_primes, tmp)
 
 
-def prepare(directory, work, job, threads=None):
+def prepare(directory, work, job, threads=None, recheck_imported=False):
     threads = (os.cpu_count() or 1) if threads is None else threads
     if threads < 1:
         raise ValueError('threads must be positive')
@@ -195,17 +233,18 @@ def prepare(directory, work, job, threads=None):
     if state['manifest'] != job['manifest']:
         raise ValueError('work directory belongs to a different job')
     paths = sorted(directory.glob('tile-*.rels'), key=lambda p: int(p.stem.split('-')[1]))
-    if not paths:
+    if not paths and not state['sources']:
         raise ValueError('no completed relation shards')
     names = {p.name for p in paths}
-    if set(state['sources']) - names:
+    if recheck_imported and set(state['sources']) - names:
         raise ValueError('previously imported source shards are missing')
     pending, previous_files = [], []
     for path in paths:
         previous = state['sources'].get(path.name)
         if previous:
-            # Always hash again: size/mtime alone cannot detect corruption.
-            previous_files.append((path, previous['sha256']))
+            # Committed bundles are the input now; original shards are immutable.
+            if recheck_imported:
+                previous_files.append((path, previous['sha256']))
         else:
             pending.append(path)
     if previous_files:
@@ -218,7 +257,7 @@ def prepare(directory, work, job, threads=None):
         records, count, tmp = result
         identity = hashlib.sha256(json.dumps(records, sort_keys=True).encode()).hexdigest()
         bundle = f'imports/{identity}.rels.gz'
-        tmp.replace(work / bundle)
+        _replace_file(tmp, work / bundle)
         (work / (bundle + '.stats.txt')).write_text(
             f'# Total {count} reports [0.00s/r, 0.00r/sq]\n', encoding='ascii')
         state['sources'].update(records)
@@ -253,7 +292,7 @@ def prepare(directory, work, job, threads=None):
                                         encoding='utf-8')
     total = sum(r['count'] for r in state['sources'].values())
     qnext = max(r['q'] for r in state['sources'].values()) + 1
-    print(f'available raw reports={total} shards={len(paths)}; unique count is determined '
+    print(f'available raw reports={total} shards={len(state["sources"])}; unique count is determined '
           'by CADO filtering', file=sys.stderr, flush=True)
     print(f'prepare_seconds={time.monotonic() - began:.6f} verification_workers={workers}',
           file=sys.stderr, flush=True)
@@ -345,9 +384,22 @@ def run_cado(cmd, logfile, n):
     raise RuntimeError(f'CADO exited {rc} without verified factors; see {logfile}')
 
 
-def collect(args, job, target):
+def relation_target(job):
+    """Starting raw budget, not a guarantee of enough independent relations."""
+    lp = job['lp']
+    return math.ceil(0.83 * 0.81 * 2 * lp / math.log(lp))
+
+
+def next_tile_index(work):
+    inventory = json.loads((work / 'imports.json').read_text())
+    return max((int(Path(s).stem.split('-')[1]) for s in inventory['sources']), default=-1) + 1
+
+
+def collect(args, job, target, relation_count=0):
     cmd = [str(args.gpu_binary), str(job['n']), '--poly-file', str(args.poly_file),
            '--relation-dir', str(args.relation_dir), '--sieve-only', '--tiles', str(target)]
+    if relation_count:
+        cmd += ['--relations-target', str(relation_count)]
     for key in FIELDS:
         value = job[key]
         if key == 'all':
@@ -378,6 +430,8 @@ def main(argv=None, native_options=()):
     p.add_argument('--max-tiles', type=int, default=0, help='0 = unlimited GPU tile budget')
     p.add_argument('--filter-only', action='store_true', help='do not collect missing reports')
     p.add_argument('--prepare-only', action='store_true')
+    p.add_argument('--recheck-imported', action='store_true',
+                   help='rehash original shards already committed to import bundles')
     args = p.parse_args(argv)
     args.native_options = list(native_options)
     if args.threads < 1 or args.tiles_per_round < 1 or args.max_tiles < 0:
@@ -401,12 +455,26 @@ def main(argv=None, native_options=()):
             raise ValueError('polynomial differs from the existing work directory')
         if not dest.exists():
             shutil.copyfile(args.poly_file, dest)
-        total, qnext = prepare(args.relation_dir, args.work_dir, job, args.threads)
+        total, qnext = prepare(args.relation_dir, args.work_dir, job, args.threads, args.recheck_imported)
         if args.prepare_only:
             return 0
         # Fail before any expensive work if Docker or the image is unavailable.
         image_id = subprocess.check_output(
             ['docker', 'image', 'inspect', '--format', '{{.Id}}', args.image], text=True).strip()
+        wanted = relation_target(job)
+        print(f'initial raw relation target={wanted} available={total}; '
+              'filtering determines sufficiency', file=sys.stderr, flush=True)
+        while args.gpu_binary and total < wanted:
+            next_tile = next_tile_index(args.work_dir)
+            if args.max_tiles and next_tile >= args.max_tiles:
+                break
+            # Native collection stops on actual accepted reports, not an extrapolated yield.
+            collect(args, job, args.max_tiles, relation_count=wanted - total)
+            previous = total
+            total, qnext = prepare(args.relation_dir, args.work_dir, job, args.threads,
+                                   args.recheck_imported)
+            if total <= previous:
+                raise RuntimeError('GPU collection produced no new reports; q range may be exhausted')
         while True:
             factors, needs_more = run_cado(cado_command(args, job, qnext),
                                            args.work_dir / 'finish.log', job['n'])
@@ -424,8 +492,7 @@ def main(argv=None, native_options=()):
             if not args.gpu_binary:
                 print('insufficient relations after filtering; no factors found', file=sys.stderr)
                 return 1
-            inventory = json.loads((args.work_dir / 'imports.json').read_text())
-            next_tile = max(int(Path(s).stem.split('-')[1]) for s in inventory['sources']) + 1
+            next_tile = next_tile_index(args.work_dir)
             target = next_tile + args.tiles_per_round
             if args.max_tiles:
                 target = min(target, args.max_tiles)
@@ -434,7 +501,7 @@ def main(argv=None, native_options=()):
                 return 1
             collect(args, job, target)
             previous = total
-            total, qnext = prepare(args.relation_dir, args.work_dir, job, args.threads)
+            total, qnext = prepare(args.relation_dir, args.work_dir, job, args.threads, args.recheck_imported)
             if total <= previous:
                 raise RuntimeError('GPU collection produced no new reports; q range may be exhausted')
     finally:
