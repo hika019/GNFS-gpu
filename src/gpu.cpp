@@ -42,16 +42,27 @@ Driver::Driver(){
 }
 static Driver& driver(){static Driver d;return d;}
 #define CK(x) driver().check(driver().x,#x)
-// Stream-ordered reuse pool: all work runs on the legacy default stream, so a
-// block returned here may be handed to the next kernel without synchronizing.
-struct Pool{std::multimap<size_t,CUdeviceptr> free;
+// Stream-ordered reuse pools, one free list per CUDA stream: a block returned on a
+// stream is handed only to later work of the same stream, so reuse needs no
+// synchronization. trim() waits for every stream before freeing any block.
+struct Pool{std::mutex m;std::map<Handle,std::multimap<size_t,CUdeviceptr>> free;
  static size_t bucket(size_t n){size_t b=256;while(b<n)b<<=1;return b;}
- CUdeviceptr get(size_t bytes){size_t b=bucket(bytes);auto it=free.find(b);if(it!=free.end()){auto p=it->second;free.erase(it);return p;}CUdeviceptr p=0;int r=driver().cuMemAlloc_v2(&p,b);if(r==2){trim();r=driver().cuMemAlloc_v2(&p,b);}driver().check(r,"cuMemAlloc_v2");return p;}
- void put(CUdeviceptr p,size_t bytes){free.emplace(bucket(bytes),p);}
- void trim(){driver().cuCtxSynchronize();for(auto& kv:free)driver().cuMemFree_v2(kv.second);free.clear();}
+ CUdeviceptr get(size_t bytes){size_t b=bucket(bytes);{std::lock_guard<std::mutex> l(m);auto& f=free[current_stream()];auto it=f.find(b);if(it!=f.end()){auto p=it->second;f.erase(it);return p;}}CUdeviceptr p=0;int r=driver().cuMemAlloc_v2(&p,b);if(r==2){trim();r=driver().cuMemAlloc_v2(&p,b);}driver().check(r,"cuMemAlloc_v2");return p;}
+ void put(CUdeviceptr p,size_t bytes){std::lock_guard<std::mutex> l(m);free[current_stream()].emplace(bucket(bytes),p);}
+ void trim(){std::lock_guard<std::mutex> l(m);driver().cuCtxSynchronize();for(auto& s:free){for(auto& kv:s.second)driver().cuMemFree_v2(kv.second);s.second.clear();}}
 };
 static Pool& pool(){static Pool* p=new Pool;return *p;} // intentionally leaked: outlives static destruction order
-template<class T> struct Dev{CUdeviceptr p=0;size_t n;explicit Dev(size_t n_):n(n_){if(n>SIZE_MAX/sizeof(T))throw std::runtime_error("device allocation size overflow");if(n)p=pool().get(n*sizeof(T));}~Dev(){release();}void release(){if(p){pool().put(p,n*sizeof(T));p=0;n=0;}}Dev(const Dev&)=delete;void upload(const T* a){if(n)CK(cuMemcpyHtoD_v2(p,a,n*sizeof(T)));}void zero(){if(n)CK(cuMemsetD8_v2(p,0,n*sizeof(T)));}T get(size_t i){T a;CK(cuMemcpyDtoH_v2(&a,p+i*sizeof(T),sizeof(T)));return a;}};
+// All copies are stream-ordered on this thread's stream (never the legacy stream,
+// which would not order against non-blocking streams). Host-to-device copies from
+// pageable memory are staged before the call returns; get/dtoh wait for the stream.
+static void dtoh(void* dst,CUdeviceptr src,size_t bytes){if(!bytes)return;CK(cuMemcpyDtoHAsync_v2(dst,src,bytes,current_stream()));CK(cuStreamSynchronize(current_stream()));}
+template<class T> struct Dev{CUdeviceptr p=0;size_t n;explicit Dev(size_t n_):n(n_){if(n>SIZE_MAX/sizeof(T))throw std::runtime_error("device allocation size overflow");if(n)p=pool().get(n*sizeof(T));}~Dev(){release();}void release(){if(p){pool().put(p,n*sizeof(T));p=0;n=0;}}Dev(const Dev&)=delete;void upload(const T* a){if(n)CK(cuMemcpyHtoDAsync_v2(p,a,n*sizeof(T),current_stream()));}void zero(){if(n)CK(cuMemsetD8Async(p,0,n*sizeof(T),current_stream()));}T get(size_t i){T a;dtoh(&a,p+i*sizeof(T),sizeof(T));return a;}};
+// Non-blocking streams, leased by the thread that runs one tile and returned idle.
+struct StreamLease{Handle s=nullptr;
+ static std::mutex& m(){static auto* x=new std::mutex;return *x;}static std::vector<Handle>& idle(){static auto* v=new std::vector<Handle>;return *v;}
+ StreamLease(){{std::lock_guard<std::mutex> l(m());if(!idle().empty()){s=idle().back();idle().pop_back();}}if(!s)CK(cuStreamCreate(&s,1/*CU_STREAM_NON_BLOCKING*/));current_stream()=s;}
+ ~StreamLease(){driver().cuStreamSynchronize(s);current_stream()=nullptr;std::lock_guard<std::mutex> l(m());idle().push_back(s);}
+ StreamLease(const StreamLease&)=delete;};
 constexpr int BLOCK=128;
 inline int grid(U n){return int((n+BLOCK-1)/BLOCK);}
 #define K(name,n,...) driver().launch(#name,grid(n),BLOCK,__VA_ARGS__)
@@ -59,6 +70,7 @@ template<class T> void scan(CUdeviceptr in,CUdeviceptr out,V n){if(!n)return;V b
 // Device-resident factor base (one per side), replaced only when the host vector changes.
 struct Resident{const FBRoot* host=nullptr;size_t n=0;std::unique_ptr<Dev<FBRoot>> dev;V density_min=0;double density=0;}; // density: cached sum of 1/mod over roots with mod >= density_min
 static std::array<Resident,2>& resident(){static auto* r=new std::array<Resident,2>;return *r;}
+static std::mutex& resident_mutex(){static auto* m=new std::mutex;return *m;} // tiles in flight share the resident base
 // Entries per side: [base | extra], each sorted by modulus.  Dense congruences
 // (mod < w) get one row per thread in the score pass and are resieved by trial
 // division; the others are walked in row chunks.  The special-q's own root divides
@@ -72,7 +84,10 @@ static V coop_max(){static V c=env_v("GNFS_COOP_MAX",512);return c;} // warp-per
 // Resieve (modes 1-3) uses FK above this modulus; below it the row walk is as fast.
 static V fk_min(Tile t){static V f=env_v("GNFS_FK_MIN",0);return f?f:V(std::min<U>(U(t.w)*128,UINT32_MAX));} // measured on RSA-129, w=8192: 1M is the joint optimum of score + resieve
 static SideEntries build_entries(int side,Tile t,const std::vector<FBRoot>& base,const std::vector<FBRoot>& extra,Dev<V>& error){
- auto& r=resident()[size_t(side)];if(r.host!=base.data()||r.n!=base.size()){r.dev=std::make_unique<Dev<FBRoot>>(base.size());r.dev->upload(base.data());r.host=base.data();r.n=base.size();r.density_min=0;}
+ auto& r=resident()[size_t(side)];std::lock_guard<std::mutex> resident_lock(resident_mutex());
+ // A replacement waits for every stream (other tiles may still read the old base), and
+ // the new upload completes before any other stream can see it.
+ if(r.host!=base.data()||r.n!=base.size()){if(r.dev)CK(cuCtxSynchronize());r.dev=std::make_unique<Dev<FBRoot>>(base.size());r.dev->upload(base.data());CK(cuStreamSynchronize(current_stream()));r.host=base.data();r.n=base.size();r.density_min=0;}
  SideEntries s;V nb=V(base.size()),nx=V(extra.size());s.es=std::make_unique<Dev<Entry>>(size_t(nb)+nx);
  if(nb)K(make_entries,nb,r.dev->p,nb,t,s.es->p,error.p);
  if(nx){Dev<FBRoot> x(nx);x.upload(extra.data());K(make_entries,nx,x.p,nx,t,s.es->p+U(nb)*sizeof(Entry),error.p);}
@@ -165,13 +180,13 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
  if(!o.audit)K(cof_prune_hits,nc,nc,m.p,o2.p,statuses.p);
  for(int side=0;side<2;side++){
   auto& offsets=b.hit_offsets[side];offsets.assign(size_t(no)+1,0);if(!hitprimes[side])continue;
-  Dev<U> sizes(no+1),dst(no+1);sizes.zero();K(hit_sizes,nc,nc,m.p,o2.p,hitidx[side]->p,sizes.p);scan<U>(sizes.p,dst.p,no+1);U count=dst.get(no);CK(cuMemcpyDtoH_v2(offsets.data(),dst.p,offsets.size()*sizeof(U)));if(count>SIZE_MAX/sizeof(V))throw std::runtime_error("certificate size overflow");
-  if(count){Dev<V> packed{size_t(count)};K(hit_compact,nc,nc,m.p,o2.p,hitidx[side]->p,hitprimes[side]->p,dst.p,packed.p);b.hit_primes[side].resize(size_t(count));CK(cuMemcpyDtoH_v2(b.hit_primes[side].data(),packed.p,size_t(count)*sizeof(V)));}
+  Dev<U> sizes(no+1),dst(no+1);sizes.zero();K(hit_sizes,nc,nc,m.p,o2.p,hitidx[side]->p,sizes.p);scan<U>(sizes.p,dst.p,no+1);U count=dst.get(no);dtoh(offsets.data(),dst.p,offsets.size()*sizeof(U));if(count>SIZE_MAX/sizeof(V))throw std::runtime_error("certificate size overflow");
+  if(count){Dev<V> packed{size_t(count)};K(hit_compact,nc,nc,m.p,o2.p,hitidx[side]->p,hitprimes[side]->p,dst.p,packed.p);b.hit_primes[side].resize(size_t(count));dtoh(b.hit_primes[side].data(),packed.p,size_t(count)*sizeof(V));}
   hitidx[side].reset();hitprimes[side].reset();
  }
- m.release();o2.release();b.candidates.resize(no);b.residuals.resize(size_t(no)*2*L);CK(cuMemcpyDtoH_v2(b.candidates.data(),out.p,no*sizeof(Candidate)));CK(cuMemcpyDtoH_v2(b.residuals.data(),ores.p,b.residuals.size()*sizeof(V)));
+ m.release();o2.release();b.candidates.resize(no);b.residuals.resize(size_t(no)*2*L);dtoh(b.candidates.data(),out.p,no*sizeof(Candidate));dtoh(b.residuals.data(),ores.p,b.residuals.size()*sizeof(V));
  b.factor_status.resize(size_t(no)*2);b.factors.resize(size_t(no)*2*b.factor_stride);
- CK(cuMemcpyDtoH_v2(b.factor_status.data(),statuses.p,b.factor_status.size()*sizeof(V)));if(driver().profile){U ok=0,ok0=0,ok1=0;for(V i=0;i<no;i++){bool x=b.factor_status[2*i]<UINT32_MAX-1,y=b.factor_status[2*i+1]<UINT32_MAX-1;ok0+=x;ok1+=y;ok+=x&&y;}driver().count("cof_ok0",ok0);driver().count("cof_ok1",ok1);driver().count("cof_both",ok);}if(!b.factors.empty())CK(cuMemcpyDtoH_v2(b.factors.data(),fac.p,b.factors.size()*sizeof(V)));
+ dtoh(b.factor_status.data(),statuses.p,b.factor_status.size()*sizeof(V));if(driver().profile){U ok=0,ok0=0,ok1=0;for(V i=0;i<no;i++){bool x=b.factor_status[2*i]<UINT32_MAX-1,y=b.factor_status[2*i+1]<UINT32_MAX-1;ok0+=x;ok1+=y;ok+=x&&y;}driver().count("cof_ok0",ok0);driver().count("cof_ok1",ok1);driver().count("cof_both",ok);}if(!b.factors.empty())dtoh(b.factors.data(),fac.p,b.factors.size()*sizeof(V));
  return b;
 }
 // Split only when CUDA reports allocation exhaustion. Row splitting preserves
@@ -189,7 +204,8 @@ WideBatch gpu_wide_batch(Tile t,const std::array<const std::vector<FBRoot>*,2>& 
  // The pipeline may call from a worker thread; bind the primary context there.
  driver().check(driver().cuCtxSetCurrent(driver().ctx),"cuCtxSetCurrent");
  auto sorted=[](const std::vector<FBRoot>& v){return std::is_sorted(v.begin(),v.end(),[](const FBRoot& a,const FBRoot& b){return a.mod<b.mod;});};
- for(int side=0;side<2;side++){auto& r=resident()[size_t(side)];bool fresh=r.host!=base[side]->data()||r.n!=base[side]->size();if((fresh&&!sorted(*base[side]))||!sorted(extra[side]))throw std::logic_error("factor-base roots must be sorted by modulus");} // the base is checked once per upload
+ StreamLease lease; // this tile's work runs on its own stream, concurrently with other tiles
+ for(int side=0;side<2;side++){std::lock_guard<std::mutex> resident_lock(resident_mutex());auto& r=resident()[size_t(side)];bool fresh=r.host!=base[side]->data()||r.n!=base[side]->size();if((fresh&&!sorted(*base[side]))||!sorted(extra[side]))throw std::logic_error("factor-base roots must be sorted by modulus");} // the base is checked once per upload
  return gpu_split(t,base,extra,o,sp,coeff,signs,bound);
 }
 
