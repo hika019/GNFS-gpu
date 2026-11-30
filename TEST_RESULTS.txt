@@ -430,3 +430,46 @@ Final committed inventory: 207872 shards / 14279119 reports / 1624 bundles;
 CADO computation was started for this production verification. The persistent
 .finish.guard remains intentionally; the same user command can resume remaining
 imports and factorization. Generated temporary bundles are not inventory inputs.
+
+2026-11-30 JST: incremental SQLite import history, replacing full JSON rewrites
+prepare now stores metadata in imports.sqlite3 using Python's standard sqlite3,
+WAL mode and synchronous=FULL. Each promoted gzip/stats pair is followed by one
+transaction inserting its bundle and source records. A transaction failure cannot
+publish partial source/bundle history; unreferenced promoted files can be rebuilt.
+No full history JSON serialization per batch and no extra pip/system dependency.
+Normal resume loads only committed names (hashes only for --recheck-imported).
+next_tile_index uses an indexed SQL MAX, and read_inventory exposes a consistent
+snapshot for diagnostics/tests. Relation lines, gzip data, source hashes and
+bundle ordering are unchanged. Mathematical verification remains opt-in.
+
+Legacy imports.json is imported once, in the same transaction as the readiness
+marker. Migration failure leaves no partial rows and retries from JSON. Keep the
+legacy file unchanged as a backup; after readiness the database is authoritative.
+An interrupted migration still reports the legacy next-tile value. Existing
+sources are not reopened or recertified for migration. Production work dirs were
+not migrated/modified during these tests; active processes continue with old code.
+
+PASS: finish_unit (33 cases), polyselect_unit, finish_e2e (41.1 s).
+Coverage: legacy migration without rewriting old JSON or opening old sources;
+rollback/retry of failed migration, mismatched manifest, failed second transaction
+after its source rows were inserted, restart without changing the first bundle;
+actual subprocess os._exit after committed WAL writes with no database close;
+structural/full multiprocessing imports produce identical metadata and gzip bytes;
+CADO filtering / LA / sqrt still compute and verify 1000000007 * 1000000009.
+Local Windows / Bazel Python3.12; Ubuntu CI includes finish_unit. Linux runtime
+was not executed here. This does not establish power-failure durability of gzip
+and statistics files; filesystem flush guarantees are unchanged.
+
+History-only benchmark, Windows / Python3.13: frozen copy of actual legacy
+metadata with 228352 shards, 35386837 JSON bytes. Append 32 batches of 128
+synthetic source records (4096 total) and bundle names, comparing exact final
+metadata and bundle order. No sieving, certificate checks, gzip or CADO in timing.
+Order JSON/SQLite/SQLite/JSON, two samples each. Old atomic_json vs new commits:
+ JSON update seconds: 7.208083, 7.257171, median 7.232627.
+ SQLite update seconds: 0.103371, 0.102584, median 0.102978 (includes final close).
+History updates ~70.2x faster. Initial one-time SQLite migration: 2.003360,
+1.982636 s, excluded from update timing; subsequent opens do not repeat migration.
+All records match and both SQLite runs leave legacy JSON byte-identical.
+Artifacts: out/inventory-speed/run-bp_xzhy2/results.json, baseline.json, trial dirs;
+out/inventory-speed/benchmark.py and finish_before.py preserve the comparison.
+No whole-import or whole-factorization speedup ratio is inferred from this test.

@@ -283,12 +283,12 @@ class HandoffTest(unittest.TestCase):
                 release()
         self.assertEqual(json.loads(path.read_text()), {'new': True})
 
-    def test_inventory_lock_retry_commits_bundle_once(self):
+    def test_bundle_promotion_lock_retry_commits_once(self):
         original_replace = Path.replace
         attempts = 0
         def locked(source, target):
             nonlocal attempts
-            if target == self.work / 'imports.json':
+            if target.parent == self.work / 'imports' and target.suffix == '.gz':
                 attempts += 1
                 if attempts == 1:
                     raise self.windows_lock_error(5)
@@ -298,7 +298,7 @@ class HandoffTest(unittest.TestCase):
              patch('tools.finish._checked_bundle', wraps=finish._checked_bundle) as checked:
             self.assertEqual(prepare(self.rels, self.work, self.job, threads=1), (2, 1))
         self.assertEqual(checked.call_count, 1)
-        state = json.loads((self.work / 'imports.json').read_text())
+        state = finish.read_inventory(self.work)
         self.assertEqual(len(state['bundles']), 1)
         self.assertEqual(len(state['sources']), 1)
         self.assertEqual(attempts, 2)
@@ -307,29 +307,29 @@ class HandoffTest(unittest.TestCase):
         for tile in range(1, 129):
             (self.rels / f'tile-{tile}.rels').write_text(
                 self.valid.replace('tile 0 ', f'tile {tile} '))
-        original_replace = Path.replace
-        def denied(source, target):
-            if target == self.work / 'imports.json' and target.exists():
-                raise PermissionError(13, 'persistent access denial')
-            return original_replace(source, target)
-        with patch.object(Path, 'replace', denied):
+        original_insert = finish.ImportInventory._insert_sources
+        def denied(inventory, records):
+            original_insert(inventory, records)
+            if inventory.db.execute('SELECT COUNT(*) FROM bundles').fetchone()[0] == 2:
+                raise PermissionError(13, 'failure after inserting rows in the second transaction')
+        with patch.object(finish.ImportInventory, '_insert_sources', denied):
             with self.assertRaises(PermissionError):
                 prepare(self.rels, self.work, self.job, threads=1)
-        state = json.loads((self.work / 'imports.json').read_text())
+        state = finish.read_inventory(self.work)
         self.assertEqual(len(state['sources']), 128)
         self.assertEqual(len(state['bundles']), 1)
         first = self.work / state['bundles'][0]
         saved = first.read_bytes()
         self.assertFalse(list((self.work / 'imports').glob('.verify-*')))
         self.assertEqual(prepare(self.rels, self.work, self.job, threads=1), (258, 1))
-        state = json.loads((self.work / 'imports.json').read_text())
+        state = finish.read_inventory(self.work)
         self.assertEqual(len(state['sources']), 129)
         self.assertEqual(len(state['bundles']), 2)
         self.assertEqual(first.read_bytes(), saved)
 
     def test_full_certificates_and_immutable_incremental_bundles(self):
         self.assertEqual(prepare(self.rels, self.work, self.job, verify_relations=True), (2, 1))
-        state = json.loads((self.work / 'imports.json').read_text())
+        state = finish.read_inventory(self.work)
         self.assertEqual(len(state['bundles']), 1)
         bundle = self.work / state['bundles'][0]
         saved_bundle = bundle.read_bytes()
@@ -340,7 +340,7 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual(prepare(self.rels, self.work, self.job), (2, 1))
         (self.rels / 'tile-1.rels').write_text(self.valid.replace('tile 0', 'tile 1'))
         self.assertEqual(prepare(self.rels, self.work, self.job), (4, 1))
-        state = json.loads((self.work / 'imports.json').read_text())
+        state = finish.read_inventory(self.work)
         self.assertEqual(len(state['bundles']), 2)
         self.assertEqual(saved_bundle, bundle.read_bytes())
         self.shard.write_text(self.valid.replace('3,3', '3,5'))
@@ -354,6 +354,87 @@ class HandoffTest(unittest.TestCase):
             self.assertEqual(prepare(self.rels, self.work, self.job), (4, 1))
         with self.assertRaisesRegex(ValueError, 'shard changed'):
             prepare(self.rels, self.work, self.job, recheck_imported=True)
+
+    def legacy_inventory(self):
+        out = io.BytesIO()
+        record = checked_shard(self.shard, self.job, out, set())
+        bundle = 'imports/' + 'a' * 64 + '.rels.gz'
+        (self.work / 'imports').mkdir(exist_ok=True)
+        (self.work / bundle).write_bytes(gzip.compress(out.getvalue(), mtime=0))
+        state = dict(manifest=self.job['manifest'], sources={self.shard.name: record}, bundles=[bundle])
+        (self.work / 'imports.json').write_text(json.dumps(state))
+        return state
+
+    def test_legacy_inventory_migrates_once_without_rewriting_or_rechecking(self):
+        old = self.legacy_inventory()
+        legacy = self.work / 'imports.json'
+        saved = legacy.read_bytes()
+        original_open = Path.open
+        def no_old_shard(path, *args, **kwargs):
+            if path == self.shard:
+                raise AssertionError('migrated original reopened')
+            return original_open(path, *args, **kwargs)
+        (self.rels / 'tile-1.rels').write_text(self.valid.replace('tile 0', 'tile 1'))
+        with patch.object(Path, 'open', no_old_shard), \
+             patch('tools.finish.atomic_json', side_effect=AssertionError('full JSON rewritten')):
+            self.assertEqual(prepare(self.rels, self.work, self.job, threads=1), (4, 1))
+        state = finish.read_inventory(self.work)
+        self.assertEqual(state['sources']['tile-0.rels'], old['sources']['tile-0.rels'])
+        self.assertEqual(len(state['sources']), 2)
+        self.assertEqual(state['bundles'][0], old['bundles'][0])
+        self.assertEqual(legacy.read_bytes(), saved)
+        self.assertEqual(finish.next_tile_index(self.work), 2)
+        # The database is now authoritative, even if the legacy backup disappears.
+        legacy.unlink()
+        self.shard.unlink()
+        (self.rels / 'tile-1.rels').unlink()
+        self.assertEqual(prepare(self.rels, self.work, self.job, threads=1), (4, 1))
+
+    def test_interrupted_legacy_migration_rolls_back_and_retries(self):
+        old = self.legacy_inventory()
+        original_insert = finish.ImportInventory._insert_sources
+        def failed(inventory, records):
+            original_insert(inventory, records)
+            raise OSError('migration interrupted before readiness marker')
+        with patch.object(finish.ImportInventory, '_insert_sources', failed):
+            with self.assertRaises(OSError):
+                prepare(self.rels, self.work, self.job, threads=1)
+        self.assertEqual(finish.read_inventory(self.work), old)
+        self.assertEqual(finish.next_tile_index(self.work), 1)
+        self.assertEqual(prepare(self.rels, self.work, self.job, threads=1), (2, 1))
+        self.assertEqual(finish.read_inventory(self.work), old)
+        self.assertEqual(finish.next_tile_index(self.work), 1)
+
+    def test_committed_sqlite_transaction_survives_hard_exit(self):
+        old = self.legacy_inventory()
+        # Migrate, then append in another process that exits without closing the
+        # database. The committed WAL must be recovered without source rechecks.
+        inventory = finish.ImportInventory(self.work, self.job['manifest'])
+        inventory.close()
+        (self.work / 'imports/new.rels.gz').write_bytes((self.work / old['bundles'][0]).read_bytes())
+        record = old['sources']['tile-0.rels']
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join(map(str, sys.path)))
+        code = ('import json,os,sys; from pathlib import Path; '
+                'from tools.finish import ImportInventory; '
+                'i=ImportInventory(Path(sys.argv[1]),sys.argv[2]); '
+                'i.commit_bundle("imports/new.rels.gz", {"tile-1.rels":json.loads(sys.argv[3])}); '
+                'os._exit(0)')
+        child = subprocess.run([sys.executable, '-c', code, str(self.work),
+                                self.job['manifest'], json.dumps(record)], env=env,
+                               text=True, capture_output=True, timeout=30)
+        self.assertEqual(child.returncode, 0, child.stderr)
+        state = finish.read_inventory(self.work)
+        self.assertEqual(len(state['sources']), 2)
+        self.assertEqual(len(state['bundles']), 2)
+        self.assertEqual(finish.next_tile_index(self.work), 2)
+
+    def test_inventory_manifest_mismatch_does_not_import_legacy_rows(self):
+        old = self.legacy_inventory()
+        wrong = dict(self.job, manifest=self.job['manifest'] + ' different')
+        with self.assertRaisesRegex(ValueError, 'different job'):
+            prepare(self.rels, self.work, wrong, threads=1)
+        self.assertEqual(prepare(self.rels, self.work, self.job, threads=1), (2, 1))
+        self.assertEqual(finish.read_inventory(self.work), old)
 
     def test_committed_bundles_allow_removed_original_shards(self):
         prepare(self.rels, self.work, self.job)
@@ -439,8 +520,8 @@ class HandoffTest(unittest.TestCase):
         audited.mkdir()
         self.assertEqual(prepare(self.rels, audited, self.job, threads=1,
                                  verify_relations=True), (2, 1))
-        state = json.loads((self.work / 'imports.json').read_text())
-        self.assertEqual(state, json.loads((audited / 'imports.json').read_text()))
+        state = finish.read_inventory(self.work)
+        self.assertEqual(state, finish.read_inventory(audited))
         for bundle in state['bundles']:
             self.assertEqual((self.work / bundle).read_bytes(), (audited / bundle).read_bytes())
         # Structural mode never evaluates polynomial coefficients or coordinate GCDs.
@@ -462,7 +543,7 @@ class HandoffTest(unittest.TestCase):
                 self.shard.write_text(invalid)
                 with self.assertRaises(ValueError):
                     prepare(self.rels, self.work, self.job, threads=1)
-                self.assertFalse((self.work / 'imports.json').exists())
+                self.assertEqual(finish.read_inventory(self.work)['sources'], {})
 
     def test_cli_audit_flag_reaches_prepare_and_not_native_options(self):
         with patch('tools.gnfs.native_binary', return_value='backend'), \
@@ -490,7 +571,7 @@ class HandoffTest(unittest.TestCase):
         audited.mkdir()
         with self.assertRaisesRegex(ValueError, 'nonprime factor'):
             prepare(self.rels, audited, self.job, threads=2, verify_relations=True)
-        self.assertFalse((audited / 'imports.json').exists())
+        self.assertEqual(finish.read_inventory(audited)['sources'], {})
 
     def test_parallel_bundles_match_serial_and_default_uses_all_cpus(self):
         for tile in range(1, 258):
@@ -504,8 +585,8 @@ class HandoffTest(unittest.TestCase):
              patch('sys.stderr', log):
             self.assertEqual(prepare(self.rels, parallel, self.job), (516, 1))
         self.assertIn('workers=3 requested_threads=3', log.getvalue())
-        inventory = json.loads((self.work / 'imports.json').read_text())
-        self.assertEqual(inventory, json.loads((parallel / 'imports.json').read_text()))
+        inventory = finish.read_inventory(self.work)
+        self.assertEqual(inventory, finish.read_inventory(parallel))
         saved = {name: (parallel / name).read_bytes() for name in inventory['bundles']}
         for name, data in saved.items():
             self.assertEqual(data, (self.work / name).read_bytes())
@@ -522,7 +603,7 @@ class HandoffTest(unittest.TestCase):
         damaged.write_text(correct.replace('3,3', '9'))
         with self.assertRaisesRegex(ValueError, 'nonprime factor'):
             prepare(self.rels, self.work, self.job, threads=2, verify_relations=True)
-        inventory = json.loads((self.work / 'imports.json').read_text())
+        inventory = finish.read_inventory(self.work)
         self.assertEqual(len(inventory['sources']), 128)
         committed = self.work / inventory['bundles'][0]
         saved = committed.read_bytes()

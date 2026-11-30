@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -388,6 +389,88 @@ def _verification_task(task):
     return _checked_bundle(batch, _verification_job, _verification_primes, tmp, _verify_relations)
 
 
+class ImportInventory:
+    """Incremental, transactional import history; only the parent writes it."""
+    def __init__(self, work, manifest):
+        self.db = sqlite3.connect(work / 'imports.sqlite3', timeout=30)
+        try:
+            self.db.execute('PRAGMA journal_mode=WAL')
+            self.db.execute('PRAGMA synchronous=FULL')
+            self.db.executescript('''
+                CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS sources (
+                    name TEXT PRIMARY KEY, tile_index INTEGER NOT NULL,
+                    sha256 TEXT NOT NULL, reports INTEGER NOT NULL, q INTEGER NOT NULL);
+                CREATE INDEX IF NOT EXISTS source_tiles ON sources(tile_index);
+                CREATE TABLE IF NOT EXISTS bundles (id INTEGER PRIMARY KEY, path TEXT UNIQUE NOT NULL);
+            ''')
+            saved = self.db.execute("SELECT value FROM metadata WHERE key='manifest'").fetchone()
+            if saved is None:
+                legacy = work / 'imports.json'
+                state = json.loads(legacy.read_text()) if legacy.exists() else {
+                    'manifest': manifest, 'sources': {}, 'bundles': []}
+                if state['manifest'] != manifest:
+                    raise ValueError('work directory belongs to a different job')
+                if legacy.exists():
+                    print(f'migrating import inventory: shards={len(state["sources"])}',
+                          file=sys.stderr, flush=True)
+                # The readiness marker commits in the same transaction as all
+                # legacy records. An interrupted migration can be retried whole.
+                with self.db:
+                    self._insert_sources(state['sources'])
+                    self.db.executemany('INSERT INTO bundles(path) VALUES (?)',
+                                        ((p,) for p in state['bundles']))
+                    self.db.execute('INSERT INTO metadata VALUES (?,?)', ('manifest', manifest))
+            elif saved[0] != manifest:
+                raise ValueError('work directory belongs to a different job')
+        except BaseException:
+            self.db.close()
+            raise
+
+    def _insert_sources(self, records):
+        self.db.executemany('INSERT INTO sources VALUES (?,?,?,?,?)',
+            ((name, int(Path(name).stem.split('-')[1]), r['sha256'], r['count'], r['q'])
+             for name, r in records.items()))
+
+    def commit_bundle(self, bundle, records):
+        # The gzip/stats files have been promoted before this transaction. If it
+        # fails, those files are unreferenced and can be regenerated on resume.
+        with self.db:
+            self.db.execute('INSERT INTO bundles(path) VALUES (?)', (bundle,))
+            self._insert_sources(records)
+
+    def paths(self):
+        return [r[0] for r in self.db.execute('SELECT path FROM bundles ORDER BY id')]
+
+    def totals(self):
+        count, reports, q = self.db.execute(
+            'SELECT COUNT(*), COALESCE(SUM(reports),0), COALESCE(MAX(q),0) FROM sources').fetchone()
+        return count, reports, q + 1
+
+    def close(self):
+        self.db.close()
+
+
+def read_inventory(work):
+    """Read committed metadata for diagnostics/tests, including legacy work dirs."""
+    path = work / 'imports.sqlite3'
+    if not path.exists():
+        return json.loads((work / 'imports.json').read_text())
+    db = sqlite3.connect(path)
+    try:
+        db.execute('BEGIN')
+        manifest = db.execute("SELECT value FROM metadata WHERE key='manifest'").fetchone()
+        if manifest is None:
+            # A migration that never committed still has its authoritative JSON.
+            return json.loads((work / 'imports.json').read_text())
+        return dict(manifest=manifest[0],
+                    sources={n: dict(sha256=s, count=c, q=q) for n, s, c, q in db.execute(
+                        'SELECT name,sha256,reports,q FROM sources ORDER BY rowid')},
+                    bundles=[r[0] for r in db.execute('SELECT path FROM bundles ORDER BY id')])
+    finally:
+        db.close()
+
+
 def prepare(directory, work, job, threads=None, recheck_imported=False, verify_relations=False):
     threads = (os.cpu_count() or 1) if threads is None else threads
     if threads < 1:
@@ -395,24 +478,31 @@ def prepare(directory, work, job, threads=None, recheck_imported=False, verify_r
     began = time.monotonic()
     imports = work / 'imports'
     imports.mkdir(exist_ok=True)
-    inventory = work / 'imports.json'
-    state = json.loads(inventory.read_text()) if inventory.exists() else {
-        'manifest': job['manifest'], 'sources': {}, 'bundles': []}
-    if state['manifest'] != job['manifest']:
-        raise ValueError('work directory belongs to a different job')
+    inventory = ImportInventory(work, job['manifest'])
+    try:
+        return _prepare(directory, work, job, threads, recheck_imported,
+                        verify_relations, inventory, imports, began)
+    finally:
+        inventory.close()
+
+
+def _prepare(directory, work, job, threads, recheck_imported, verify_relations,
+             inventory, imports, began):
+    # Normal resume needs only names; load source hashes only for explicit audit.
+    previous_names = {r[0] for r in inventory.db.execute('SELECT name FROM sources')}
     paths = sorted(directory.glob('tile-*.rels'), key=lambda p: int(p.stem.split('-')[1]))
-    if not paths and not state['sources']:
+    if not paths and not previous_names:
         raise ValueError('no completed relation shards')
     names = {p.name for p in paths}
-    if recheck_imported and set(state['sources']) - names:
+    if recheck_imported and previous_names - names:
         raise ValueError('previously imported source shards are missing')
     pending, previous_files = [], []
+    hashes = dict(inventory.db.execute('SELECT name,sha256 FROM sources')) if recheck_imported else {}
     for path in paths:
-        previous = state['sources'].get(path.name)
-        if previous:
+        if path.name in previous_names:
             # Committed bundles are the input now; original shards are immutable.
             if recheck_imported:
-                previous_files.append((path, previous['sha256']))
+                previous_files.append((path, hashes[path.name]))
         else:
             pending.append(path)
     if previous_files:
@@ -428,9 +518,7 @@ def prepare(directory, work, job, threads=None, recheck_imported=False, verify_r
         _replace_file(tmp, work / bundle)
         (work / (bundle + '.stats.txt')).write_text(
             f'# Total {count} reports [0.00s/r, 0.00r/sq]\n', encoding='ascii')
-        state['sources'].update(records)
-        state['bundles'].append(bundle)
-        atomic_json(inventory, state)
+        inventory.commit_bundle(bundle, records)
         action = 'validated' if verify_relations else 'imported'
         print(f'{action} raw reports={sum(r["count"] for r in records.values())} '
               f'shards={len(records)}', file=sys.stderr, flush=True)
@@ -459,11 +547,10 @@ def prepare(directory, work, job, threads=None, recheck_imported=False, verify_r
                                                 tasks[start:start + 2 * workers], chunksize=1):
                             commit(result)
     # All paths are container paths, independent of Windows host spelling.
-    (work / 'relations.list').write_text(''.join('/work/' + b + '\n' for b in state['bundles']),
+    (work / 'relations.list').write_text(''.join('/work/' + b + '\n' for b in inventory.paths()),
                                         encoding='utf-8')
-    total = sum(r['count'] for r in state['sources'].values())
-    qnext = max(r['q'] for r in state['sources'].values()) + 1
-    print(f'available raw reports={total} shards={len(state["sources"])}; unique count is determined '
+    shard_count, total, qnext = inventory.totals()
+    print(f'available raw reports={total} shards={shard_count}; unique count is determined '
           'by CADO filtering', file=sys.stderr, flush=True)
     print(f'prepare_seconds={time.monotonic() - began:.6f} verification_workers={workers}',
           file=sys.stderr, flush=True)
@@ -571,8 +658,18 @@ def relation_target(job):
 
 
 def next_tile_index(work):
-    inventory = json.loads((work / 'imports.json').read_text())
-    return max((int(Path(s).stem.split('-')[1]) for s in inventory['sources']), default=-1) + 1
+    path = work / 'imports.sqlite3'
+    if not path.exists():
+        inventory = read_inventory(work)
+        return max((int(Path(s).stem.split('-')[1]) for s in inventory['sources']), default=-1) + 1
+    db = sqlite3.connect(path)
+    try:
+        if db.execute("SELECT value FROM metadata WHERE key='manifest'").fetchone() is None:
+            inventory = read_inventory(work)
+            return max((int(Path(s).stem.split('-')[1]) for s in inventory['sources']), default=-1) + 1
+        return db.execute('SELECT COALESCE(MAX(tile_index),-1)+1 FROM sources').fetchone()[0]
+    finally:
+        db.close()
 
 
 def collect(args, job, target, relation_count=0):
@@ -710,6 +807,6 @@ def main(argv=None, native_options=()):
 if __name__ == '__main__':
     try:
         sys.exit(main())
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as error:
         print(f'error: {error}', file=sys.stderr)
         sys.exit(2)

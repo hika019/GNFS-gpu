@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 
 from python.runfiles import runfiles
+from tools.finish import read_inventory
 
 
 def binary(path):
@@ -47,7 +48,7 @@ with tempfile.TemporaryDirectory(prefix='gnfs-handoff-') as temp:
     target = re.search(r'initial raw relation target=(\d+)', result.stderr)
     assert target and record['imported_raw_reports'] >= int(target[1])
     assert result.stderr.index('sieve-only: new relations=') < result.stderr.index('running CADO')
-    state = json.loads((work / 'imports.json').read_text())
+    state = read_inventory(work)
     assert len(state['sources']) > 3, 'initial collection must exceed the small per-round tile batch'
     summary = json.loads((work / 'filtering.json').read_text())
     assert summary['product_verified'] and summary['excess'] > 0
@@ -72,7 +73,7 @@ with tempfile.TemporaryDirectory(prefix='gnfs-handoff-') as temp:
     assert result.returncode == 0
     assert 'workers=3 requested_threads=3' in result.stderr
     assert 'verification=structure' in result.stderr
-    imported = json.loads((root / 'parallel-rels.work/imports.json').read_text())
+    imported = read_inventory(root / 'parallel-rels.work')
     assert sum(r['count'] for r in imported['sources'].values()) == 516
     assert len(imported['bundles']) == 3
     assert not (root / 'parallel-rels.work/finish.lock').exists()
@@ -84,7 +85,7 @@ with tempfile.TemporaryDirectory(prefix='gnfs-handoff-') as temp:
     print(result.stderr)
     assert result.returncode == 0
     assert 'verification=full' in result.stderr and 'validated raw reports=' in result.stderr
-    assert imported == json.loads((audited / 'imports.json').read_text())
+    assert imported == read_inventory(audited)
     for bundle in imported['bundles']:
         assert (root / 'parallel-rels.work' / bundle).read_bytes() == (audited / bundle).read_bytes()
 print('GPU collection -> CADO filter -> block Wiedemann -> sqrt -> verified factors OK')
