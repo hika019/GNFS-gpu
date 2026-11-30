@@ -169,3 +169,41 @@ plus seed with area=8192*4096*25000, Bf=Bg=2^28. Nine valid candidates; the seed
 again won (4.608e-6 vs 4.548e-6 for the best other pair). The selected coefficients
 match rels/manifest.txt exactly. Existing rsa129.poly retained; no data mismatch.
 Artifacts: out/quality/selection-q25/{selection.json,root.log}.
+
+2026-11-30 JST: Parallel Python certificate verification (based on 687c015)
+128-shard batches are verified and gzip-compressed in spawned worker processes.
+--threads controls Python workers as well as CADO threads; omission uses all
+logical CPUs (20 on this machine). Fewer batches reduce the worker count.
+Imported shard SHA-256 rechecks use bounded thread-pool windows. Process tasks
+are bounded to two batches per worker in flight. Worker prime caches are bounded
+at one million entries per process. Only the parent commits bundles/inventory,
+in source order, after full certificate verification; failed staging is cleaned.
+Existing manifests and imported bundle records remain compatible.
+
+Benchmark: fixed first 10000 RSA-100 shards, 737047 raw reports, warmed source
+reads, Windows / Bazel Python 3.12 / 20 logical CPUs. Dedicated work directories;
+production relation files and work state were not rewritten. Ordered ABBA runs:
+  old serial: 19.752609 s; new 20-process: 4.961782 s;
+  new 20-process: 5.013135 s; old serial: 19.748268 s.
+Medians: 19.750438 vs 4.987458 s, speedup 3.9600x for prepare only. Timings include
+validation, compression, process startup and inventory commits, exclude GNFS
+collection, CADO filtering/LA/sqrt and Bazel startup. All four source inventories
+(including every raw SHA-256/count and the bundle identities) match exactly.
+Artifacts: out/parallel-verify/{benchmark.py,measurements.json,benchmark.log}.
+
+PASS: //:finish_unit (11 cases), including 3-worker default CPU selection,
+serial/parallel byte-identical gzip bundles, concurrent imported-file rehashes,
+failure in a later worker batch, preservation of earlier commits, staging cleanup
+and restart after correcting the damaged shard.
+PASS: //:finish_e2e, GPU feedback -> CADO BWC/sqrt -> verified factors again;
+public Bazel CLI --prepare-only --threads 3 on 258 synthetic shards spawned
+3 workers, imported 516 reports into 3 bundles and removed finish.lock normally.
+PASS: //:polyselect_unit (earlier in this change; 8 cases).
+
+Duplicate investigation (read-only): coordinate (-44859863,359) appears in
+tile-13 (q=180137) and tile-18 (q=180179); both q values divide the algebraic norm
+and occur in the complete certificate. Further examples: (36007711,620) at
+q=180259/180307 and (18466504,223) at q=180179/180379. Different special-q lattices
+can visit the same primitive coordinate. Duplicated reports cost collection,
+cofactoring, checking and I/O; duplicate fraction is not a wall-time loss fraction.
+Global deduplication remains CADO's job; no new sieve dedup algorithm was added.

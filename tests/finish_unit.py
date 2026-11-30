@@ -115,6 +115,45 @@ class HandoffTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     checked_shard(self.shard, self.job, io.BytesIO(), set())
 
+    def test_parallel_bundles_match_serial_and_default_uses_all_cpus(self):
+        for tile in range(1, 258):
+            (self.rels / f'tile-{tile}.rels').write_text(
+                self.valid.replace('tile 0 ', f'tile {tile} '))
+        parallel = self.root / 'parallel'
+        parallel.mkdir()
+        self.assertEqual(prepare(self.rels, self.work, self.job, threads=1), (516, 1))
+        log = io.StringIO()
+        with patch('tools.finish.os.cpu_count', return_value=3), \
+             patch('sys.stderr', log):
+            self.assertEqual(prepare(self.rels, parallel, self.job), (516, 1))
+        self.assertIn('workers=3 requested_threads=3', log.getvalue())
+        inventory = json.loads((self.work / 'imports.json').read_text())
+        self.assertEqual(inventory, json.loads((parallel / 'imports.json').read_text()))
+        saved = {name: (parallel / name).read_bytes() for name in inventory['bundles']}
+        for name, data in saved.items():
+            self.assertEqual(data, (self.work / name).read_bytes())
+        self.assertEqual(prepare(self.rels, parallel, self.job, threads=2), (516, 1))
+        self.assertEqual(saved, {name: (parallel / name).read_bytes() for name in saved})
+        self.assertFalse(list((parallel / 'imports').glob('.verify-*')))
+
+    def test_worker_failure_keeps_commits_and_recovers_without_staging_files(self):
+        for tile in range(1, 129):
+            (self.rels / f'tile-{tile}.rels').write_text(
+                self.valid.replace('tile 0 ', f'tile {tile} '))
+        damaged = self.rels / 'tile-128.rels'
+        correct = damaged.read_text()
+        damaged.write_text(correct.replace('3,3', '9'))
+        with self.assertRaisesRegex(ValueError, 'nonprime factor'):
+            prepare(self.rels, self.work, self.job, threads=2)
+        inventory = json.loads((self.work / 'imports.json').read_text())
+        self.assertEqual(len(inventory['sources']), 128)
+        committed = self.work / inventory['bundles'][0]
+        saved = committed.read_bytes()
+        self.assertFalse(list((self.work / 'imports').glob('.verify-*')))
+        damaged.write_text(correct)
+        self.assertEqual(prepare(self.rels, self.work, self.job, threads=2), (258, 1))
+        self.assertEqual(committed.read_bytes(), saved)
+
     def test_mismatched_polynomial(self):
         self.poly.write_text(self.poly.read_text().replace('c3: 5', 'c3: 7'))
         with self.assertRaisesRegex(ValueError, 'polynomial does not match'):

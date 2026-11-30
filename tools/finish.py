@@ -7,16 +7,19 @@ Without it, CADO's CPU siever supplies any missing relations. No known factors
 are used. All paths passed to this tool may be absolute (recommended with Bazel).
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import gzip
 import hashlib
 import json
 import math
+import multiprocessing
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 
@@ -147,7 +150,43 @@ def checked_shard(path, job, out, primes):
     return dict(sha256=digest.hexdigest(), count=count, q=q)
 
 
-def prepare(directory, work, job):
+def _check_imported(item):
+    path, expected = item
+    with path.open('rb') as source:
+        digest = hashlib.file_digest(source, 'sha256').hexdigest()
+    if digest != expected:
+        raise ValueError(f'previously imported shard changed: {path}')
+
+
+def _checked_bundle(batch, job, primes, tmp):
+    records, count = {}, 0
+    # No temporary filename or timestamp in the gzip header: serial and parallel
+    # verification produce identical bundles, independent of completion order.
+    with tmp.open('wb') as target, gzip.GzipFile(
+            filename='', mode='wb', fileobj=target, compresslevel=1, mtime=0) as out:
+        for path in batch:
+            record = checked_shard(path, job, out, primes)
+            records[path.name] = record
+            count += record['count']
+        out.write(f'# Total {count} reports [0.00s/r, 0.00r/sq]\n'.encode())
+    return records, count, tmp
+
+
+def _verification_init(job):
+    global _verification_job, _verification_primes
+    _verification_job, _verification_primes = job, set()
+
+
+def _verification_task(task):
+    batch, tmp = task
+    return _checked_bundle(batch, _verification_job, _verification_primes, tmp)
+
+
+def prepare(directory, work, job, threads=None):
+    threads = (os.cpu_count() or 1) if threads is None else threads
+    if threads < 1:
+        raise ValueError('threads must be positive')
+    began = time.monotonic()
     imports = work / 'imports'
     imports.mkdir(exist_ok=True)
     inventory = work / 'imports.json'
@@ -161,28 +200,22 @@ def prepare(directory, work, job):
     names = {p.name for p in paths}
     if set(state['sources']) - names:
         raise ValueError('previously imported source shards are missing')
-    pending = []
+    pending, previous_files = [], []
     for path in paths:
         previous = state['sources'].get(path.name)
         if previous:
             # Always hash again: size/mtime alone cannot detect corruption.
-            with path.open('rb') as source:
-                digest = hashlib.file_digest(source, 'sha256').hexdigest()
-            if digest != previous['sha256']:
-                raise ValueError(f'previously imported shard changed: {path}')
+            previous_files.append((path, previous['sha256']))
         else:
             pending.append(path)
-    primes = set()
-    for start in range(0, len(pending), 128):
-        batch = pending[start:start + 128]
-        tmp = imports / 'bundle.tmp'
-        records, count = {}, 0
-        with gzip.open(tmp, 'wb', compresslevel=1) as out:
-            for path in batch:
-                record = checked_shard(path, job, out, primes)
-                records[path.name] = record
-                count += record['count']
-            out.write(f'# Total {count} reports [0.00s/r, 0.00r/sq]\n'.encode())
+    if previous_files:
+        with ThreadPoolExecutor(max_workers=min(threads, len(previous_files))) as pool:
+            # Bound outstanding futures even for jobs with millions of shards.
+            for start in range(0, len(previous_files), 128):
+                list(pool.map(_check_imported, previous_files[start:start + 128]))
+
+    def commit(result):
+        records, count, tmp = result
         identity = hashlib.sha256(json.dumps(records, sort_keys=True).encode()).hexdigest()
         bundle = f'imports/{identity}.rels.gz'
         tmp.replace(work / bundle)
@@ -192,7 +225,29 @@ def prepare(directory, work, job):
         state['bundles'].append(bundle)
         atomic_json(inventory, state)
         print(f'validated raw reports={sum(r["count"] for r in records.values())} '
-              f'shards={len(batch)}', file=sys.stderr, flush=True)
+              f'shards={len(records)}', file=sys.stderr, flush=True)
+
+    batches = [pending[start:start + 128] for start in range(0, len(pending), 128)]
+    workers = min(threads, len(batches))
+    if batches:
+        print(f'verifying pending_shards={len(pending)} workers={workers} '
+              f'requested_threads={threads}', file=sys.stderr, flush=True)
+        # Workers only write isolated staging files. Only the parent commits
+        # complete results and updates the inventory, in source order. On any
+        # error/interruption the pool stops before staging cleanup and unlock.
+        with tempfile.TemporaryDirectory(prefix='.verify-', dir=imports) as staging:
+            tasks = [(batch, Path(staging) / f'bundle-{i}.tmp') for i, batch in enumerate(batches)]
+            if workers == 1:
+                primes = set()
+                for batch, tmp in tasks:
+                    commit(_checked_bundle(batch, job, primes, tmp))
+            else:
+                with multiprocessing.get_context('spawn').Pool(
+                        processes=workers, initializer=_verification_init, initargs=(job,)) as pool:
+                    for start in range(0, len(tasks), 2 * workers):
+                        for result in pool.imap(_verification_task,
+                                                tasks[start:start + 2 * workers], chunksize=1):
+                            commit(result)
     # All paths are container paths, independent of Windows host spelling.
     (work / 'relations.list').write_text(''.join('/work/' + b + '\n' for b in state['bundles']),
                                         encoding='utf-8')
@@ -200,6 +255,8 @@ def prepare(directory, work, job):
     qnext = max(r['q'] for r in state['sources'].values()) + 1
     print(f'available raw reports={total} shards={len(paths)}; unique count is determined '
           'by CADO filtering', file=sys.stderr, flush=True)
+    print(f'prepare_seconds={time.monotonic() - began:.6f} verification_workers={workers}',
+          file=sys.stderr, flush=True)
     return total, qnext
 
 
@@ -313,7 +370,8 @@ def main(argv=None, native_options=()):
     p.add_argument('--relation-dir', type=Path, required=True)
     p.add_argument('--work-dir', type=Path, required=True)
     p.add_argument('--image', default='cado-nfs-local')
-    p.add_argument('--threads', type=int, default=os.cpu_count() or 1)
+    p.add_argument('--threads', type=int, default=os.cpu_count() or 1,
+                   help='Python verification workers and CADO threads; default: all logical CPUs')
     p.add_argument('--gpu-binary', type=Path,
                    help='continue GPU collection when filtering needs more reports')
     p.add_argument('--tiles-per-round', type=int, default=10000)
@@ -343,7 +401,7 @@ def main(argv=None, native_options=()):
             raise ValueError('polynomial differs from the existing work directory')
         if not dest.exists():
             shutil.copyfile(args.poly_file, dest)
-        total, qnext = prepare(args.relation_dir, args.work_dir, job)
+        total, qnext = prepare(args.relation_dir, args.work_dir, job, args.threads)
         if args.prepare_only:
             return 0
         # Fail before any expensive work if Docker or the image is unavailable.
@@ -376,7 +434,7 @@ def main(argv=None, native_options=()):
                 return 1
             collect(args, job, target)
             previous = total
-            total, qnext = prepare(args.relation_dir, args.work_dir, job)
+            total, qnext = prepare(args.relation_dir, args.work_dir, job, args.threads)
             if total <= previous:
                 raise RuntimeError('GPU collection produced no new reports; q range may be exhausted')
     finally:

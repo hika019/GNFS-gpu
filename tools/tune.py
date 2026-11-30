@@ -174,7 +174,7 @@ def main():
             work = args.work_dir / f'filter-lp-{lp}'
             work.mkdir()
             (work / 'job.poly').write_bytes(args.poly_file.read_bytes())
-            _, qnext = prepare(first_directory, work, actual)
+            _, qnext = prepare(first_directory, work, actual, args.threads)
             cargs = argparse.Namespace(work_dir=work, image=args.image, threads=args.threads,
                                       gpu_binary=None, filter_only=True)
             run_cado(cado_command(cargs, actual, qnext), work / 'finish.log', actual['n'])

@@ -45,4 +45,29 @@ with tempfile.TemporaryDirectory(prefix='gnfs-handoff-') as temp:
     assert len(state['sources']) > 3, 'must actually collect additional GPU tiles'
     summary = json.loads((work / 'filtering.json').read_text())
     assert summary['product_verified'] and summary['excess'] > 0
+    # Exercise real Windows spawn from the public Bazel zip, with enough shards
+    # for three independent bundles. No CADO/GPU work is needed in prepare-only.
+    fixture = root / 'parallel-rels'
+    fixture.mkdir()
+    fixture_poly = root / 'parallel.poly'
+    fixture_poly.write_text('n: 10763\nY0: -13\nY1: 2\nc0: -5\nc1: 3\nc2: -1\nc3: 5\n')
+    (fixture / 'manifest.txt').write_text(
+        'GNFS029 10763 degree=3 m=5388 Y0=-13 Y1=2 skew_log2=0 '
+        'coefficients=-5,3,-1,5, '
+        '100 300 2 64 16 4096 0 0 0 1 16 0 0 1000 4 100 0 raw-v1\n')
+    for tile in range(258):
+        (fixture / f'tile-{tile}.rels').write_text(
+            f'# GNFS-GPU tile {tile} q=0 root=0 a0=1 b0=0 a1=0 b1=1 lo=-32 j0=1 w=64 h=16\n'
+            '2,1:3,3:25\n3,1:7:2,5,d\n# Total 2 reports [0s/r, 2r/sq]\n')
+    result = subprocess.run([str(binary(a.gpu)), '10763', '--poly-file', str(fixture_poly),
+                             '--relation-dir', str(fixture), '--threads', '3', '--prepare-only'],
+                            text=True, capture_output=True, timeout=90)
+    print(result.stderr)
+    assert result.returncode == 0
+    assert 'workers=3 requested_threads=3' in result.stderr
+    imported = json.loads((root / 'parallel-rels.work/imports.json').read_text())
+    assert sum(r['count'] for r in imported['sources'].values()) == 516
+    assert len(imported['bundles']) == 3
+    assert not (root / 'parallel-rels.work/finish.lock').exists()
 print('GPU collection -> CADO filter -> block Wiedemann -> sqrt -> verified factors OK')
+print('Public CLI spawn -> parallel verification -> committed bundles OK')

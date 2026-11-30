@@ -38,7 +38,8 @@ def parse_args(argv):
     p.add_argument('--max-tiles', type=int, default=0, help='total tile limit for factorization; 0=unlimited')
     p.add_argument('--log-every', type=int, default=10,
                    help='progress every N processed tiles (default 10; 0 disables progress)')
-    p.add_argument('--threads', type=int, default=os.cpu_count() or 1)
+    p.add_argument('--threads', type=int, default=os.cpu_count() or 1,
+                   help='Python verification workers and CADO threads; default: all logical CPUs')
     p.add_argument('--cpu', action='store_true')
     p.add_argument('--plan', action='store_true')
     p.add_argument('--filter-only', action='store_true')
