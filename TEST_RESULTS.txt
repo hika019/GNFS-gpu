@@ -110,3 +110,62 @@ PASS: //:progress_e2e (1/10/off equivalence, summed counters, final 3-tile batch
 PASS: //:finish_unit (9 cases, including CLI forwarding into subsequent rounds).
 PASS: //:cpu_e2e //:advanced_gpu (including exact-audit and GPU/CPU certificates).
 Artifacts: out/logging/{benchmark.py,measurements.json,summary.json} and run logs.
+
+2026-11-30 JST: Polynomial quality and lower special-q starts (based on 330f309)
+New large full-pipeline jobs without --poly-file use bounded CADO size/root
+optimization. The best eight size candidates are root-optimized and ranked under
+common LP/area conditions, then checked for a common root, primitive pair and the
+native inert-prime witness. Search stages have external deadlines; completed
+candidates survive a timeout. Selected files and their hashes are persisted.
+Explicit polynomials, existing jobs and raw/native mode retain their selection paths.
+
+RSA-129 experiment: 19,715 size candidates, top eight plus the existing seed.
+At Bf=Bg=2^28 and area=8192*4096*250000, seed E=1.728e-6, new best E=1.706e-6.
+Neither of the top two new pairs beat the seed in GPU throughput. Seed retained.
+220-tile, three-repeat medians of unique reports / sieve second:
+  q>=750000: 4159; q>=500000: 4792; q>=250000: 5898;
+  q>=125000: 7274; q>=50000: 8457; q>=25000: 8845.
+All repeats within each variant produced identical relation hashes.
+B=3M/12M experiments did not improve unique throughput over B=6M at q>=250000;
+12M increased B-smooth yield but also changes the matrix column population.
+
+Expanded confirmation, each 2000 tiles, one run per region, same current binary,
+RSA-129 seed, B=6M, LP=2^28, 8192x4096, warm CUBIN cache, profiling disabled:
+  q>=750000: 323399 raw / 321027 unique; 74.4376 sieve seconds; 4312.70 unique/s;
+    3070 B-smooth reports; 41.2426 B-smooth/s; process 75.5346 seconds.
+  q>=25000: 729135 raw / 649722 unique; 83.1669 sieve seconds; 7812.27 unique/s;
+    7406 B-smooth reports; 89.0499 B-smooth/s; process 84.3509 seconds.
+Unique throughput: 1.81x; B-smooth throughput: 2.16x. Raw duplication grows from
+0.73% to 10.89%, already excluded from the unique-throughput comparison.
+These are DIFFERENT regions, not a same-work kernel speedup. No extrapolation
+to required total relations, full factorization time or larger RSA inputs.
+Adopted qmin=25000 for the c130 default row; explicit/resumed settings take priority.
+
+Old 3741654 raw reports archived in rels-before-quality-20261130, work state in
+rels-before-quality-20261130.work after checking the writer/container and old PID
+were gone. The stale lock was removed. The selected 2000-tile sample is now rels.
+PASS: all 729135 certificates rechecked through public --filter-only entry;
+  CADO reports exactly 649722 unique, purge 11 rows / 4229 ideals / excess -4218.
+  Insufficiency returns 1, no factors.json, no remaining finish.lock.
+PASS: //:polyselect_unit (8 tests: corrupt/truncated pairs, sign normalization,
+  commented CADO summaries, immutable cache, rejecting the top invalid witness,
+  partial completed output on timeout, CLI selection and explicit-poly forwarding).
+PASS: //:finish_unit //:progress_e2e //:advanced_gpu //:finish_e2e.
+  The small full pipeline again obtained 1000000007 * 1000000009, product verified.
+PASS (earlier this change): //:cpu_e2e //:advanced_cpu.
+PASS: native --settings on RSA-129 emits q_min=25000 without FB/GPU setup.
+Artifacts: out/quality/{selection,gpu,lowq}, adopted-filter.log; sample logs in rels.
+PASS: fresh public CLI on RSA-129 with NO --poly-file, --poly-seconds=90,
+  --threads=4, --tiles=1, --max-tiles=1. Both stages timed out cleanly (124),
+  3 completed candidates passed validation, selected Murphy E=4.356e-6 under
+  area=8192*4096*25000. Native GPU exported 298 fully checked reports; CADO
+  imported/deduplicated all 298, reported insufficiency, and the frontend stopped
+  at the requested tile cap (exit 1). No leaked finish.lock or factors.json.
+  Selection wall time 92.234s includes Docker/validation overhead beyond the
+  90s search budget. No throughput comparison is claimed for this one-tile run.
+  Artifacts: out/quality/automatic/public-cli.log and relations.work/polyselect/.
+Final area check after adopting qmin=25000: reroot-optimized the eight candidates
+plus seed with area=8192*4096*25000, Bf=Bg=2^28. Nine valid candidates; the seed
+again won (4.608e-6 vs 4.548e-6 for the best other pair). The selected coefficients
+match rels/manifest.txt exactly. Existing rsa129.poly retained; no data mismatch.
+Artifacts: out/quality/selection-q25/{selection.json,root.log}.

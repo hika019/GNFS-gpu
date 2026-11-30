@@ -25,19 +25,33 @@ py_binary(
 py_library(
     name = "cli_lib",
     srcs = ["//tools:gnfs.py"],
-    deps = [":finish_lib", "@rules_python//python/runfiles"],
+    deps = [":finish_lib", ":polyselect_lib", "@rules_python//python/runfiles"],
+)
+
+py_library(
+    name = "polyselect_lib",
+    srcs = ["//tools:polyselect.py"],
+    deps = [":finish_lib"],
 )
 
 py_binary(
     name = "gnfs",
     srcs = ["//tools:gnfs.py"],
     main = "//tools:gnfs.py",
-    deps = [":finish_lib", "@rules_python//python/runfiles"],
+    deps = [":finish_lib", ":polyselect_lib", "@rules_python//python/runfiles"],
     data = [":gnfs_native"],
     python_version = "3.12",
 )
 
 alias(name = "finish", actual = ":gnfs")
+
+py_test(
+    name = "polyselect_unit",
+    srcs = ["tests/polyselect_unit.py"],
+    main = "tests/polyselect_unit.py",
+    deps = [":polyselect_lib", ":cli_lib"],
+    python_version = "3.12",
+)
 
 py_test(
     name = "progress_e2e",

@@ -2,6 +2,8 @@
 """Collect GNFS relations and finish the factorization through one command."""
 import argparse
 import hashlib
+import json
+import math
 import os
 from pathlib import Path
 import re
@@ -9,7 +11,7 @@ import subprocess
 import sys
 
 from python.runfiles import runfiles
-from tools import finish
+from tools import finish, polyselect
 
 
 def native_binary():
@@ -21,10 +23,12 @@ def native_binary():
 
 
 def parse_args(argv):
-    p = argparse.ArgumentParser(description=__doc__, epilog=
+    p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False, epilog=
         'Other sieve options (--B, --lp, --q-min, --q-max, --audit, etc.) are forwarded.')
     p.add_argument('n', nargs='?', help='decimal integer; may be omitted when resuming with --poly-file')
     p.add_argument('--poly-file', type=Path)
+    p.add_argument('--poly-seconds', type=int, default=300,
+                   help='CADO polynomial-search budget for a new large job without --poly-file')
     p.add_argument('--relation-dir', type=Path)
     p.add_argument('--work-dir', type=Path, help='default: <relation-dir>.work')
     p.add_argument('--write-poly', type=Path)
@@ -43,8 +47,8 @@ def parse_args(argv):
     p.add_argument('--gpu-binary', type=Path, help=argparse.SUPPRESS)  # legacy finish spelling
     p.add_argument('--native', action='store_true', help=argparse.SUPPRESS)
     args, other = p.parse_known_args(argv)
-    if args.threads < 1 or args.max_tiles < 0 or args.log_every < 0 or (args.tiles is not None and args.tiles < 0):
-        p.error('threads must be positive; tiles, max-tiles and log-every must be nonnegative')
+    if args.threads < 1 or args.poly_seconds < 1 or args.max_tiles < 0 or args.log_every < 0 or (args.tiles is not None and args.tiles < 0):
+        p.error('threads and poly-seconds must be positive; tiles, max-tiles and log-every must be nonnegative')
     if args.sieve_only and (args.filter_only or args.prepare_only):
         p.error('--sieve-only cannot be combined with --filter-only/--prepare-only')
     base = Path(os.environ.get('BUILD_WORKING_DIRECTORY', os.getcwd()))
@@ -73,7 +77,8 @@ def main(argv=None):
         cmd += ['--write-poly', str(args.write_poly)]
     # Small ordinary inputs keep the native E2E; large jobs use scalable CADO
     # postprocessing. Explicit raw collection always has the same semantics.
-    native = (args.native or args.plan or args.sieve_only or
+    n = int(args.n)
+    native = (args.native or args.plan or args.sieve_only or n % 2 == 0 or math.isqrt(n) ** 2 == n or
               (int(args.n).bit_length() <= 200 and args.relation_dir is None and
                not args.filter_only and not args.prepare_only))
     if native:
@@ -103,8 +108,15 @@ def main(argv=None):
             raise ValueError('no relation manifest; run without --filter-only/--prepare-only to collect first')
         args.work_dir.mkdir(parents=True, exist_ok=True)
         if args.poly_file is None:
-            args.poly_file = args.write_poly or snapshot
-            cmd += ['--write-poly', str(args.poly_file)]
+            if n.bit_length() > 200 and '--poly' not in other:
+                settings = json.loads(subprocess.check_output([backend, args.n, *other, '--settings'], text=True))
+                args.poly_file = polyselect.select(n, args.work_dir / 'polyselect', settings, backend,
+                                                  image=args.image, threads=args.threads,
+                                                  seconds=args.poly_seconds)
+                cmd += ['--poly-file', str(args.poly_file)]
+            else:
+                args.poly_file = args.write_poly or snapshot
+                cmd += ['--write-poly', str(args.poly_file)]
         target = min(batch, args.max_tiles) if args.max_tiles else batch
         result = subprocess.run(cmd + ['--sieve-only', '--relation-dir', str(args.relation_dir),
                                        '--tiles', str(target)])

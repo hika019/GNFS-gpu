@@ -1,1 +1,1 @@
-exports_files(["nvrtc.bzl", "finish.py", "tune.py", "gnfs.py"])
+exports_files(["nvrtc.bzl", "finish.py", "tune.py", "gnfs.py", "polyselect.py"])

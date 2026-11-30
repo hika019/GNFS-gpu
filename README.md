@@ -13,7 +13,7 @@ RTX 4090 / Windows 11 / 20 スレッドでの実測。比較相手は同一マ�
 
 `tools/cado_compare.py` による集合比較で、CADO の Relation のうち本実装の探索領域内にあるもの 30749 件中 30744 件を一致して検出（取りこぼし 5 件）。差分の残りは special-q 格子基底の向きと CADO の J 自動調整による領域形状の違い。持続運転時の SM 使用率は約 93%。
 
-内部の base-m 多項式は CADO polyselect に比べ、RSA-129 で special-q あたり約 170 分の 1 の Relation しか得られない。大きな入力では `--poly-file` を使うこと（未指定時は警告を出す）。
+内部の base-m 多項式は CADO polyselect に比べ、RSA-129 で special-q あたり約 170 分の 1 の Relation しか得られない。200 bit を超える新規の通常ジョブで `--poly-file` を省略すると、Docker 内の CADO size optimization と root optimization を実行し、Murphy E で候補を選ぶ。既知の良い多項式があれば `--poly-file` で指定する。
 
 ## ビルド
 
@@ -36,7 +36,7 @@ bazel run //:gnfs -- 11438162575788886766923577997614661201021829672124236256256
   --poly-file /absolute/path/polys/rsa129.poly --relation-dir /absolute/path/rels --tiles 2000
 ```
 
-200 bit を超える入力では、B・lp・タイル形状・q の下限を CADO-NFS のパラメータファイル（lim0, lpb0, I, qmin）に合わせた既定値にする（RSA-129 では B=6M, lp=2^28, 8192×4096, q≥750000）。明示した引数が優先される。
+200 bit を超える入力では、CADO-NFS のパラメータファイル（lim0, lpb0, I, qmin）を基準に既定値を選ぶ。130桁までの行のq開始値は、RSA-129のGPU実測により25000へ変更した（B=6M, lp=2^28, 8192×4096）。明示した引数が優先される。これは各入力に対する最適値の保証ではない。
 
 ### 保存済み Relation から因子まで進める
 
@@ -73,7 +73,7 @@ RTX 4090 / Windows / 20 CPU threads、RSA-129 の同じ多項式、B=6M、lp=2^2
 
 同一領域の変更前後で raw 35335 件と関係式の SHA-256 が一致した。q の変更は別領域の比較であり、同じ関係式集合の比較ではない。B 以下の素因子だけから成る関係式は q≥750000 のサンプルで 341 件、q≥250000 で 521 件。これは品質の診断値であり、必要総件数や全工程の完走時間の保証ではない。lp=2^27 / 2^26 への縮小も実測したが、収率が落ち、サンプルの CADO purge でも十分な行列が残らなかったため既定値は変更していない。
 
-既存ジョブは同じ引数で高速化される。q の開始を変える場合は、新しい `--relation-dir` を使うこと（既存シャードの q と tile ID の対応が変わるため）。RSA-129 の新規収集では `--q-min 250000 --q-max 268435456` が今回測定した候補。元の `rels` はそのまま再開できる。
+既存ジョブの収集パラメータは manifest から復元する。q の開始を変える場合は、新しい `--relation-dir` を使うこと（既存シャードの q と tile ID の対応が変わるため）。上の比較に続く追加探索で、新規収集のq開始の既定値を25000へ更新した。
 
 自分の入力で再計測するには `//:tune` を使う。N と設定を参照ジョブの manifest から復元し、参照データを変更せず別ディレクトリに収集する。
 
@@ -84,11 +84,30 @@ bazel run //:tune -- --binary C:/Users/hikar/develop/GNFS-gpu/bazel-bin/gnfs.exe
 
 `--baseline-binary` で旧バイナリを指定すると、同じ領域の内容一致も検査する。`--filter` を付けると CADO の実際の purge 結果を記録する（Docker が必要）。`measurements.json` に各実行、`summary.json` に中央値を保存する。large-prime の統計は重複座標と偶数乗を除き、代数側では素数と根の組を別の列として数える。singleton の比率は **cascade purge 前** の診断値であり、CADO の excess の代用ではない。再測定には新しい work-dir を指定する。
 
+### 多項式と低いq範囲の追加比較
+
+同じRSA-129について、約19,700件のサイズ候補から上位8件と既存多項式を CADO root optimization に渡した。lp=2^28、area=8192×4096×250000 の同条件で、既存の Murphy E は1.728e-6、新候補の最高値は1.706e-6。新候補の上位2件もGPU実測で既存の収集速度を超えなかったため、`polys/rsa129.poly` は変更していない。これは探索した候補内での比較であり、大域的な最適性を示さない。
+
+採用したq開始値25000に合わせたarea=8192×4096×25000でも再最適化した。9候補の最高値は既存と同じ係数の4.608e-6、別の係数の最高値は4.548e-6であり、多項式を維持した。異なるarea同士のMurphy Eは直接比較しない。
+
+続いてq開始値25000 / 50000 / 125000 / 250000 / 500000 / 750000を比較した。220タイル・3回の中央値では、750000の一意な関係式4159件/秒に対し25000は8845件/秒だった。最良だった25000と従来の750000を、2,000タイルへ広げて確認した結果が次の表。B=6M、lp=2^28、同じ多項式・バイナリ・8192×4096、CUBIN暖機済み、各1回。時間は篩・ホスト検証・ファイル保存の区間で、因子基底準備とBazel起動を含まない。
+
+|q開始|raw|一意な関係式|篩区間|一意な関係式/秒|B-smooth/秒|
+|---:|---:|---:|---:|---:|---:|
+|750000|323399|321027|74.438 s|4313|41.24|
+|25000（新既定値）|729135|649722|83.167 s|7812|89.05|
+
+一意な関係式/秒は1.81倍、追加のlarge primeを含まない B-smooth 関係式/秒は2.16倍。低いq範囲の重複率は約10.89%（従来約0.73%）であり、重複を除いた速度で比較した。B-smoothの件数は3070→7406。異なる探索領域の収率比較であり、カーネル単体の高速化ではない。必要な総関係式数・最終行列の大きさ・RSA-129全体の完走時間は未確認。qが進むと収率も変わるため、この倍率を全収集期間に適用できない。
+
+Bを3M / 12Mに変える試験も行った。12MではB-smooth/秒は増えたが、一意な関係式/秒は6Mより低下し、因子基底の列数も増えるため採用しなかった。多項式選択の記録は `out/quality/selection/`、反復比較は `out/quality/gpu/` と `out/quality/lowq/` に保存する。採用した2,000タイルは `rels/`、従来の3,741,654 raw reportsと後処理状態は `rels-before-quality-20261130/` と `rels-before-quality-20261130.work/` に退避した。
+
 ## 多項式と入力
 
 N は十進任意精度整数。`--degree` は 3 以上。200 bit 以下の既定値は小さな入力向けのヒューリスティック。B/q を省略すると special-q を `[qmin, lp]` の範囲で走査する（qmin は上記の表、表外では `max(2,B/2)`）。`--auto-q` は B を指定した場合にも有効。`--q 0` は通常格子。
 
-内部選択では大入力に対し balanced base-m 候補を生成し、係数のサイズと小素数の affine root count からなる近似スコアで順位付けする。`--poly-keep` は評価する既約性証人付き候補数、`--poly-attempts` と `--poly-primes` は探索予算。これは Kleinjung polyselect や正確な Murphy E ではない。
+通常モードの大入力では、`--poly-seconds`（既定300秒）を size optimization に40%、root optimization に60%割り当てる。CADO のサイズ別パラメータを参照し、サイズ評価の上位8候補を root optimization に渡す。外部の `timeout` で探索時間を制限し、完了済みの候補から選択する。共通根の合同式・primitive 条件を Python とネイティブ側で検査し、ネイティブの inert prime witness が得られる候補を使用する。時間が短く有効候補がなければエラーにする。探索予算に Docker 起動・ログ解析・検証の時間は含まない。候補・スコア・CADO revision・入力設定・ログのハッシュは `<work-dir>/polyselect/selection.json` に保存し、再開時は選んだ多項式を使う。Murphy E は期待収率の指標であり、GPU速度や最少の必要関係式数を保証しない。
+
+`--sieve-only`、`--plan`、明示的な `--poly` とネイティブの入口では従来の内部選択を使う。大入力に対し balanced base-m 候補を生成し、係数のサイズと小素数の affine root count からなる近似スコアで順位付けする。`--poly-keep` は評価する既約性証人付き候補数、`--poly-attempts` と `--poly-primes` は内部探索予算。内部の評価は Murphy E ではない。raw 収集と計画表示では良い `--poly-file` を指定する。
 
 CADO-NFS の classic `n:`, `Y0:`, `Y1:`, `c0:` ... `cd:`, `skew:` ファイルを読み込める。`--poly-file` で指定し、共通根の合同式と primitive polynomial を検証する。`poly0`/`poly1` 形式は未対応。スキューは最も近い 2 の冪へ丸め、special-q 格子の Gauss reduction に利用する。`--write-poly` で内部選択多項式を同形式で保存する。ファイル指定には絶対パスを推奨（Bazel run の作業ディレクトリ対策）。`polys/rsa129.poly` は CADO polyselect（params.c130 既定値, 801 s）の出力。
 
@@ -158,7 +177,7 @@ python tools/cado_compare.py --poly polys/rsa129.poly --ours rels --cado polys/l
 |`--q`, `--q-min`, `--q-max`, `--q-tiles`|special-q/root ごとの探索|
 |`--power`, `--slack`, `--all`|Hensel lift 上限、候補閾値余裕、閾値無視|
 |`--rho`, `--curves`, `--ecm-b1`, `--ecm-b2`|残余因数分解予算|
-|`--degree`, `--poly-file`, `--write-poly`, `--poly-keep`|多項式選択/入出力|
+|`--degree`, `--poly-file`, `--write-poly`, `--poly-keep`, `--poly-seconds`|多項式選択/入出力。poly-seconds は通常モードの大入力の CADO 探索予算|
 |`--la-every`, `--dependencies`, `--chars`|ネイティブ LA 関連|
 |`--sieve-only`, `--relation-dir`, `--checkpoint`|永続化と再開|
 |`--audit`, `--exact-audit`, `--cpu`, `--plan`|照合、CPU、探索計画|
@@ -169,7 +188,7 @@ python tools/cado_compare.py --poly polys/rsa129.poly --ours rels --cado polys/l
 
 - CADO の [params.c130](https://github.com/cado-nfs/cado-nfs/blob/master/parameters/factor/params.c130) の `rels_wanted=30000000` は収集目標であり、RSA-129 に数学的に必要な固定件数ではない。lim0=6M / lim1=7.5M、lpb0=28 / lpb1=29 に対する設定で、本実装の対称上限と条件も異なる。必要量は重複と singleton 除去後の excess で判断する。ネイティブ filtering / LA / sqrt はこの規模に不向きであり、`//:gnfs` は大規模後処理に CADO-NFS を利用する。raw rels/s から LA・平方根を含む完走時間は予測できない。
 - N に固定桁数上限はない。ただし factor base / lp / q / prime power は uint32、座標は int64、タイル点数は scan 添字範囲、GPU ノルムは 64 limb（2048 bit）までに制限される。
-- 本格的な Kleinjung/Murphy E 多項式選択、side 別の lim/lpb/mfb、CADO の J 自動調整、最適化 ECM Stage 2、一般の number field sqrt、プロセス内 multi-GPU は未実装。
+- Kleinjung/Murphy E 多項式選択は Docker 内の CADO-NFS を利用する。ネイティブでの同等実装、side 別の lim/lpb/mfb、CADO の J 自動調整、最適化 ECM Stage 2、一般の number field sqrt、プロセス内 multi-GPU は未実装。
 - 大入力を受理してノルムを計算できることと、十分な Relation が集まり因数分解に成功することは別。既知の因子を参照するコードはない。
 - 添付の Lean 証明は `proofs/` に保持。floor-sum、Montgomery、非モニック平方根、履歴 DAG、現在の GPU ふるいに Lean 検証はない。CPU の differential test は形式証明ではない。
 
