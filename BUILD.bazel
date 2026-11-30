@@ -4,7 +4,16 @@ load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
 py_library(
     name = "finish_lib",
     srcs = ["//tools:finish.py"],
+    deps = [":msieve_lib"],
 )
+
+py_library(
+    name = "msieve_lib",
+    srcs = ["//tools:msieve.py"],
+    deps = ["@rules_python//python/runfiles"],
+)
+
+alias(name = "msieve", actual = "@msieve//:msieve")
 
 py_library(
     name = "tune_lib",
@@ -39,7 +48,7 @@ py_binary(
     srcs = ["//tools:gnfs.py"],
     main = "//tools:gnfs.py",
     deps = [":finish_lib", ":polyselect_lib", "@rules_python//python/runfiles"],
-    data = [":gnfs_native"],
+    data = [":gnfs_native", ":msieve"],
     python_version = "3.12",
 )
 
@@ -78,7 +87,7 @@ py_test(
     deps = [":finish_lib", "@rules_python//python/runfiles"],
     args = ["$(rlocationpath :gnfs_cpu)", "$(rlocationpath :gnfs)"],
     data = [":gnfs_cpu", ":gnfs"],
-    tags = ["manual", "requires-gpu", "requires-docker", "no-remote-exec", "no-cache"],
+    tags = ["manual", "requires-gpu", "no-remote-exec", "no-cache"],
     size = "large",
     timeout = "long",
     python_version = "3.12",

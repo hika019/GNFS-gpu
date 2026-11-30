@@ -1,0 +1,22 @@
+diff --git a/autoconf/private/common/file_util.h b/autoconf/private/common/file_util.h
+--- a/autoconf/private/common/file_util.h
++++ b/autoconf/private/common/file_util.h
+@@ -36,1 +36,1 @@
+-    return std::ifstream(to_extended_length_path(path));
++    return std::ifstream(to_extended_length_path(path).c_str());
+@@ -51,1 +51,1 @@
+-    return std::ofstream(to_extended_length_path(path));
++    return std::ofstream(to_extended_length_path(path).c_str());
+diff --git a/autoconf/private/checker/debug_logger.h b/autoconf/private/checker/debug_logger.h
+--- a/autoconf/private/checker/debug_logger.h
++++ b/autoconf/private/checker/debug_logger.h
+@@ -1,0 +1,1 @@
++#include <iterator>
+diff --git a/autoconf/private/checker/compilation.cc b/autoconf/private/checker/compilation.cc
+--- a/autoconf/private/checker/compilation.cc
++++ b/autoconf/private/checker/compilation.cc
+@@ -128,1 +128,3 @@
+-            cmd_str << get_short_path(cmd[i]);
++            std::string program = cmd[i];
++            std::replace(program.begin(), program.end(), '/', '\\');
++            cmd_str << get_short_path(program);

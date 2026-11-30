@@ -1,0 +1,8 @@
+exports_files(["msieve.BUILD.bazel", "msieve_portability.patch", "autoconf_windows.patch"])
+
+cc_library(
+    name = "win_pthreads",
+    hdrs = ["wincompat/pthread.h"],
+    includes = ["wincompat"],
+    visibility = ["//visibility:public"],
+)

@@ -5,6 +5,24 @@ bazel_dep(name = "llvm", version = "0.8.22")
 register_toolchains("@llvm//toolchain:all")
 bazel_dep(name = "boost.multiprecision", version = "1.90.0.bcr.1")
 bazel_dep(name = "rules_python", version = "1.9.3")
+bazel_dep(name = "gmp", version = "6.3.0.bcr.2")
+bazel_dep(name = "zlib", version = "1.3.1.bcr.9")
+single_version_override(
+    module_name = "rules_cc_autoconf",
+    patches = ["//third_party:autoconf_windows.patch"],
+    patch_strip = 1,
+)
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+http_archive(
+    name = "msieve",
+    type = "zip",
+    urls = ["https://codeload.github.com/azet/msieve/zip/c1e7422a3aa51bb0d20206d39dd10bdc973cffc5"],
+    sha256 = "e19b71b2281430ad6cc49bde3d6e657324b57fe135c65ffda589c0075431a83a",
+    strip_prefix = "msieve-c1e7422a3aa51bb0d20206d39dd10bdc973cffc5",
+    build_file = "//third_party:msieve.BUILD.bazel",
+    patches = ["//third_party:msieve_portability.patch"],
+    patch_args = ["-p1"],
+)
 nvrtc = use_repo_rule("//tools:nvrtc.bzl", "nvrtc_repository")
 nvrtc(name = "nvrtc13")
 python = use_extension("@rules_python//python/extensions:python.bzl", "python")

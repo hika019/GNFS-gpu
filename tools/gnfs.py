@@ -11,7 +11,7 @@ import subprocess
 import sys
 
 from python.runfiles import runfiles
-from tools import finish, polyselect
+from tools import finish, polyselect, msieve
 
 
 def native_binary():
@@ -28,7 +28,7 @@ def parse_args(argv):
     p.add_argument('n', nargs='?', help='decimal integer; may be omitted when resuming with --poly-file')
     p.add_argument('--poly-file', type=Path)
     p.add_argument('--poly-seconds', type=int, default=300,
-                   help='CADO polynomial-search budget for a new large job without --poly-file')
+                   help='native polynomial-search budget for a new large job without --poly-file')
     p.add_argument('--relation-dir', type=Path)
     p.add_argument('--work-dir', type=Path, help='default: <relation-dir>.work')
     p.add_argument('--write-poly', type=Path)
@@ -39,21 +39,22 @@ def parse_args(argv):
     p.add_argument('--log-every', type=int, default=10,
                    help='progress every N processed tiles (default 10; 0 disables progress)')
     p.add_argument('--threads', type=int, default=os.cpu_count() or 1,
-                   help='Python verification workers and CADO threads; default: all logical CPUs')
+                   help='Python verification workers and backend threads; default: all logical CPUs')
     p.add_argument('--cpu', action='store_true')
     p.add_argument('--plan', action='store_true')
     p.add_argument('--filter-only', action='store_true')
     p.add_argument('--prepare-only', action='store_true')
-    p.add_argument('--image', default='cado-nfs-local')
+    p.add_argument('--msieve-binary', type=Path)
+    p.add_argument('--filter-memory-mb', type=int, default=0)
     p.add_argument('--gpu-binary', type=Path, help=argparse.SUPPRESS)  # legacy finish spelling
     p.add_argument('--native', action='store_true', help=argparse.SUPPRESS)
     args, other = p.parse_known_args(argv)
-    if args.threads < 1 or args.poly_seconds < 1 or args.max_tiles < 0 or args.log_every < 0 or (args.tiles is not None and args.tiles < 0):
+    if args.filter_memory_mb < 0 or args.threads < 1 or args.poly_seconds < 1 or args.max_tiles < 0 or args.log_every < 0 or (args.tiles is not None and args.tiles < 0):
         p.error('threads and poly-seconds must be positive; tiles, max-tiles and log-every must be nonnegative')
     if args.sieve_only and (args.filter_only or args.prepare_only):
         p.error('--sieve-only cannot be combined with --filter-only/--prepare-only')
     base = Path(os.environ.get('BUILD_WORKING_DIRECTORY', os.getcwd()))
-    for key in ('poly_file', 'relation_dir', 'work_dir', 'write_poly', 'gpu_binary'):
+    for key in ('poly_file', 'relation_dir', 'work_dir', 'write_poly', 'gpu_binary', 'msieve_binary'):
         value = getattr(args, key)
         if value is not None:
             setattr(args, key, (value if value.is_absolute() else base / value).resolve())
@@ -93,6 +94,8 @@ def main(argv=None):
             cmd += ['--tiles', str(args.tiles)]
         return subprocess.run(cmd).returncode
 
+    if not args.prepare_only:
+        args.msieve_binary = msieve.binary(args.msieve_binary)
     if args.relation_dir is None:
         key = hashlib.sha256(args.n.encode()).hexdigest()[:12]
         args.relation_dir = base / 'out' / ('gnfs-' + key) / 'relations'
@@ -112,7 +115,7 @@ def main(argv=None):
             if n.bit_length() > 200 and '--poly' not in other:
                 settings = json.loads(subprocess.check_output([backend, args.n, *other, '--settings'], text=True))
                 args.poly_file = polyselect.select(n, args.work_dir / 'polyselect', settings, backend,
-                                                  image=args.image, threads=args.threads,
+                                                  msieve_binary=args.msieve_binary, threads=args.threads,
                                                   seconds=args.poly_seconds)
                 cmd += ['--poly-file', str(args.poly_file)]
             else:
@@ -139,8 +142,11 @@ def main(argv=None):
                                    relation_dir=args.relation_dir, native_options=native_options)
         finish.collect(check, job, 1)
     opts = ['--poly-file', str(args.poly_file), '--relation-dir', str(args.relation_dir),
-            '--work-dir', str(args.work_dir), '--threads', str(args.threads), '--image', args.image,
+            '--work-dir', str(args.work_dir), '--threads', str(args.threads),
+            '--filter-memory-mb', str(args.filter_memory_mb),
             '--tiles-per-round', str(batch), '--max-tiles', str(args.max_tiles)]
+    if args.msieve_binary:
+        opts += ['--msieve-binary', str(args.msieve_binary)]
     if args.filter_only:
         opts.append('--filter-only')
     elif args.prepare_only:

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Finish GNFS-GPU raw shards with CADO filtering, block Wiedemann and sqrt.
 
-Requires the image built by tools/cado/Dockerfile. With --gpu-binary, collect
+Uses the bundled native Msieve backend. With --gpu-binary, collect
 additional GPU tiles only when CADO filtering actually needs more relations.
 Without it, CADO's CPU siever supplies any missing relations. No known factors
 are used. All paths passed to this tool may be absolute (recommended with Bazel).
@@ -21,7 +21,9 @@ import subprocess
 import sys
 import tempfile
 import time
-import uuid
+
+
+from tools import msieve
 
 
 FIELDS = ('B lp k width height power q q_min q_max q_tiles chars slack all '
@@ -248,101 +250,26 @@ def prepare(directory, work, job, threads=None):
                         for result in pool.imap(_verification_task,
                                                 tasks[start:start + 2 * workers], chunksize=1):
                             commit(result)
-    # All paths are container paths, independent of Windows host spelling.
-    (work / 'relations.list').write_text(''.join('/work/' + b + '\n' for b in state['bundles']),
+    (work / 'relations.list').write_text(''.join(str((work / b).resolve()) + '\n' for b in state['bundles']),
                                         encoding='utf-8')
     total = sum(r['count'] for r in state['sources'].values())
     qnext = max(r['q'] for r in state['sources'].values()) + 1
     print(f'available raw reports={total} shards={len(paths)}; unique count is determined '
-          'by CADO filtering', file=sys.stderr, flush=True)
+          'by backend filtering', file=sys.stderr, flush=True)
     print(f'prepare_seconds={time.monotonic() - began:.6f} verification_workers={workers}',
           file=sys.stderr, flush=True)
     return total, qnext
 
 
-def cado_command(args, job, qnext):
-    # Match the actual symmetric export bounds, rather than silently using c130's
-    # different side-1 parameters. CADO can still append compatible relations.
-    lpb = (job['lp'] - 1).bit_length()
-    cmd = ['docker', 'run', '--rm', '--name', 'gnfs-finish-' + uuid.uuid4().hex[:12],
-           '--hostname', 'buildkitsandbox',
-           '--mount', f'type=bind,source={args.work_dir},target=/work',
-           args.image, '/cado/cado-nfs.py', '--nfs', '--no-colors',
-           '-t', str(args.threads)]
-    if len(str(job['n'])) < 30:
-        cmd += ['--parameters', '/cado/parameters/factor/params.c30']
-    if args.gpu_binary or args.filter_only:
-        cmd += ['--server']
-    cmd += [str(job['n']),
-           'tasks.workdir=/work/cado', 'tasks.name=gnfs',
-           'tasks.polyselect.import=/work/job.poly',
-           'tasks.sieve.import=@/work/relations.list',
-           'tasks.sieve.rels_wanted=1', f'tasks.qmin={qnext}',
-           f'tasks.lim0={job["B"]}', f'tasks.lim1={job["B"]}',
-           f'tasks.lpb0={lpb}', f'tasks.lpb1={lpb}',
-           f'tasks.sieve.mfb0={lpb * job["k"]}',
-           f'tasks.sieve.mfb1={lpb * job["k"]}',
-           'tasks.filter.add_ratio=0.10']
-    if args.gpu_binary or args.filter_only:
-        # No CPU sieve jobs: CADO attempts filtering on available reports, then
-        # requests more if necessary. qmax=qmin makes that request return failure.
-        cmd += [f'tasks.sieve.qmax={qnext}']
-    else:
-        # Explicit parameter files (including the small-input c30 fallback) do
-        # not automatically start local clients. Never leave CPU mode waiting
-        # forever on a work queue without any workers.
-        cmd += ['slaves.hostnames=localhost']
-    return cmd
+def relation_target(job):
+    """Initial relation budget, independent of factorization success."""
+    lp = job['lp']
+    return int(0.81 * 2 * lp / math.log(lp))
 
 
-def run_cado(cmd, logfile, n):
-    print('running CADO filtering / linear algebra / sqrt', file=sys.stderr, flush=True)
-    factors, needs_more, summary = None, False, {}
-    with logfile.open('w', encoding='utf-8') as log:
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, encoding='utf-8', errors='replace')
-        try:
-            for line in proc.stdout:
-                log.write(line)
-                log.flush()
-                print(line, end='', file=sys.stderr, flush=True)
-                if ' -- sieving has failed' in line and 'Could not reach target' in line:
-                    needs_more = True
-                m = re.search(r'Total number of relations: (\d+)', line)
-                if m:
-                    summary['cado_raw_reports'] = int(m[1])
-                m = re.search(r'(\d+) unique relations remain in total', line)
-                if m:
-                    summary['unique_relations'] = int(m[1])
-                m = re.search(r'After purge, (\d+) relations with (\d+) primes remain.* '
-                              r'excess (-?\d+)', line)
-                if m:
-                    summary.update(purged_relations=int(m[1]), purged_ideals=int(m[2]),
-                                   excess=int(m[3]))
-                if re.fullmatch(r'\s*\d+(?:\s+\d+)+\s*', line):
-                    values = list(map(int, line.split()))
-                    if all(1 < f < n for f in values) and math.prod(values) == n:
-                        factors = values
-            rc = proc.wait()
-        except BaseException:
-            if '--name' in cmd:
-                # Terminating only the Docker client can leave the writer alive.
-                # Stop this invocation's uniquely named container before unlock.
-                subprocess.run(['docker', 'stop', '-t', '10', cmd[cmd.index('--name') + 1]],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                               timeout=30, check=False)
-            proc.terminate()
-            proc.wait()
-            raise
-    summary.update(cado_exit_code=rc, needs_more_relations=needs_more,
-                   product_verified=bool(rc == 0 and factors))
-    atomic_json(logfile.with_name('filtering.json'), summary)
-    # A successful early stop or an imported relation count is not factorization.
-    if rc == 0 and factors:
-        return factors, False
-    if needs_more and rc != 0:
-        return None, True
-    raise RuntimeError(f'CADO exited {rc} without verified factors; see {logfile}')
+def next_tile_index(work):
+    inventory = json.loads((work / 'imports.json').read_text())
+    return max((int(Path(s).stem.split('-')[1]) for s in inventory['sources']), default=-1) + 1
 
 
 def collect(args, job, target):
@@ -369,9 +296,10 @@ def main(argv=None, native_options=()):
     p.add_argument('--poly-file', type=Path, required=True)
     p.add_argument('--relation-dir', type=Path, required=True)
     p.add_argument('--work-dir', type=Path, required=True)
-    p.add_argument('--image', default='cado-nfs-local')
+    p.add_argument('--msieve-binary', type=Path)
+    p.add_argument('--filter-memory-mb', type=int, default=0)
     p.add_argument('--threads', type=int, default=os.cpu_count() or 1,
-                   help='Python verification workers and CADO threads; default: all logical CPUs')
+                   help='Python verification workers and backend threads; default: all logical CPUs')
     p.add_argument('--gpu-binary', type=Path,
                    help='continue GPU collection when filtering needs more reports')
     p.add_argument('--tiles-per-round', type=int, default=10000)
@@ -380,14 +308,15 @@ def main(argv=None, native_options=()):
     p.add_argument('--prepare-only', action='store_true')
     args = p.parse_args(argv)
     args.native_options = list(native_options)
-    if args.threads < 1 or args.tiles_per_round < 1 or args.max_tiles < 0:
+    if args.threads < 1 or args.tiles_per_round < 1 or args.max_tiles < 0 or args.filter_memory_mb < 0:
         p.error('threads and tiles-per-round must be positive; max-tiles must be >=0')
     if args.filter_only and args.gpu_binary:
         p.error('--filter-only and --gpu-binary are mutually exclusive')
-    for key in ('poly_file', 'relation_dir', 'work_dir', 'gpu_binary'):
+    for key in ('poly_file', 'relation_dir', 'work_dir', 'gpu_binary', 'msieve_binary'):
         value = getattr(args, key)
         if value is not None:
             setattr(args, key, value.resolve())
+    executable = None if args.prepare_only else msieve.binary(args.msieve_binary)
     args.work_dir.mkdir(parents=True, exist_ok=True)
     lock = args.work_dir / 'finish.lock'
     # Keep work and imports immutable to other instances throughout CADO's run.
@@ -404,28 +333,45 @@ def main(argv=None, native_options=()):
         total, qnext = prepare(args.relation_dir, args.work_dir, job, args.threads)
         if args.prepare_only:
             return 0
-        # Fail before any expensive work if Docker or the image is unavailable.
-        image_id = subprocess.check_output(
-            ['docker', 'image', 'inspect', '--format', '{{.Id}}', args.image], text=True).strip()
+        msieve.preflight(job['n'], job['degree'])
+        # Initial collection estimate; filtering determines actual sufficiency.
+        wanted = relation_target(job)
+        print(f'relation target={wanted} (0.81 * 2 * lp/ln(lp), lp={job["lp"]}); '
+              f'available raw reports={total}', file=sys.stderr, flush=True)
+        while args.gpu_binary and total < wanted:
+            next_tile = next_tile_index(args.work_dir)
+            per_tile = total / next_tile if next_tile and total else 0
+            # Yield per tile falls slowly with q; the loop re-estimates after each batch.
+            need = math.ceil((wanted - total) / per_tile) if per_tile else args.tiles_per_round
+            target = next_tile + max(1, need)
+            if args.max_tiles:
+                target = min(target, args.max_tiles)
+            if target <= next_tile:
+                break
+            collect(args, job, target)
+            previous = total
+            total, qnext = prepare(args.relation_dir, args.work_dir, job, args.threads)
+            if total <= previous:
+                raise RuntimeError('GPU collection produced no new reports; q range may be exhausted')
         while True:
-            factors, needs_more = run_cado(cado_command(args, job, qnext),
-                                           args.work_dir / 'finish.log', job['n'])
+            factors, needs_more = msieve.postprocess(args.work_dir, job, executable,
+                                                    args.threads, args.filter_memory_mb)
             if factors:
                 atomic_json(args.work_dir / 'factors.json', {
                     'n': str(job['n']), 'factors': list(map(str, factors)),
-                    'product_verified': True, 'source': 'CADO-NFS computation',
-                    'cado_image_id': image_id, 'imported_raw_reports': total,
+                    'product_verified': True, 'source': 'Native Msieve computation',
+                    'msieve_revision': msieve.REVISION,
+                    'msieve_sha256': hashlib.sha256(executable.read_bytes()).hexdigest(), 'imported_raw_reports': total,
                     'manifest_sha256': hashlib.sha256(job['manifest'].encode()).hexdigest(),
                     'wall_seconds': time.monotonic() - started})
                 print('factor ' + ' '.join(map(str, factors)), flush=True)
                 return 0
             if not needs_more:
-                raise RuntimeError('unexpected CADO state')
+                raise RuntimeError('unexpected backend state')
             if not args.gpu_binary:
                 print('insufficient relations after filtering; no factors found', file=sys.stderr)
                 return 1
-            inventory = json.loads((args.work_dir / 'imports.json').read_text())
-            next_tile = max(int(Path(s).stem.split('-')[1]) for s in inventory['sources']) + 1
+            next_tile = next_tile_index(args.work_dir)
             target = next_tile + args.tiles_per_round
             if args.max_tiles:
                 target = min(target, args.max_tiles)

@@ -17,11 +17,12 @@ import statistics
 import subprocess
 import sys
 import time
+from tools import msieve
 
 if __package__:
-    from .finish import FIELDS, atomic_json, cado_command, prepare, read_job, run_cado
+    from .finish import FIELDS, atomic_json, prepare, read_job
 else:
-    from finish import FIELDS, atomic_json, cado_command, prepare, read_job, run_cado
+    from finish import FIELDS, atomic_json, prepare, read_job
 
 
 def relation_stats(directory, bound):
@@ -112,7 +113,7 @@ def main():
     p.add_argument('--q-max', type=int)
     p.add_argument('--lp-values', type=int, nargs='+', help='defaults: current lp, lp/2, lp/4')
     p.add_argument('--filter', action='store_true', help='also measure real CADO purge for each bound')
-    p.add_argument('--image', default='cado-nfs-local')
+    p.add_argument('--msieve-binary', type=Path)
     p.add_argument('--threads', type=int, default=os.cpu_count() or 1)
     args = p.parse_args()
     if min(args.tiles, args.repeat, args.threads) < 1:
@@ -175,10 +176,8 @@ def main():
             work.mkdir()
             (work / 'job.poly').write_bytes(args.poly_file.read_bytes())
             _, qnext = prepare(first_directory, work, actual, args.threads)
-            cargs = argparse.Namespace(work_dir=work, image=args.image, threads=args.threads,
-                                      gpu_binary=None, filter_only=True)
-            run_cado(cado_command(cargs, actual, qnext), work / 'finish.log', actual['n'])
-            summaries[-len(variants)]['cado_filter'] = json.loads((work / 'filtering.json').read_text())
+            msieve.postprocess(work, actual, msieve.binary(args.msieve_binary), args.threads)
+            summaries[-len(variants)]['native_filter'] = json.loads((work / 'filtering.json').read_text())
         atomic_json(args.work_dir / 'summary.json', summaries)
     print(f'results: {args.work_dir / "summary.json"}', flush=True)
     return 0

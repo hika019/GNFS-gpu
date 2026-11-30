@@ -7,9 +7,9 @@ import re
 import subprocess
 import sys
 import time
-import uuid
 
 from .finish import atomic_json
+from . import msieve
 
 
 def validate(poly, n):
@@ -88,109 +88,69 @@ def render(poly):
     return ''.join(f'{key}: {poly[key]}\n' for key in keys)
 
 
-def cado_command(image, work, *command):
-    return ['docker', 'run', '--rm', '--name', 'gnfs-poly-' + uuid.uuid4().hex[:12],
-            '--hostname', 'buildkitsandbox', '--mount', f'type=bind,source={work},target=/work',
-            image, *map(str, command)]
+def parse_msieve_candidates(text, n):
+    blocks = re.split(r'(?m)^# norm ', text)
+    candidates = []
+    for block in blocks[1:]:
+        score = re.search(r' alpha [-+\d.eE]+ e ([-+\d.eE]+)', block.splitlines()[0])
+        classic = f'n: {n}\n' + '\n'.join(block.splitlines()[1:])
+        parsed = parse_candidates(classic, n)
+        for poly in parsed:
+            poly['murphy_E'] = float(score[1]) if score else 0.0
+            candidates.append(poly)
+    return candidates
 
 
-def stage(image, work, binary, options, seconds, logfile):
-    # CADO's -maxtime is not a reliable hard deadline for all builds. Enforce
-    # an external deadline, and line-buffer completed candidates for recovery.
-    command = cado_command(image, work, 'timeout', '--kill-after=5', seconds, 'stdbuf', '-oL', '-eL',
-                           '/cado/build/buildkitsandbox/polyselect/' + binary, *options)
-    print(f'polyselect: {binary}, budget={seconds}s, log={logfile}', file=sys.stderr, flush=True)
-    with logfile.open('w', encoding='utf-8') as log:
-        process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
-        try:
-            rc = process.wait()
-        except BaseException:
-            subprocess.run(['docker', 'stop', '-t', '5', command[command.index('--name') + 1]],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
-            process.wait()
-            raise
-    if rc not in (0, 124, 137):
-        raise RuntimeError(f'{binary} exited {rc}; see {logfile}')
-    return rc
-
-
-def parameters(n, image):
-    image_id = subprocess.check_output(
-        ['docker', 'image', 'inspect', '--format', '{{.Id}}', image], text=True).strip()
-    script = r'''
-import json,re,subprocess,sys
-from pathlib import Path
-digits=len(sys.argv[1])
-files=[p for p in Path('/cado/parameters/factor').glob('params.c*') if re.fullmatch(r'params\.c\d+',p.name)]
-path=min(files,key=lambda p:(abs(int(p.name[8:])-digits),int(p.name[8:])<digits))
-values={}
-for line in path.read_text().splitlines():
- line=line.split('#',1)[0]
- if '=' in line:
-  key,value=map(str.strip,line.split('=',1)); values[key]=value
-print(json.dumps(dict(file=str(path),values=values,revision=subprocess.check_output(['git','-C','/cado','rev-parse','HEAD'],text=True).strip())))
-'''
-    metadata = json.loads(subprocess.check_output(
-        ['docker', 'run', '--rm', image, 'python3', '-c', script, str(n)], text=True))
-    metadata['image_id'] = image_id
-    return metadata
-
-
-def select(n, work, settings, backend, image='cado-nfs-local', threads=1, seconds=300,
-           seed=None, reuse_size_log=None, p_override=None):
-    """Return the highest-scoring validated candidate under common E conditions.
-
-    Every candidate is checked by the native irreducibility witness before use.
-    Actual GPU throughput must still be benchmarked when replacing a saved pair.
-    """
+def select(n, work, settings, backend, msieve_binary=None, threads=1, seconds=300):
+    """Search with the bundled native backend; recover complete timed-out output."""
+    msieve.preflight(n, settings['degree'])
+    if not 4 <= settings['degree'] <= 6:
+        raise ValueError('native polynomial search supports degree 4..6; import another pair with --poly-file')
     work = Path(work).resolve()
     work.mkdir(parents=True, exist_ok=True)
-    if (work / 'selection.json').exists():
-        saved = json.loads((work / 'selection.json').read_text())
+    cache = work / 'selection.json'
+    if cache.exists():
+        saved = json.loads(cache.read_text())
         if saved['n'] != str(n) or saved['settings'] != settings:
             raise ValueError('polynomial selection cache belongs to different N/settings')
-        candidate = work / saved['selected']
-        if hashlib.sha256(candidate.read_bytes()).hexdigest() != saved['selected_sha256']:
+        path = work / saved['selected']
+        if hashlib.sha256(path.read_bytes()).hexdigest() != saved['selected_sha256']:
             raise ValueError('saved polynomial selection was modified')
-        return candidate
+        return path
+    executable = msieve.binary(msieve_binary)
     began = time.monotonic()
-    metadata = parameters(n, image)
-    values = metadata['values']
-    def number(key, default):
-        from decimal import Decimal
-        return int(Decimal(values.get('tasks.polyselect.' + key, str(default))))
-    size_log = work / 'size.log'
-    if reuse_size_log:
-        size_log.write_bytes(Path(reuse_size_log).read_bytes())
-        size_rc = None
-    else:
-        size_rc = stage(image, work, 'polyselect', [
-            '-n', n, '-degree', settings['degree'], '-P', p_override or number('P', 65000),
-            '-admin', number('admin', 0), '-admax', number('admax', 38000),
-            '-incr', number('incr', 210), '-nq', number('nq', 78125), '-t', threads],
-            max(1, seconds * 2 // 5), size_log)
-    raw = parse_candidates(size_log.read_text(encoding='utf-8', errors='replace'), n)
-    raw = sorted((p for p in raw if p['exp_E'] is not None), key=lambda p: p['exp_E'])[:8]
-    inputs = []
-    if seed:
-        inputs += parse_candidates(Path(seed).read_text(encoding='utf-8'), n)
-    inputs += raw
-    if not inputs:
-        raise RuntimeError(f'no valid size-optimized polynomial; increase --poly-seconds (see {size_log})')
-    (work / 'root-input.poly').write_text('\n'.join(render(p) for p in inputs), encoding='utf-8')
-    area = settings['width'] * settings['height'] * (settings.get('q') or settings['q_min'] or 1)
-    root_log = work / 'root.log'
-    root_rc = stage(image, work, 'polyselect_ropt', [
-        '-inputpolys', '/work/root-input.poly', '-t', threads, '-ropteffort', 8,
-        '-area', area, '-Bf', settings['lp'], '-Bg', settings['lp']],
-        max(1, seconds * 3 // 5), root_log)
-    ranked = sorted((p for p in parse_candidates(root_log.read_text(encoding='utf-8', errors='replace'), n)
-                     if p['murphy_E'] is not None and p['murphy_E'] > 0),
-                    key=lambda p: p['murphy_E'], reverse=True)
+    command = [str(executable), '-np', '-s', 'search', '-nf', 'best.fb',
+               '-l', 'backend.log', '-t', str(threads), '-v', str(n),
+               f'polydegree={settings["degree"]} poly_deadline={seconds}']
+    print(f'polyselect: native Msieve budget={seconds}s work={work}', file=sys.stderr, flush=True)
+    rc = msieve.run_process(command, work, work / 'search.log', timeout=seconds + 5)
+    if rc not in (0, 124):
+        raise RuntimeError(f'native polynomial search exited {rc}; see {work / "search.log"}')
+    saved_polys = work / 'search.p'
+    candidates = parse_msieve_candidates(saved_polys.read_text() if saved_polys.exists() else '', n)
+    fb = work / 'best.fb'
+    if fb.exists():
+        classic = []
+        for line in fb.read_text().splitlines():
+            fields = line.split(maxsplit=1)
+            if len(fields) != 2:
+                continue
+            key, value = fields
+            key = {'N': 'n', 'SKEW': 'skew', 'R0': 'Y0', 'R1': 'Y1'}.get(key, key)
+            if re.fullmatch(r'A\d+', key):
+                key = 'c' + key[1:]
+            classic.append(f'{key}: {value}')
+        candidates += parse_candidates('\n'.join(classic), n)
+    unique = {}
+    for poly in candidates:
+        key = render(poly)
+        if key not in unique or (poly['murphy_E'] or 0) > (unique[key]['murphy_E'] or 0):
+            unique[key] = poly
+    ranked = sorted(unique.values(), key=lambda p: p['murphy_E'] or 0, reverse=True)
     accepted = []
     for i, poly in enumerate(ranked):
         path = work / f'candidate-{i}.poly'
-        path.write_text(render(poly), encoding='utf-8')
+        path.write_text(render(poly), encoding='ascii')
         check = subprocess.run([str(backend), str(n), '--poly-file', str(path), '--plan'],
                                capture_output=True, text=True)
         if check.returncode == 0:
@@ -199,16 +159,11 @@ def select(n, work, settings, backend, image='cado-nfs-local', threads=1, second
         else:
             (work / f'candidate-{i}.check.log').write_text(check.stderr, encoding='utf-8')
     if not accepted:
-        raise RuntimeError(f'no root-optimized polynomial passed validation; see {root_log}')
-    selected = accepted[0]
-    metadata.update(n=str(n), settings=settings, candidates=accepted,
-                    size_log_sha256=hashlib.sha256(size_log.read_bytes()).hexdigest(),
-                    size_log_reused=bool(reuse_size_log),
-                    seed_sha256=hashlib.sha256(Path(seed).read_bytes()).hexdigest() if seed else None,
-                    selected=selected['file'], selected_sha256=selected['sha256'],
-                    size_exit_code=size_rc, root_exit_code=root_rc,
-                    wall_seconds=time.monotonic() - began)
-    atomic_json(work / 'selection.json', metadata)
-    print(f'polyselect: selected MurphyE={selected["murphy_E"]:.6g}, {len(accepted)} valid candidates',
-          file=sys.stderr, flush=True)
-    return work / selected['file']
+        raise RuntimeError(f'no valid polynomial; increase --poly-seconds or provide --poly-file (see {work})')
+    best = accepted[0]
+    atomic_json(cache, dict(n=str(n), settings=settings, backend='native-msieve',
+                           revision=msieve.REVISION, candidates=accepted,
+                           selected=best['file'], selected_sha256=best['sha256'],
+                           executable_sha256=hashlib.sha256(executable.read_bytes()).hexdigest(),
+                           exit_code=rc, wall_seconds=time.monotonic() - began))
+    return work / best['file']

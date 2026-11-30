@@ -1,0 +1,15 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
+package(default_visibility = ["//visibility:public"])
+config_setting(name="windows", constraint_values=["@platforms//os:windows"])
+OPTS = ["-std=gnu99", "-Wno-implicit-function-declaration", "-Wno-deprecated-non-prototype"]
+DEFS = ["NDEBUG", "_FILE_OFFSET_BITS=64", "_LARGEFILE64_SOURCE"]
+cc_library(
+    name="headers",
+    hdrs=glob(["**/*.h"]),
+    includes=[".", "include", "gnfs", "gnfs/poly", "gnfs/poly/stage1"],
+    defines=DEFS + select({":windows": ["WIN32", "_WIN32_WINNT=0x0600"], "//conditions:default": []}),
+    deps=["@gmp//:gmp", "@zlib//:zlib"] + select({":windows": ["@gnfs_cuda//third_party:win_pthreads"], "//conditions:default": []}),
+)
+cc_library(name="qs32",srcs=["mpqs/sieve_core.c"],copts=OPTS,local_defines=["BLOCK_KB=32","ROUTINE_NAME=qs_core_sieve_generic_32k"],deps=[":headers"])
+cc_library(name="qs64",srcs=["mpqs/sieve_core.c"],copts=OPTS,local_defines=["BLOCK_KB=64","ROUTINE_NAME=qs_core_sieve_generic_64k"],deps=[":headers"])
+cc_binary(name="msieve",srcs=['common/filter/clique.c', 'common/filter/filter.c', 'common/filter/merge.c', 'common/filter/merge_post.c', 'common/filter/merge_pre.c', 'common/filter/merge_util.c', 'common/filter/singleton.c', 'common/lanczos/lanczos.c', 'common/lanczos/lanczos_io.c', 'common/lanczos/lanczos_matmul0.c', 'common/lanczos/lanczos_matmul1.c', 'common/lanczos/lanczos_matmul2.c', 'common/lanczos/lanczos_pre.c', 'common/lanczos/lanczos_vv.c', 'common/lanczos/matmul_util.c', 'common/smallfact/gmp_ecm.c', 'common/smallfact/smallfact.c', 'common/smallfact/squfof.c', 'common/smallfact/tinyqs.c', 'common/batch_factor.c', 'common/cuda_xface.c', 'common/dickman.c', 'common/driver.c', 'common/expr_eval.c', 'common/hashtable.c', 'common/integrate.c', 'common/minimize.c', 'common/minimize_global.c', 'common/mp.c', 'common/polyroot.c', 'common/prime_delta.c', 'common/prime_sieve.c', 'common/savefile.c', 'common/strtoll.c', 'common/thread.c', 'common/util.c', 'gnfs/poly/poly.c', 'gnfs/poly/poly_param.c', 'gnfs/poly/poly_skew.c', 'gnfs/poly/polyutil.c', 'gnfs/poly/root_score.c', 'gnfs/poly/size_score.c', 'gnfs/poly/stage1/stage1.c', 'gnfs/poly/stage1/stage1_roots.c', 'gnfs/poly/stage2/optimize.c', 'gnfs/poly/stage2/optimize_deg6.c', 'gnfs/poly/stage2/root_sieve.c', 'gnfs/poly/stage2/root_sieve_deg45_x.c', 'gnfs/poly/stage2/root_sieve_deg5_xy.c', 'gnfs/poly/stage2/root_sieve_deg6_x.c', 'gnfs/poly/stage2/root_sieve_deg6_xy.c', 'gnfs/poly/stage2/root_sieve_deg6_xyz.c', 'gnfs/poly/stage2/root_sieve_line.c', 'gnfs/poly/stage2/root_sieve_util.c', 'gnfs/poly/stage2/stage2.c', 'gnfs/filter/duplicate.c', 'gnfs/filter/filter.c', 'gnfs/filter/singleton.c', 'gnfs/sieve/sieve_line.c', 'gnfs/sieve/sieve_util.c', 'gnfs/sqrt/sqrt.c', 'gnfs/sqrt/sqrt_a.c', 'gnfs/fb.c', 'gnfs/ffpoly.c', 'gnfs/gf2.c', 'gnfs/gnfs.c', 'gnfs/relation.c', 'gnfs/poly/stage1/stage1_sieve_cpu.c', 'mpqs/gf2.c', 'mpqs/mpqs.c', 'mpqs/poly.c', 'mpqs/relation.c', 'mpqs/sieve.c', 'mpqs/sqrt.c', 'demo.c'],copts=OPTS,deps=[":headers",":qs32",":qs64"],linkopts=select({":windows":[],"//conditions:default":["-lm","-lpthread","-ldl"]}))
