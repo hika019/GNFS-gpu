@@ -39,12 +39,14 @@ def parse_args(argv):
     p.add_argument('--log-every', type=int, default=10,
                    help='progress every N processed tiles (default 10; 0 disables progress)')
     p.add_argument('--threads', type=int, default=os.cpu_count() or 1,
-                   help='Python verification workers and CADO threads; default: all logical CPUs')
+                   help='Python import workers and CADO threads; default: all logical CPUs')
     p.add_argument('--cpu', action='store_true')
     p.add_argument('--plan', action='store_true')
     p.add_argument('--filter-only', action='store_true')
     p.add_argument('--prepare-only', action='store_true')
     p.add_argument('--recheck-imported', action='store_true', help='rehash already imported source shards')
+    p.add_argument('--verify-relations', action='store_true',
+                   help='fully recheck newly imported relations (for external data/audit)')
     p.add_argument('--image', default='cado-nfs-local')
     p.add_argument('--gpu-binary', type=Path, help=argparse.SUPPRESS)  # legacy finish spelling
     p.add_argument('--native', action='store_true', help=argparse.SUPPRESS)
@@ -148,6 +150,8 @@ def main(argv=None):
             '--tiles-per-round', str(batch), '--max-tiles', str(args.max_tiles)]
     if args.recheck_imported:
         opts.append('--recheck-imported')
+    if args.verify_relations:
+        opts.append('--verify-relations')
     if args.filter_only:
         opts.append('--filter-only')
     elif args.prepare_only:

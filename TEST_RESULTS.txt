@@ -356,3 +356,39 @@ Regressions: bazel test //:fused_gpu //:nvrtc_smoke //:gpu_e2e //:advanced_gpu
  --test_output=errors --local_test_jobs=1. Final fused_gpu passed again (13.0 s)
 after removing the redundant bitmap clear from the non-fused legacy path.
 Generated src/device_source.hpp matches tools/generate_device.py; diff check clean.
+
+2026-11-30 JST: skip duplicate mathematical verification during Python import
+Native C++ exact pre-publication certificate checks remain unchanged. Default
+Python prepare checks headers, complete lines, relation syntax, positive b,
+factor-list syntax, terminal report counts, EOF and manifest/poly agreement;
+records SHA256 and creates the same immutable gzip bundles/inventory. It skips
+coordinate GCD, polynomial/norm recomputation, prime tests and factor products.
+The low-level checked_shard API still defaults to full certificate checking.
+Public --verify-relations explicitly restores full Python checking of NEW imports,
+including multiprocessing workers. Existing imported shards are still skipped;
+use a separate work-dir to fully audit them. --recheck-imported retains its
+separate meaning of rehashing original shards. Default progress now says
+"imported raw reports"; "validated raw reports" is reserved for the full audit.
+Both counts are per committed bundle; available raw reports is cumulative.
+No format migration, new dependency or changes to native GPU/CPU validation.
+
+Concurrency inspection: src/main.cpp already launches the next GPU tile before
+CPU verification of the oldest finished tile, with gpu-inflight=6 by default.
+The Python collect -> prepare sequence waits for subprocess.run to finish;
+gzip import still follows collection. No new concurrent writer/process added.
+
+PASS: finish_unit (23 cases) and polyselect_unit. Cases cover skipping all prime,
+GCD and norm work by default, serial/full bundle byte equivalence, actual spawned
+workers in structural/full modes, rejecting malformed/truncated/count-mismatched
+files in default mode, mathematical rejection in explicit audit, CLI flag routing,
+incremental reuse, atomic commit failure recovery, Windows lock retry.
+Benchmark: public Bazel Python3.12 CLI, Windows, 20 logical CPUs/workers,
+same saved RSA100 data: 10000 shards / 737047 reports / 79 bundles. Fresh separate
+work dirs, order full/structure/structure/full; all inventory records and gzip
+bundle SHA256 values identical. No source/prod files changed.
+prepare seconds: full 12.563,5.703; structure 2.875,2.953 (median 2.914).
+Whole process seconds: full 19.3029,11.0359; structure 9.5862,8.5882.
+The full-mode samples have substantial startup/cache variability; these samples
+do not establish a stable speedup ratio or whole-factorization improvement.
+Artifacts: out/native-import/run-cs9et6an/results.json and 0.log through 3.log;
+reproduction harness: out/native-import/benchmark.py.

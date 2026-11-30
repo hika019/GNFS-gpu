@@ -36,6 +36,9 @@ with tempfile.TemporaryDirectory(prefix='gnfs-handoff-') as temp:
     print(result.stderr)
     print(result.stdout)
     assert result.returncode == 0
+    assert 'verification=structure' in result.stderr
+    assert 'imported raw reports=' in result.stderr
+    assert 'validated raw reports=' not in result.stderr
     record = json.loads((work / 'factors.json').read_text())
     assert record['product_verified'] and int(record['n']) == n
     factors = list(map(int, record['factors']))
@@ -68,9 +71,21 @@ with tempfile.TemporaryDirectory(prefix='gnfs-handoff-') as temp:
     print(result.stderr)
     assert result.returncode == 0
     assert 'workers=3 requested_threads=3' in result.stderr
+    assert 'verification=structure' in result.stderr
     imported = json.loads((root / 'parallel-rels.work/imports.json').read_text())
     assert sum(r['count'] for r in imported['sources'].values()) == 516
     assert len(imported['bundles']) == 3
     assert not (root / 'parallel-rels.work/finish.lock').exists()
+    audited = root / 'audited.work'
+    result = subprocess.run([str(binary(a.gpu)), '10763', '--poly-file', str(fixture_poly),
+                             '--relation-dir', str(fixture), '--work-dir', str(audited),
+                             '--threads', '3', '--prepare-only', '--verify-relations'],
+                            text=True, capture_output=True, timeout=90)
+    print(result.stderr)
+    assert result.returncode == 0
+    assert 'verification=full' in result.stderr and 'validated raw reports=' in result.stderr
+    assert imported == json.loads((audited / 'imports.json').read_text())
+    for bundle in imported['bundles']:
+        assert (root / 'parallel-rels.work' / bundle).read_bytes() == (audited / bundle).read_bytes()
 print('GPU collection -> CADO filter -> block Wiedemann -> sqrt -> verified factors OK')
-print('Public CLI spawn -> parallel verification -> committed bundles OK')
+print('Public CLI spawn -> structural/full import -> identical committed bundles OK')

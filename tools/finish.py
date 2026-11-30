@@ -26,6 +26,8 @@ import uuid
 
 FIELDS = ('B lp k width height power q q_min q_max q_tiles chars slack all '
           'rho curves ecm_b1 ecm_b2').split()
+_FACTORS = r'(?:[0-9a-f]+(?:,[0-9a-f]+)*)?'
+_RELATION_LINE = re.compile(r'-?\d+,[1-9]\d*:' + _FACTORS + ':' + _FACTORS)
 
 
 def _replace_file(source, target, timeout=5.0):
@@ -127,10 +129,13 @@ def prime32(n):
     return True
 
 
-def checked_shard(path, job, out, primes):
-    """Check the complete certificate, header and terminal count; strip comments.
+def checked_shard(path, job, out, primes, verify_relations=True):
+    """Check framing/format/count; optionally recheck mathematical certificates.
 
     Memory is bounded by one line and a prime cache, independent of raw count.
+    Native exports already passed exact C++ verification before atomic publication.
+    prepare() trusts that verification by default; external data can opt into a
+    full Python recheck. Keep the low-level checker's default strict.
     CADO performs global deduplication; raw reports are never called unique.
     """
     count, footer, q = 0, None, None
@@ -157,30 +162,31 @@ def checked_shard(path, job, out, primes):
                 continue
             if not line or line.startswith('#'):
                 raise ValueError(f'{path}:{number}: unexpected content')
-            if not re.fullmatch(r'-?\d+,\d+:[0-9a-f,]*:[0-9a-f,]*', line):
+            if not _RELATION_LINE.fullmatch(line):
                 raise ValueError(f'{path}:{number}: invalid relation format')
-            ab, *sides = line.split(':')
-            a, b = map(int, ab.split(','))
-            if b <= 0 or math.gcd(a, b) != 1:
-                raise ValueError(f'{path}:{number}: nonprimitive coordinates')
-            alg = job['coefficients'][-1]
-            bp = 1
-            for c in reversed(job['coefficients'][:-1]):
-                bp *= b
-                alg = alg * a + c * bp
-            for text, norm in zip(sides, (job['y1'] * a + job['y0'] * b, alg)):
-                product = 1
-                for token in text.split(',') if text else ():
-                    p = int(token, 16)
-                    if p not in primes:
-                        if not prime32(p):
-                            raise ValueError(f'{path}:{number}: nonprime factor {p}')
-                        # Bound cache memory even for very large jobs.
-                        if len(primes) < 1000000:
-                            primes.add(p)
-                    product *= p
-                if product != abs(norm):
-                    raise ValueError(f'{path}:{number}: factor product != norm')
+            if verify_relations:
+                ab, *sides = line.split(':')
+                a, b = map(int, ab.split(','))
+                if math.gcd(a, b) != 1:
+                    raise ValueError(f'{path}:{number}: nonprimitive coordinates')
+                alg = job['coefficients'][-1]
+                bp = 1
+                for c in reversed(job['coefficients'][:-1]):
+                    bp *= b
+                    alg = alg * a + c * bp
+                for text, norm in zip(sides, (job['y1'] * a + job['y0'] * b, alg)):
+                    product = 1
+                    for token in text.split(',') if text else ():
+                        p = int(token, 16)
+                        if p not in primes:
+                            if not prime32(p):
+                                raise ValueError(f'{path}:{number}: nonprime factor {p}')
+                            # Bound cache memory even for very large jobs.
+                            if len(primes) < 1000000:
+                                primes.add(p)
+                        product *= p
+                    if product != abs(norm):
+                        raise ValueError(f'{path}:{number}: factor product != norm')
             out.write((line + '\n').encode('ascii'))
             count += 1
     if footer is None:
@@ -196,31 +202,31 @@ def _check_imported(item):
         raise ValueError(f'previously imported shard changed: {path}')
 
 
-def _checked_bundle(batch, job, primes, tmp):
+def _checked_bundle(batch, job, primes, tmp, verify_relations=True):
     records, count = {}, 0
     # No temporary filename or timestamp in the gzip header: serial and parallel
     # verification produce identical bundles, independent of completion order.
     with tmp.open('wb') as target, gzip.GzipFile(
             filename='', mode='wb', fileobj=target, compresslevel=1, mtime=0) as out:
         for path in batch:
-            record = checked_shard(path, job, out, primes)
+            record = checked_shard(path, job, out, primes, verify_relations)
             records[path.name] = record
             count += record['count']
         out.write(f'# Total {count} reports [0.00s/r, 0.00r/sq]\n'.encode())
     return records, count, tmp
 
 
-def _verification_init(job):
-    global _verification_job, _verification_primes
-    _verification_job, _verification_primes = job, set()
+def _verification_init(job, verify_relations):
+    global _verification_job, _verification_primes, _verify_relations
+    _verification_job, _verification_primes, _verify_relations = job, set(), verify_relations
 
 
 def _verification_task(task):
     batch, tmp = task
-    return _checked_bundle(batch, _verification_job, _verification_primes, tmp)
+    return _checked_bundle(batch, _verification_job, _verification_primes, tmp, _verify_relations)
 
 
-def prepare(directory, work, job, threads=None, recheck_imported=False):
+def prepare(directory, work, job, threads=None, recheck_imported=False, verify_relations=False):
     threads = (os.cpu_count() or 1) if threads is None else threads
     if threads < 1:
         raise ValueError('threads must be positive')
@@ -263,14 +269,16 @@ def prepare(directory, work, job, threads=None, recheck_imported=False):
         state['sources'].update(records)
         state['bundles'].append(bundle)
         atomic_json(inventory, state)
-        print(f'validated raw reports={sum(r["count"] for r in records.values())} '
+        action = 'validated' if verify_relations else 'imported'
+        print(f'{action} raw reports={sum(r["count"] for r in records.values())} '
               f'shards={len(records)}', file=sys.stderr, flush=True)
 
     batches = [pending[start:start + 128] for start in range(0, len(pending), 128)]
     workers = min(threads, len(batches))
     if batches:
-        print(f'verifying pending_shards={len(pending)} workers={workers} '
-              f'requested_threads={threads}', file=sys.stderr, flush=True)
+        print(f'preparing pending_shards={len(pending)} workers={workers} '
+              f'requested_threads={threads} verification={"full" if verify_relations else "structure"}',
+              file=sys.stderr, flush=True)
         # Workers only write isolated staging files. Only the parent commits
         # complete results and updates the inventory, in source order. On any
         # error/interruption the pool stops before staging cleanup and unlock.
@@ -279,10 +287,11 @@ def prepare(directory, work, job, threads=None, recheck_imported=False):
             if workers == 1:
                 primes = set()
                 for batch, tmp in tasks:
-                    commit(_checked_bundle(batch, job, primes, tmp))
+                    commit(_checked_bundle(batch, job, primes, tmp, verify_relations))
             else:
                 with multiprocessing.get_context('spawn').Pool(
-                        processes=workers, initializer=_verification_init, initargs=(job,)) as pool:
+                        processes=workers, initializer=_verification_init,
+                        initargs=(job, verify_relations)) as pool:
                     for start in range(0, len(tasks), 2 * workers):
                         for result in pool.imap(_verification_task,
                                                 tasks[start:start + 2 * workers], chunksize=1):
@@ -423,7 +432,7 @@ def main(argv=None, native_options=()):
     p.add_argument('--work-dir', type=Path, required=True)
     p.add_argument('--image', default='cado-nfs-local')
     p.add_argument('--threads', type=int, default=os.cpu_count() or 1,
-                   help='Python verification workers and CADO threads; default: all logical CPUs')
+                   help='Python import workers and CADO threads; default: all logical CPUs')
     p.add_argument('--gpu-binary', type=Path,
                    help='continue GPU collection when filtering needs more reports')
     p.add_argument('--tiles-per-round', type=int, default=10000)
@@ -432,6 +441,8 @@ def main(argv=None, native_options=()):
     p.add_argument('--prepare-only', action='store_true')
     p.add_argument('--recheck-imported', action='store_true',
                    help='rehash original shards already committed to import bundles')
+    p.add_argument('--verify-relations', action='store_true',
+                   help='fully recheck certificates of newly imported relations (for external data/audit)')
     args = p.parse_args(argv)
     args.native_options = list(native_options)
     if args.threads < 1 or args.tiles_per_round < 1 or args.max_tiles < 0:
@@ -455,7 +466,8 @@ def main(argv=None, native_options=()):
             raise ValueError('polynomial differs from the existing work directory')
         if not dest.exists():
             shutil.copyfile(args.poly_file, dest)
-        total, qnext = prepare(args.relation_dir, args.work_dir, job, args.threads, args.recheck_imported)
+        total, qnext = prepare(args.relation_dir, args.work_dir, job, args.threads,
+                               args.recheck_imported, args.verify_relations)
         if args.prepare_only:
             return 0
         # Fail before any expensive work if Docker or the image is unavailable.
@@ -472,7 +484,7 @@ def main(argv=None, native_options=()):
             collect(args, job, args.max_tiles, relation_count=wanted - total)
             previous = total
             total, qnext = prepare(args.relation_dir, args.work_dir, job, args.threads,
-                                   args.recheck_imported)
+                                   args.recheck_imported, args.verify_relations)
             if total <= previous:
                 raise RuntimeError('GPU collection produced no new reports; q range may be exhausted')
         while True:
@@ -501,7 +513,8 @@ def main(argv=None, native_options=()):
                 return 1
             collect(args, job, target)
             previous = total
-            total, qnext = prepare(args.relation_dir, args.work_dir, job, args.threads, args.recheck_imported)
+            total, qnext = prepare(args.relation_dir, args.work_dir, job, args.threads,
+                                   args.recheck_imported, args.verify_relations)
             if total <= previous:
                 raise RuntimeError('GPU collection produced no new reports; q range may be exhausted')
     finally:

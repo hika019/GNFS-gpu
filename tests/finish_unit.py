@@ -1,4 +1,4 @@
-"""Safety of the CADO handoff: damaged exports must not become verified factors."""
+"""Native import framing, optional certificate audit, and verified CADO factors."""
 import argparse
 import gzip
 import io
@@ -223,7 +223,7 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual(first.read_bytes(), saved)
 
     def test_full_certificates_and_immutable_incremental_bundles(self):
-        self.assertEqual(prepare(self.rels, self.work, self.job), (2, 1))
+        self.assertEqual(prepare(self.rels, self.work, self.job, verify_relations=True), (2, 1))
         state = json.loads((self.work / 'imports.json').read_text())
         self.assertEqual(len(state['bundles']), 1)
         bundle = self.work / state['bundles'][0]
@@ -323,6 +323,70 @@ class HandoffTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     checked_shard(self.shard, self.job, io.BytesIO(), set())
 
+    def test_default_import_trusts_native_math_and_matches_audited_bundle(self):
+        log = io.StringIO()
+        with patch('tools.finish.prime32', side_effect=AssertionError('redundant prime check')), \
+             patch('sys.stderr', log):
+            self.assertEqual(prepare(self.rels, self.work, self.job, threads=1), (2, 1))
+        self.assertIn('imported raw reports=2 shards=1', log.getvalue())
+        self.assertIn('verification=structure', log.getvalue())
+        audited = self.root / 'audited'
+        audited.mkdir()
+        self.assertEqual(prepare(self.rels, audited, self.job, threads=1,
+                                 verify_relations=True), (2, 1))
+        state = json.loads((self.work / 'imports.json').read_text())
+        self.assertEqual(state, json.loads((audited / 'imports.json').read_text()))
+        for bundle in state['bundles']:
+            self.assertEqual((self.work / bundle).read_bytes(), (audited / bundle).read_bytes())
+        # Structural mode never evaluates polynomial coefficients or coordinate GCDs.
+        with patch('tools.finish.math.gcd', side_effect=AssertionError('redundant gcd')):
+            checked_shard(self.shard, {}, io.BytesIO(), set(), verify_relations=False)
+
+    def test_structural_import_still_rejects_incomplete_and_malformed_files(self):
+        for invalid in (self.valid.replace('Total 2', 'Total 3'),
+                        self.valid.replace('2,1:', '2,0:'),
+                        self.valid.replace('tile 0', 'tile 1'),
+                        self.valid.replace('3,3', '3,,3'),
+                        self.valid.replace('3,3', ',3'),
+                        self.valid.replace('3,3', '3,'),
+                        self.valid.replace('3,3', 'xx'),
+                        self.valid.split('# Total')[0],
+                        self.valid.rstrip('\n'),
+                        self.valid + '2,1:3,3:25\n'):
+            with self.subTest(invalid=invalid):
+                self.shard.write_text(invalid)
+                with self.assertRaises(ValueError):
+                    prepare(self.rels, self.work, self.job, threads=1)
+                self.assertFalse((self.work / 'imports.json').exists())
+
+    def test_cli_audit_flag_reaches_prepare_and_not_native_options(self):
+        with patch('tools.gnfs.native_binary', return_value='backend'), \
+             patch('tools.gnfs.finish.main', return_value=0) as finish_main:
+            self.assertEqual(cli.main(['10763', '--poly-file', str(self.poly),
+                                       '--relation-dir', str(self.rels), '--prepare-only',
+                                       '--verify-relations']), 0)
+            self.assertIn('--verify-relations', finish_main.call_args.args[0])
+            self.assertNotIn('--verify-relations', finish_main.call_args.kwargs['native_options'])
+        for audit in (False, True):
+            with patch('tools.finish.prepare', return_value=(2, 1)) as imported:
+                opts = ['--poly-file', str(self.poly), '--relation-dir', str(self.rels),
+                        '--work-dir', str(self.work), '--prepare-only', '--threads', '1']
+                self.assertEqual(finish.main(opts + (['--verify-relations'] if audit else [])), 0)
+                self.assertEqual(imported.call_args.args[-1], audit)
+
+    def test_default_parallel_import_skips_certificate_math(self):
+        # Deliberately use a composite token with the same product. Default mode
+        # trusts C++ and checks framing; explicit audit must reject external data.
+        for tile in range(129):
+            (self.rels / f'tile-{tile}.rels').write_text(
+                self.valid.replace('tile 0 ', f'tile {tile} ').replace('3,3', '9'))
+        self.assertEqual(prepare(self.rels, self.work, self.job, threads=2), (258, 1))
+        audited = self.root / 'audited'
+        audited.mkdir()
+        with self.assertRaisesRegex(ValueError, 'nonprime factor'):
+            prepare(self.rels, audited, self.job, threads=2, verify_relations=True)
+        self.assertFalse((audited / 'imports.json').exists())
+
     def test_parallel_bundles_match_serial_and_default_uses_all_cpus(self):
         for tile in range(1, 258):
             (self.rels / f'tile-{tile}.rels').write_text(
@@ -352,14 +416,15 @@ class HandoffTest(unittest.TestCase):
         correct = damaged.read_text()
         damaged.write_text(correct.replace('3,3', '9'))
         with self.assertRaisesRegex(ValueError, 'nonprime factor'):
-            prepare(self.rels, self.work, self.job, threads=2)
+            prepare(self.rels, self.work, self.job, threads=2, verify_relations=True)
         inventory = json.loads((self.work / 'imports.json').read_text())
         self.assertEqual(len(inventory['sources']), 128)
         committed = self.work / inventory['bundles'][0]
         saved = committed.read_bytes()
         self.assertFalse(list((self.work / 'imports').glob('.verify-*')))
         damaged.write_text(correct)
-        self.assertEqual(prepare(self.rels, self.work, self.job, threads=2), (258, 1))
+        self.assertEqual(prepare(self.rels, self.work, self.job, threads=2,
+                                 verify_relations=True), (258, 1))
         self.assertEqual(committed.read_bytes(), saved)
 
     def test_mismatched_polynomial(self):
