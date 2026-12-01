@@ -213,6 +213,7 @@ extern "C" __global__ void slots_csr(V nc,V stride,const U* cnt,const U* off,con
 extern "C" __global__ void wide_strip_csr(V L,V nc,V* residuals,int side,const U* off,const V* primes){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc)return;V* n=residuals+(U(i)*2+side)*L;
  for(U j=off[i];j<off[i+1];j++){V p=primes[j];U m=~U(0)/p;V len=wlen(n,L);while(!brem(n,p,m,len)){bdiv(n,p,m,len);len=wlen(n,len);}}}
 extern "C" __global__ void wide_filter(V nc,V L,const V* res,const V* bound,V* mark){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<nc)mark[i]=wcmp(res+U(i)*2*L,bound,L)<=0&&wcmp(res+(U(i)*2+1)*L,bound+L,L)<=0;}
+extern "C" __global__ void wide_strip_special(V nc,V L,V* res,U q){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc)return;V* n=res+(U(i)*2+1)*L;if(wzero(n,L))return;while(!wrem64(n,q,L))wdiv64(n,q,L);}
 extern "C" __global__ void wide_output(V nc,V L,const V* mark,const V* off,const Candidate* cs,const V* res,Candidate* out,V* outres){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc||!mark[i])return;V k=off[i];out[k]=cs[i];wcopy(outres+U(k)*2*L,res+U(i)*2*L,2*L);}
 
 // Keep only the resieve certificates of surviving candidates; CSR order within a row

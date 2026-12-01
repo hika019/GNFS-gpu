@@ -56,13 +56,28 @@ struct WMont128 {
  HD void init(W128 value){n=value;U x=1;for(int i=0;i<6;i++)x*=2-n.lo*x;ni=0-x;
   one=1;for(int i=0;i<128;i++)one=plus(one,one);r2=one;for(int i=0;i<128;i++)r2=plus(r2,r2);}
  HD W128 prod(W128 a,W128 b)const{
-  U av[2]={a.lo,a.hi},bv[2]={b.lo,b.hi},nv[2]={n.lo,n.hi},t[5]={0,0,0,0,0};
-  for(unsigned i=0;i<2;i++){U carry=0;for(unsigned j=0;j<2;j++){
-   U lo=av[i]*bv[j],hi=high_mul(av[i],bv[j]),x=lo+t[i+j];hi+=x<lo;lo=x+carry;hi+=lo<x;t[i+j]=lo;carry=hi;}t[i+2]=carry;}
-  for(unsigned i=0;i<2;i++){U m=t[i]*ni,carry=0;for(unsigned j=0;j<2;j++){
-   U lo=m*nv[j],hi=high_mul(m,nv[j]),x=lo+t[i+j];hi+=x<lo;lo=x+carry;hi+=lo<x;t[i+j]=lo;carry=hi;}
-   for(unsigned j=i+2;carry&&j<5;j++){U x=t[j]+carry;carry=x<t[j];t[j]=x;}}
-  W128 r(t[2],t[3]);return t[4]||r>=n?r-n:r;
+  // Four radix-2^32 CIOS rounds use native GPU 32-bit wide products rather
+  // than emulated 64x64 high products. t[4]/t[5] retain the top carries.
+  V av[4]={V(a.lo),V(a.lo>>32),V(a.hi),V(a.hi>>32)};
+  V bv[4]={V(b.lo),V(b.lo>>32),V(b.hi),V(b.hi>>32)};
+  V nv[4]={V(n.lo),V(n.lo>>32),V(n.hi),V(n.hi>>32)},t[6]={};
+#ifdef GNFS_DEVICE
+#pragma unroll
+#endif
+  for(unsigned i=0;i<4;i++){
+   U carry=0;
+#ifdef GNFS_DEVICE
+#pragma unroll
+#endif
+   for(unsigned j=0;j<4;j++){U z=U(av[j])*bv[i]+t[j]+carry;t[j]=V(z);carry=z>>32;}
+   U z=U(t[4])+carry;t[4]=V(z);t[5]=V(z>>32);V q=t[0]*V(ni);carry=0;
+#ifdef GNFS_DEVICE
+#pragma unroll
+#endif
+   for(unsigned j=0;j<4;j++){U v=U(q)*nv[j]+t[j]+carry;if(j)t[j-1]=V(v);carry=v>>32;}
+   z=U(t[4])+carry;t[3]=V(z);t[4]=t[5]+V(z>>32);
+  }
+  W128 r(U(t[0])|(U(t[1])<<32),U(t[2])|(U(t[3])<<32));return t[4]||r>=n?r-n:r;
  }
  HD W128 enc(W128 a)const{if(a>=n){W128 rem;wdiv128(a,n,rem);a=rem;}return prod(a,r2);}
  HD W128 dec(W128 a)const{return prod(a,1);}

@@ -94,7 +94,7 @@ static SideEntries build_entries(int side,Tile t,const std::vector<FBRoot>& base
  SideEntries s;V nb=V(base.size()),nx=V(extra.size());s.es=std::make_unique<Dev<Entry>>(size_t(nb)+nx);
  if(nb)K(make_entries,nb,r.dev->p,nb,t,s.es->p,error.p);
  if(nx){Dev<FBRoot> x(nx);x.upload(extra.data());K(make_entries,nx,x.p,nx,t,s.es->p+U(nb)*sizeof(Entry),error.p);}
- std::vector<V> tp;U det=mag(t.a0*t.b1-t.a1*t.b0);
+ std::vector<V> tp;U det=tile_q(t);if(side==1&&det>UINT32_MAX)s.bias+=weight(det);
  auto add=[&](const std::vector<FBRoot>& v,V offset){V nv=V(v.size()),dense=V(std::lower_bound(v.begin(),v.end(),t.w,[](const FBRoot& z,V w){return z.mod<w;})-v.begin());
   for(V i=0;i<dense;i++)tp.push_back(v[i].p);V fm=fk_min(t);auto density=[&]{double d=0;for(auto at=std::lower_bound(v.begin(),v.end(),fm,[](const FBRoot& z,V m){return z.mod<m;});at!=v.end();++at)d+=1.0/at->mod;return d;};
   if(&v==&base){if(r.density_min!=fm){r.density=density();r.density_min=fm;}s.density+=r.density;}else s.density+=density();
@@ -214,6 +214,7 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
    if(overflow.get(0)){driver().count("resieve_fallback",1);cnt.zero();walk_all(ent[side],t,2,0,bits.p,rank.p,cnt.p,idx.p,primes.p);if(ent[side].ntrial)K(trial_hits,U(nc)*32,nc,L,res.p,side,ent[side].trial->p,ent[side].recip->p,ent[side].ntrial,2,cnt.p,idx.p,primes.p,V(0));}
    K(wide_strip_csr,nc,L,nc,res.p,side,idx.p,primes.p);
  }
+ if(tile_q(t)>UINT32_MAX)K(wide_strip_special,nc,nc,L,res.p,tile_q(t));
  rank.release();bits.release();for(auto& e:ent){e.es.reset();e.trial.reset();e.recip.reset();}if(error.get(0))throw std::logic_error("GPU limb bound overflow");
  Dev<V> m(nc+1),o2(nc+1);m.zero();K(wide_filter,nc,nc,L,res.p,bd.p,m.p);scan<V>(m.p,o2.p,nc+1);V no=o2.get(nc);driver().count("filtered",no);b.rejected=nc-no;if(!no)return b;
  Dev<Candidate> out(no);Dev<V> ores(size_t(no)*2*L);K(wide_output,nc,nc,L,m.p,o2.p,cs.p,res.p,out.p,ores.p);cs.release();res.release();bd.release();
@@ -243,7 +244,13 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
        if(p<=stage.ecm_b1){U k=p;while(k<=stage.ecm_b1/p)k*=p;p1.push_back(k);}else if(p<=stage.ecm_b2)p2.push_back(p);}
       npowers=V(p1.size());nprimes2=V(p2.size());powers=std::make_unique<Dev<U>>(p1.size());primes2=std::make_unique<Dev<U>>(p2.size());
       if(npowers)powers->upload(p1.data());if(nprimes2)primes2->upload(p2.data());}
-     driver().launch("cof_wide_split",nwide,32,list.p,count.p,L,ores.p,out.p,stage,b.factor_stride,statuses.p,fac.p,powers->p,npowers,primes2->p,nprimes2,partial);
+     // Keep the cheap screening walks unchanged; narrowing them makes more
+     // hopeless candidates reach the expensive pass. Pack only the full search.
+     V width=o.k<=4&&!partial?(nwide>=1024?4:nwide>=128?8:32):32,jobs=32/width;
+     Dev<V> ordered(width<32?nwide:0);CUdeviceptr work=list.p;
+     if(width<32){Dev<V> hist(129),offsets(129);hist.zero();K(cof_wide_hist,nwide,nwide,L,ores.p,list.p,hist.p);scan<V>(hist.p,offsets.p,129);K(cof_wide_order,nwide,nwide,L,ores.p,list.p,offsets.p,ordered.p);work=ordered.p;}
+     const char* kernel=width==4?"cof_wide_split4":width==8?"cof_wide_split8":"cof_wide_split";
+     driver().launch(kernel,(nwide+jobs-1)/jobs,32,work,count.p,L,ores.p,out.p,stage,b.factor_stride,statuses.p,fac.p,powers->p,npowers,primes2->p,nprimes2,partial);
     }
     K(cof_wide_skip,U(no)*2,V(no*2),statuses.p);
    }

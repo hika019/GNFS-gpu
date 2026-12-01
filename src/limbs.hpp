@@ -10,6 +10,10 @@ HD inline void wsub(V* a,const V* b,V L){U borrow=0;for(V i=0;i<L;i++){U x=a[i],
 HD inline bool wmul(V* a,U m,V L){U carry=0;if(m<=UINT32_MAX){for(V i=0;i<L;i++){U x=U(a[i])*m+carry;a[i]=V(x);carry=x>>32;}return carry!=0;}for(V i=0;i<L;i++){U x=a[i];U lo=x*V(m)+(carry&UINT32_MAX);U hi=x*(m>>32)+(carry>>32)+(lo>>32);a[i]=V(lo);carry=hi;}return carry!=0;}
 HD inline V wrem(const V* a,V p,V L){while(L&&!a[L-1])--L;U r=0;for(V i=L;i--;)r=((r<<32)|a[i])%p;return V(r);}
 HD inline void wdiv(V* a,V p,V L){while(L&&!a[L-1])--L;U r=0;for(V i=L;i--;){U x=(r<<32)|a[i];a[i]=V(x/p);r=x%p;}}
+// Bit division for a 64-bit special-q <= INT64_MAX. r<p keeps each doubling
+// within uint64 even when the original norm spans many limbs.
+HD inline U wrem64(const V* a,U p,V L){U r=0;for(V i=L;i--;)for(int j=31;j>=0;--j){r=(r<<1)|((a[i]>>j)&1);if(r>=p)r-=p;}return r;}
+HD inline void wdiv64(V* a,U p,V L){U r=0;for(V i=L;i--;){V q=0;for(int j=31;j>=0;--j){r=(r<<1)|((a[i]>>j)&1);if(r>=p){r-=p;q|=V(1)<<j;}}a[i]=q;}}
 HD inline U wfloorbits(const V* a,V L){for(V i=L;i--;)if(a[i]){V x=a[i];U k=0;while(x>>=1)++k;return U(i)*32+k;}return 0;}
 // abs homogeneous norm, with separate positive/negative accumulators.
 // No cancellation or intermediate growth can overflow the host-proven bound.

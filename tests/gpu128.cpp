@@ -57,19 +57,30 @@ int main(){
   CUdeviceptr res=allocate(residuals.size()*sizeof(V),residuals.data()),st=allocate(status.size()*sizeof(V),status.data());
   CUdeviceptr cs=allocate(coordinates.size()*sizeof(Candidate),coordinates.data()),list=allocate(nc*sizeof(V),nullptr),nlist=allocate(sizeof(V),nullptr);
   CUdeviceptr fac=allocate(U(nc)*2*stride*sizeof(U),nullptr),schedule=allocate(powers.size()*sizeof(U),powers.data());
+  CUdeviceptr histogram=allocate(129*sizeof(V),nullptr),ordered=allocate(nc*sizeof(V),nullptr);
   const auto starting=status;
-  for(V curves:{8u,0u}){
+  for(V width:{4u,8u,32u})for(V curves:{8u,0u}){
+  const char* kernel=width==4?"cof_wide_split4":width==8?"cof_wide_split8":"cof_wide_split";
   options.curves=curves;
   d.check(d.cuMemcpyHtoD_v2(st,starting.data(),starting.size()*sizeof(V)),"reset factor statuses");
   d.check(d.cuMemsetD8_v2(nlist,0,sizeof(V)),"clear list count");
   d.launch("cof_wide_quick",(2*nc+127)/128,128,nc,L,res,st);
   d.launch("cof_wide_select",(nc+127)/128,128,nc,V(0),st,list,nlist);
   V pending=0;d.check(d.cuMemcpyDtoH_v2(&pending,nlist,sizeof(V)),"factor list size");
+  d.check(d.cuMemsetD8_v2(histogram,0,129*sizeof(V)),"clear size histogram");
+  d.launch("cof_wide_hist",(pending+127)/128,128,pending,L,res,list,histogram);
+  std::vector<V> bins(129);d.check(d.cuMemcpyDtoH_v2(bins.data(),histogram,bins.size()*sizeof(V)),"size histogram");
+  V offset=0;for(auto& bin:bins){V count=bin;bin=offset;offset+=count;}assert(offset==pending);
+  d.check(d.cuMemcpyHtoD_v2(histogram,bins.data(),bins.size()*sizeof(V)),"size offsets");
+  d.launch("cof_wide_order",(pending+127)/128,128,pending,L,res,list,histogram,ordered);
+  std::vector<V> order(pending);d.check(d.cuMemcpyDtoH_v2(order.data(),ordered,order.size()*sizeof(V)),"ordered work");
+  for(V j=1;j<pending;j++)assert(boost::multiprecision::msb(numbers[order[j-1]/2])<=boost::multiprecision::msb(numbers[order[j]/2]));
+  d.check(d.cuMemcpyHtoD_v2(list,order.data(),order.size()*sizeof(V)),"sorted factor work");
   Options cheap=options;cheap.curves=0;cheap.rho=0;
-  d.launch("cof_wide_split",pending,32,list,nlist,L,res,cs,cheap,stride,st,fac,CUdeviceptr(0),V(0),CUdeviceptr(0),V(0),V(1));
+  d.launch(kernel,(pending+32/width-1)/(32/width),32,list,nlist,L,res,cs,cheap,stride,st,fac,CUdeviceptr(0),V(0),CUdeviceptr(0),V(0),V(1));
   d.check(d.cuMemcpyDtoH_v2(status.data(),st,status.size()*sizeof(V)),"partial search status");
   for(V i=0;i<nc-2;i++)assert(status[2*i]==UINT32_MAX-3);
-  d.launch("cof_wide_split",pending,32,list,nlist,L,res,cs,options,stride,st,fac,schedule,V(powers.size()),CUdeviceptr(0),V(0),V(0));
+  d.launch(kernel,(pending+32/width-1)/(32/width),32,list,nlist,L,res,cs,options,stride,st,fac,schedule,V(powers.size()),CUdeviceptr(0),V(0),V(0));
   d.check(d.cuCtxSynchronize(),"GPU full128 factoring");
   std::vector<U> factors(U(nc)*2*stride);d.check(d.cuMemcpyDtoH_v2(status.data(),st,status.size()*sizeof(V)),"factor status");
   d.check(d.cuMemcpyDtoH_v2(factors.data(),fac,factors.size()*sizeof(U)),"prime certificates");

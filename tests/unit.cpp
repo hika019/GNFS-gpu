@@ -12,6 +12,7 @@
 #include <random>
 using namespace gnfs;
 int main(){
+ assert(tile_q(Tile{4000000001LL,4000000000LL,4000000000LL,3999999999LL,0,1,1,1})==1);
  {
   Options capped;assert(capped.mfb0==128&&capped.mfb1==128);capped.lp=U(1)<<25;
   Options automatic=capped;automatic.mfb0=automatic.mfb1=0;

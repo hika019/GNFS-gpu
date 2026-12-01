@@ -1,5 +1,6 @@
 """Native tile regression: uint64 factors and a >64-bit four-prime residual."""
 import argparse
+import io
 import json
 import math
 import re
@@ -7,6 +8,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 from python.runfiles import runfiles
+from tools.finish import read_job, checked_shard, prepare
 
 p=argparse.ArgumentParser()
 p.add_argument('cpu')
@@ -38,6 +40,9 @@ for digits in (100,129,200):
     values=json.loads(settings.stdout)
     assert (values['mfb0'],values['mfb1'])==(128,128)
     assert values['k']==(2 if digits<=150 else 4)
+for flag in ('--q','--q-min','--q-max'):
+    result=subprocess.run([binary(a.cpu),'10763','--settings',flag,str(1<<63)],capture_output=True,text=True)
+    assert result.returncode and 'special-q must be <= INT64_MAX' in result.stderr
 settings=subprocess.run([binary(a.cpu),str(10**200+3),'--settings','--lpb0','35','--lpb1','36',
                          '--mfb0','99','--mfb1','108','--k','3'],capture_output=True,text=True,check=True)
 assert json.loads(settings.stdout)['lp']==1<<36
@@ -95,3 +100,43 @@ with tempfile.TemporaryDirectory(prefix='native-wide-') as temp:
     assert result.returncode==0,result.stderr
     assert not any(s.startswith('2,1:') for s in (directory/'tile-0.rels').read_text().splitlines())
     print('GPU side-specific LP rejection and narrower large-input settings OK')
+    # Above32-bit q AND root, including a prime near the signed64 boundary.
+    # f(-2)=37*q, f(-3)=37*q-19 is divisible by N; skew puts (-2,1)
+    # in the first lattice row. Its certificates must retain the full q.
+    for start in ((1<<33),(1<<36),(1<<63)-10000000):
+        residue=19*pow(37,-1,n)%n
+        special=start+(residue-start)%n
+        while not prime(special) or special%3!=2:special+=n
+        assert (1<<32)<special<(1<<63)
+        poly64=root/f'q{special}.poly'
+        poly64.write_text(f'n: {n}\nY0: 3\nY1: 1\nc0: {37*special+8}\nc1: 0\nc2: 0\nc3: 1\nskew: {1<<63}\n')
+        found=[]
+        for name,path,cpu in (('cpu',a.cpu,True),('gpu',a.gpu,False)):
+            directory=root/f'q{special}-{name}'
+            cmd=[binary(path),str(n),'--poly-file',str(poly64),'--B','100','--width','1','--height','1',
+                 '--tiles','1','--all','--sieve-only','--relation-dir',str(directory),
+                 '--lpb0','39','--lpb1','63','--rho','1000']
+            cmd+=['--q',str(special)] if start==(1<<33) else ['--q-min',str(special),'--q-max',str(special)]
+            if cpu:cmd+=['--cpu']
+            result=subprocess.run(cmd,capture_output=True,text=True,timeout=60)
+            assert result.returncode==0,result.stderr
+            rows=set()
+            for shard in directory.glob('tile-*.rels'):
+                rows.update(s for s in shard.read_text().splitlines() if not s.startswith('#'))
+            assert f'-2,1::25,{special:x}' in rows,(special,name,rows,result.stderr)
+            assert any(f'root={special-2} ' in s.read_text() for s in directory.glob('tile-*.rels'))
+            assert str(special) in (directory/'manifest.txt').read_text()
+            job=read_job(directory,poly64)
+            for shard in directory.glob('tile-*.rels'):
+                assert checked_shard(shard,job,io.BytesIO(),set(),True)['q']==special
+            if not cpu:
+                work=root/f'q{special}-imports';work.mkdir()
+                reports,qnext=prepare(directory,work,job,threads=1,verify_relations=True)
+                assert reports==1 and qnext==special+1
+            before={s.name:s.read_bytes() for s in directory.glob('tile-*.rels')}
+            resumed=subprocess.run(cmd,capture_output=True,text=True,timeout=30)
+            assert resumed.returncode==0,resumed.stderr
+            assert before=={s.name:s.read_bytes() for s in directory.glob('tile-*.rels')}
+            found.append(rows)
+        assert found[0]==found[1]
+    print('64-bit special-q/root -> exact CPU/GPU certificates -> resume OK (through63 bits)')

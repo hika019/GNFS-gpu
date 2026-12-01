@@ -16,6 +16,8 @@ int main(){std::mt19937_64 rng(28);
    c=a;ov=wadd(c.data(),b.data(),n);assert(read(c.data(),n)==(A+B)%M);assert(ov==(A+B>=M));
    c=a;wsub(c.data(),b.data(),n);assert(read(c.data(),n)==(A-B+M)%M);
    V p=2+V(rng()%(UINT32_MAX-1));c=a;assert(wrem(c.data(),p,n)==(A%p).convert_to<V>());wdiv(c.data(),p,n);assert(read(c.data(),n)==A/p);
+   U q=2+(rng()&U(INT64_MAX-2));if(i%5==0)q=INT64_MAX;c=a;
+   assert(wrem64(c.data(),q,n)==(A%q).convert_to<U>());wdiv64(c.data(),q,n);assert(read(c.data(),n)==A/q);
  }
  for(int i=0;i<2500;i++){
    V d=1+rng()%13,n=40;I a=I(rng()%1000000)-500000,b=I(rng()%1000000)-500000;if(i%5==0){a=INT64_MIN;b=INT64_MAX;n=64;}

@@ -15,6 +15,9 @@ using U=uint64_t; using I=int64_t; using V=uint32_t;
 constexpr int MAXF=64;
 struct Poly { I c[4]; I m; }; // monic cubic, f(m)=N
 struct Tile { I a0,a1,b0,b1,lo,j0; V w,h; };
+// The determinant is +/-special-q. Unsigned products avoid intermediate signed
+// overflow; lattice construction bounds q by INT64_MAX.
+HD inline U tile_q(Tile t){U d=U(t.a0)*U(t.b1)-U(t.a1)*U(t.b0);return d>>63?U(0)-d:d;}
 struct Entry { V p,mod,r,weight,step,slope,divisor,rowcoef; }; // affine pullback; step=m/gcd(A,m)
 struct Row { V first,step,count; };
 struct FBRoot { V p,mod,r,projective; }; // factor-base root (prime power modulus); uploaded once to the device

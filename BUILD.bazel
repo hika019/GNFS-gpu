@@ -59,7 +59,7 @@ py_test(
     srcs = ["tests/native_wide.py"],
     main = "tests/native_wide.py",
     args = ["$(rlocationpath :gnfs_cpu)", "$(rlocationpath :gnfs_native)"],
-    deps = ["@rules_python//python/runfiles"],
+    deps = [":finish_lib", "@rules_python//python/runfiles"],
     data = [":gnfs_cpu", ":gnfs_native"],
     tags = ["manual", "requires-gpu", "no-remote-exec", "no-cache"],
     size = "large",
