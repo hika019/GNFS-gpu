@@ -39,6 +39,10 @@ class BenchTest(unittest.TestCase):
         self.assertEqual(r, {'backend_seconds': 1.0, 'host_seconds': 2.0, 'wall_seconds': 3.0,
                              'progress_log_seconds': 0.0})
 
+    def test_factor_base_hashes_stay_hex_strings(self):
+        r = bench.parse_log('[x] factor base: rational=1 algebraic=2 seconds=0.1 fb_hash0=0123456789012345 fb_hash1=abcdef0123456789\n')
+        self.assertEqual((r['fb_hash0'], r['fb_hash1']), ('0123456789012345', 'abcdef0123456789'))
+
     def test_summary(self):
         runs = [{'run': 1, 'wall': 3.0, 'n': 5, 'dedup': 'exact', 'peak': None},
                 {'run': 2, 'wall': 1.0, 'n': 5, 'dedup': 'exact', 'peak': 7},

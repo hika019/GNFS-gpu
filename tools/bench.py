@@ -50,6 +50,9 @@ def parse_log(text):
             out['fb_rational'] = int(fields['rational'])
             out['fb_algebraic'] = int(fields['algebraic'])
             out['fb_seconds'] = float(fields['seconds'])
+            for key in ('fb_hash0', 'fb_hash1'):
+                if key in fields:
+                    out[key] = fields[key]
         elif line.startswith('time backend_seconds='):
             for key in ('backend_seconds', 'host_seconds', 'wall_seconds', 'progress_log_seconds'):
                 out[key] = float(fields[key])

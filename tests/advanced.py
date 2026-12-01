@@ -79,7 +79,10 @@ with tempfile.TemporaryDirectory() as temp:
     r=run(100160063,'--B',B,'--lp',600000,'--width',8,'--height',8,'--tiles',1,
           '--all','--sieve-only','--relation-dir',temp/'parallel-fb')
     assert int(re.search(r'factor base: rational=(\d+)',r.stderr)[1])==expected
-    print('parallel factor base: independent prime-power root count OK')
+    # Recorded from 43ec2b6's original concatenation + stable_sort, with only
+    # FNV-1a logging added (uint32 little-endian p,mod,r,projective, in order).
+    assert re.search(r'fb_hash0=(\w+) fb_hash1=(\w+)',r.stderr).groups()==('252b82342eacb3a5','9ebc3def2db5a266')
+    print('parallel factor base: independent prime-power root count + original ordered hashes OK')
     # Raw export is exact by default: every verified relation is written, whichever special-q
     # finds it; downstream filters dedup by canonical (a,b). Special-q below B, so many
     # relations come from several special-q.
