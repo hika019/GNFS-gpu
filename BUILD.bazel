@@ -24,7 +24,8 @@ py_binary(
 
 py_library(
     name = "cli_lib",
-    srcs = ["//tools:gnfs.py"],
+    srcs = ["//tools:gnfs.py", "//tools:large_sieve.py"],
+    data = ["//tools:cado-gpu/collect-run.py"],
     deps = [":finish_lib", ":polyselect_lib", "@rules_python//python/runfiles"],
 )
 
@@ -36,14 +37,27 @@ py_library(
 
 py_binary(
     name = "gnfs",
-    srcs = ["//tools:gnfs.py"],
+    srcs = ["//tools:gnfs.py", "//tools:large_sieve.py"],
     main = "//tools:gnfs.py",
     deps = [":finish_lib", ":polyselect_lib", "@rules_python//python/runfiles"],
-    data = [":gnfs_native"],
+    data = [":gnfs_native", "//tools:cado-gpu/collect-run.py"],
     python_version = "3.12",
 )
 
 alias(name = "finish", actual = ":gnfs")
+
+py_test(
+    name = "large_sieve_e2e",
+    srcs = ["tests/finish_e2e.py"],
+    main = "tests/finish_e2e.py",
+    deps = [":finish_lib", ":polyselect_lib", "@rules_python//python/runfiles"],
+    args = ["$(rlocationpath :gnfs_cpu)", "$(rlocationpath :gnfs)", "--cado-backend", "cognition", "--sieve-backend", "cognition"],
+    data = [":gnfs_cpu", ":gnfs"],
+    tags = ["manual", "requires-gpu", "requires-docker", "no-remote-exec", "no-cache"],
+    size = "large",
+    timeout = "long",
+    python_version = "3.12",
+)
 
 py_binary(
     name = "cado_matrix",

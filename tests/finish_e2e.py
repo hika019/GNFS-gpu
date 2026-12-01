@@ -21,6 +21,7 @@ p = argparse.ArgumentParser()
 p.add_argument('cpu')
 p.add_argument('gpu')
 p.add_argument('--cado-backend', choices=('cpu', 'cognition'), default='cpu')
+p.add_argument('--sieve-backend', choices=('native', 'cognition'), default='native')
 a = p.parse_args()
 n = 1000000016000000063
 # Exercise the fresh-job parameter probe even though the factorization fixture
@@ -38,9 +39,14 @@ with tempfile.TemporaryDirectory(prefix='gnfs-handoff-') as temp:
     result = subprocess.run([str(binary(a.gpu)), str(n), '--poly-file', str(poly),
                              '--relation-dir', str(rels), '--threads', '4',
                              '--cado-backend', a.cado_backend,
-                             '--B', '3000', '--lp', '60000', '--width', '512', '--height', '256',
+                             '--sieve-backend', a.sieve_backend, '--sieve-qrange', '20',
+                             '--B', '3000', '--lp', '65536' if a.sieve_backend == 'cognition' else '60000',
+                             '--width', '4096' if a.sieve_backend == 'cognition' else '512',
+                             '--height', '2048' if a.sieve_backend == 'cognition' else '256',
                              '--q-min', '3001', '--q-max', '3200', '--tiles', '3', '--max-tiles', '60'],
                             text=True, capture_output=True, timeout=300)
+    if a.sieve_backend == 'cognition':
+        work = work / 'cognition'
     print(result.stderr)
     print(result.stdout)
     if result.returncode:
@@ -69,9 +75,10 @@ with tempfile.TemporaryDirectory(prefix='gnfs-handoff-') as temp:
     assert all(line in result.stderr for line in logged)
     target = re.search(r'initial raw relation target=(\d+)', result.stderr)
     assert target and record['imported_raw_reports'] >= int(target[1])
-    assert result.stderr.index('sieve-only: new relations=') < result.stderr.index('running CADO')
+    collection_log = 'cognition tile=' if a.sieve_backend == 'cognition' else 'sieve-only: new relations='
+    assert result.stderr.index(collection_log) < result.stderr.index('running CADO')
     state = read_inventory(work)
-    assert len(state['sources']) > 3, 'initial collection must exceed the small per-round tile batch'
+    assert len(state['sources']) > (0 if a.sieve_backend == 'cognition' else 3)
     summary = json.loads((work / 'filtering.json').read_text())
     assert summary['product_verified'] and summary['excess'] > 0
     # Exercise real Windows spawn from the public Bazel zip, with enough shards

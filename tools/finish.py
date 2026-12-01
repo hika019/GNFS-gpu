@@ -258,6 +258,32 @@ class FinishLock:
 
 def read_job(directory, polynomial):
     manifest = (directory / 'manifest.txt').read_text(encoding='utf-8').strip()
+    if manifest.startswith('GNFS030 '):
+        job = json.loads(manifest[len('GNFS030 '):])
+        if not isinstance(job, dict) or job.get('collector') != 'cognition' or any(key not in job for key in
+                (*FIELDS, 'n', 'degree', 'y0', 'y1', 'coefficients', 'lim0', 'lim1',
+                 'lpb0', 'lpb1', 'mfb0', 'mfb1', 'qrange', 'I', 'sieve_image',
+                 'ncurves0', 'ncurves1')):
+            raise ValueError('invalid Cognition relation manifest')
+        if not all(type(job[key]) is int and job[key] >= 0 for key in
+                   (*FIELDS, 'n', 'degree', 'lim0', 'lim1', 'lpb0', 'lpb1', 'mfb0', 'mfb1', 'qrange', 'I', 'ncurves0', 'ncurves1')):
+            raise ValueError('invalid Cognition manifest settings')
+        if (type(job['y0']) is not int or type(job['y1']) is not int or job['y1'] <= 0 or
+                not isinstance(job['coefficients'], list) or
+                any(type(c) is not int for c in job['coefficients']) or
+                not isinstance(job['sieve_image'], str) or not job['sieve_image']):
+            raise ValueError('invalid Cognition polynomial/image settings')
+        if not (1 <= job['lpb0'] <= 63 and 1 <= job['lpb1'] <= 63 and
+                1 <= job['mfb0'] <= 120 and 1 <= job['mfb1'] <= 120 and job['qrange'] > 0 and
+                12 <= job['I'] <= 17 and job['width'] == 1 << job['I'] and
+                job['height'] * 2 == job['width'] and
+                2 <= job['lim0'] <= 0xffffffff and 2 <= job['lim1'] <= 0xffffffff and
+                job['lp'] == 1 << max(job['lpb0'], job['lpb1']) and
+                job['q_min'] < job['q_max']):
+            raise ValueError('unsupported Cognition prime/cofactor bounds')
+        job['manifest'] = manifest
+        _validate_job_polynomial(job, polynomial)
+        return job
     match = re.fullmatch(r'GNFS029 (\d+) degree=(\d+) m=(\d+) Y0=(-?\d+) '
                          r'Y1=(\d+) skew_log2=(-?\d+) coefficients=([-\d,]+) '
                          r'([\d ]+) raw-v1', manifest)
@@ -271,6 +297,11 @@ def read_job(directory, polynomial):
     job.update(n=int(n), degree=int(degree), y0=int(y0), y1=int(y1),
                coefficients=list(map(int, coefficients.rstrip(',').split(','))),
                manifest=manifest)
+    _validate_job_polynomial(job, polynomial)
+    return job
+
+
+def _validate_job_polynomial(job, polynomial):
     parsed = {}
     for line in polynomial.read_text(encoding='utf-8').splitlines():
         line = line.split('#', 1)[0]
@@ -284,11 +315,11 @@ def read_job(directory, polynomial):
     expected.update({f'c{i}': c for i, c in enumerate(job['coefficients'])})
     if parsed != expected or len(job['coefficients']) != job['degree'] + 1:
         raise ValueError('polynomial does not match relation manifest')
-    return job
 
 
 def prime32(n):
-    if not 2 <= n <= 0xffffffff:
+    # Retain the legacy function name for callers; certificates now carry uint64.
+    if not 2 <= n <= 0xffffffffffffffff:
         return False
     for p in (2, 3, 5, 7, 11):
         if n % p == 0:
@@ -297,8 +328,10 @@ def prime32(n):
     while d % 2 == 0:
         d //= 2
         s += 1
-    # Deterministic for the uint32 factors exported by this project.
-    for a in (2, 3, 5, 7, 11):
+    # Deterministic Miller-Rabin bases over the complete uint64 range.
+    for a in (2, 325, 9375, 28178, 450775, 9780504, 1795265022):
+        if a % n == 0:
+            continue
         x = pow(a, d, n)
         if x in (1, n - 1):
             continue
@@ -356,10 +389,12 @@ def checked_shard(path, job, out, primes, verify_relations=True):
                 for c in reversed(job['coefficients'][:-1]):
                     bp *= b
                     alg = alg * a + c * bp
-                for text, norm in zip(sides, (job['y1'] * a + job['y0'] * b, alg)):
+                for side, (text, norm) in enumerate(zip(sides, (job['y1'] * a + job['y0'] * b, alg))):
                     product = 1
                     for token in text.split(',') if text else ():
                         p = int(token, 16)
+                        if job.get('collector') == 'cognition' and p >= 1 << job[f'lpb{side}']:
+                            raise ValueError(f'{path}:{number}: factor exceeds side-{side} large-prime bound')
                         if p not in primes:
                             if not prime32(p):
                                 raise ValueError(f'{path}:{number}: nonprime factor {p}')
@@ -655,10 +690,10 @@ def cado_command(args, job, qnext):
            'tasks.polyselect.import=/work/job.poly',
            'tasks.sieve.import=@/work/relations.list',
            'tasks.sieve.rels_wanted=1', f'tasks.qmin={qnext}',
-           f'tasks.lim0={job["B"]}', f'tasks.lim1={job["B"]}',
-           f'tasks.lpb0={lpb}', f'tasks.lpb1={lpb}',
-           f'tasks.sieve.mfb0={lpb * job["k"]}',
-           f'tasks.sieve.mfb1={lpb * job["k"]}',
+           f'tasks.lim0={job.get("lim0", job["B"])}', f'tasks.lim1={job.get("lim1", job["B"])}',
+           f'tasks.lpb0={job.get("lpb0", lpb)}', f'tasks.lpb1={job.get("lpb1", lpb)}',
+           f'tasks.sieve.mfb0={job.get("mfb0", lpb * job["k"])}',
+           f'tasks.sieve.mfb1={job.get("mfb1", lpb * job["k"])}',
            'tasks.filter.add_ratio=0.10']
     if getattr(args, 'cado_backend', 'cpu') == 'cognition':
         cmd += ['tasks.linalg.bwc.execpath=/usr/local/bin',
@@ -794,7 +829,7 @@ def collect(args, job, target, relation_count=0):
             lock.child_done()
 
 
-def main(argv=None, native_options=()):
+def main(argv=None, native_options=(), collector=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--poly-file', type=Path, required=True)
     p.add_argument('--relation-dir', type=Path, required=True)
@@ -815,6 +850,7 @@ def main(argv=None, native_options=()):
     args = p.parse_args(argv)
     resolve_cado_options(args, p)
     args.native_options = list(native_options)
+    collect_relations = collector or collect
     if args.threads < 1 or args.tiles_per_round < 1 or args.max_tiles < 0:
         p.error('threads and tiles-per-round must be positive; max-tiles must be >=0')
     if args.filter_only and args.gpu_binary:
@@ -840,8 +876,12 @@ def main(argv=None, native_options=()):
                 ['docker', 'image', 'inspect', '--format', '{{.Id}}', args.image], text=True).strip()
             if args.cado_backend == 'cognition':
                 probe_cado_gpu(args)
-        total, qnext = prepare(args.relation_dir, args.work_dir, job, args.threads,
-                               args.recheck_imported, args.verify_relations)
+        if collector and not any(args.relation_dir.glob('tile-*.rels')) and not (args.prepare_only or args.filter_only):
+            ImportInventory(args.work_dir, job['manifest']).close()
+            total, qnext = 0, job['q_min']
+        else:
+            total, qnext = prepare(args.relation_dir, args.work_dir, job, args.threads,
+                                   args.recheck_imported, args.verify_relations)
         if args.prepare_only:
             return 0
         wanted = relation_target(job)
@@ -852,7 +892,7 @@ def main(argv=None, native_options=()):
             if args.max_tiles and next_tile >= args.max_tiles:
                 break
             # Native collection stops on actual accepted reports, not an extrapolated yield.
-            collect(args, job, args.max_tiles, relation_count=wanted - total)
+            collect_relations(args, job, args.max_tiles, relation_count=wanted - total)
             previous = total
             total, qnext = prepare(args.relation_dir, args.work_dir, job, args.threads,
                                    args.recheck_imported, args.verify_relations)
@@ -887,7 +927,7 @@ def main(argv=None, native_options=()):
             if target <= next_tile:
                 log_message('GPU tile budget exhausted; no factors found')
                 return 1
-            collect(args, job, target)
+            collect_relations(args, job, target)
             previous = total
             total, qnext = prepare(args.relation_dir, args.work_dir, job, args.threads,
                                    args.recheck_imported, args.verify_relations)

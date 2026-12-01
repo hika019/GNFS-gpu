@@ -10,6 +10,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import tempfile
 
 from python.runfiles import runfiles
 from tools import finish, polyselect
@@ -23,6 +24,49 @@ def native_binary():
     return str(Path(resolved).resolve())
 
 
+def save_job_polynomial(source, snapshot):
+    """Publish the exact input before native collection can create a manifest."""
+    data = source.read_bytes()
+    if snapshot.exists():
+        if snapshot.read_bytes() != data:
+            raise ValueError('polynomial differs from the existing work directory')
+        return snapshot
+    fd, name = tempfile.mkstemp(prefix='.job.poly.', suffix='.tmp', dir=snapshot.parent)
+    tmp = Path(name)
+    try:
+        with os.fdopen(fd, 'wb') as out:
+            out.write(data)
+        finish._replace_file(tmp, snapshot)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return snapshot
+
+
+def recover_job_polynomial(directory, work, n):
+    """Recover old interrupted bootstraps only from a matching verified cache."""
+    snapshot = work / 'job.poly'
+    if snapshot.is_file():
+        return snapshot
+    cache = work / 'polyselect'
+    metadata = cache / 'selection.json'
+    if not metadata.is_file():
+        raise ValueError('resuming this job needs --poly-file (no saved polynomial in the work directory)')
+    saved = json.loads(metadata.read_text())
+    if saved.get('n') != str(n):
+        raise ValueError('polynomial selection cache belongs to different N')
+    selected = (cache / saved['selected']).resolve()
+    if not selected.is_relative_to(cache.resolve()):
+        raise ValueError('selected polynomial path escapes the cache')
+    if hashlib.sha256(selected.read_bytes()).hexdigest() != saved['selected_sha256']:
+        raise ValueError('saved polynomial selection was modified')
+    job = finish.read_job(directory, selected)
+    if job['n'] != n:
+        raise ValueError('N does not match the relation manifest')
+    save_job_polynomial(selected, snapshot)
+    finish.log_message(f'restored saved polynomial from {selected}')
+    return snapshot
+
+
 def parse_args(argv):
     p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False, epilog=
         'Other sieve options (--B, --lp, --q-min, --q-max, --audit, etc.) are forwarded.')
@@ -34,6 +78,10 @@ def parse_args(argv):
     p.add_argument('--work-dir', type=Path, help='default: <relation-dir>.work')
     p.add_argument('--write-poly', type=Path)
     p.add_argument('--sieve-only', action='store_true', help='save relations and stop before filtering')
+    p.add_argument('--sieve-backend', choices=('auto', 'native', 'cognition'), default='auto',
+                   help='auto uses Cognition for inputs above 150 decimal digits')
+    p.add_argument('--sieve-qrange', type=int,
+                   help='special-q interval per Cognition shard (default 1000)')
     p.add_argument('--tiles', '--tiles-per-round', dest='tiles', type=int,
                    help='tiles per collection round; in --sieve-only mode, total tile budget')
     p.add_argument('--max-tiles', type=int, default=0, help='total tile limit for factorization; 0=unlimited')
@@ -53,7 +101,7 @@ def parse_args(argv):
     p.add_argument('--native', action='store_true', help=argparse.SUPPRESS)
     args, other = p.parse_known_args(argv)
     finish.resolve_cado_options(args, p)
-    if args.threads < 1 or args.poly_seconds < 1 or args.max_tiles < 0 or args.log_every < 0 or (args.tiles is not None and args.tiles < 0):
+    if args.threads < 1 or args.poly_seconds < 1 or (args.sieve_qrange is not None and args.sieve_qrange < 1) or args.max_tiles < 0 or args.log_every < 0 or (args.tiles is not None and args.tiles < 0):
         p.error('threads and poly-seconds must be positive; tiles, max-tiles and log-every must be nonnegative')
     if args.sieve_only and (args.filter_only or args.prepare_only):
         p.error('--sieve-only cannot be combined with --filter-only/--prepare-only')
@@ -84,6 +132,11 @@ def main(argv=None):
     # Small ordinary inputs keep the native E2E; large jobs use scalable CADO
     # postprocessing. Explicit raw collection always has the same semantics.
     n = int(args.n)
+    large_sieve = (args.sieve_backend == 'cognition' or
+                   (args.sieve_backend == 'auto' and len(str(n)) > 150))
+    if large_sieve and not (args.plan or args.native or n % 2 == 0 or math.isqrt(n) ** 2 == n):
+        from tools import large_sieve as cognition_sieve
+        return cognition_sieve.main(args, other, backend, base)
     native = (args.native or args.plan or args.sieve_only or n % 2 == 0 or math.isqrt(n) ** 2 == n or
               (int(args.n).bit_length() <= 200 and args.relation_dir is None and
                not args.filter_only and not args.prepare_only))
@@ -114,6 +167,7 @@ def main(argv=None):
             raise ValueError('no relation manifest; run without --filter-only/--prepare-only to collect first')
         args.work_dir.mkdir(parents=True, exist_ok=True)
         settings = None
+        generated_polynomial = False
         if args.poly_file is None:
             if n.bit_length() > 200 and '--poly' not in other:
                 settings = json.loads(subprocess.check_output([backend, args.n, *other, '--settings'], text=True))
@@ -124,6 +178,10 @@ def main(argv=None):
             else:
                 args.poly_file = args.write_poly or snapshot
                 cmd += ['--write-poly', str(args.poly_file)]
+                generated_polynomial = True
+        if not generated_polynomial:
+            args.poly_file = save_job_polynomial(args.poly_file, snapshot)
+            cmd[cmd.index('--poly-file') + 1] = str(args.poly_file)
         if settings is None:
             settings = json.loads(subprocess.check_output([backend, args.n, *other, '--settings'], text=True))
         wanted = finish.relation_target(settings)
@@ -134,9 +192,7 @@ def main(argv=None):
             # Native pre-processing may already have printed verified factors.
             return result.returncode
     elif args.poly_file is None:
-        if not snapshot.is_file():
-            raise ValueError('resuming this job needs --poly-file (no saved polynomial in the work directory)')
-        args.poly_file = snapshot
+        args.poly_file = recover_job_polynomial(args.relation_dir, args.work_dir, n)
     job = finish.read_job(args.relation_dir, args.poly_file)
     if job['n'] != int(args.n):
         raise ValueError('N does not match the relation manifest')

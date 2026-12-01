@@ -38,3 +38,12 @@ ENV BWC_LA_BUILD=/cado/build/cognition-la \
     OMPI_ALLOW_RUN_AS_ROOT=1 OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1 \
     NVIDIA_DRIVER_CAPABILITIES=compute,utility
 
+# Large-input sieving uses the same fork's 64-bit prime certificates and
+# up-to-120-bit cofactor pipeline, including CADO facul for pending sides.
+COPY ada-sieve.patch /tmp/ada-sieve.patch
+RUN git apply /tmp/ada-sieve.patch \
+    && make -C gpu-siever -j"${JOBS}" glas-gpu \
+      CADO_BUILD=/cado/build/buildkitsandbox CUDA_ARCH="${CUDA_ARCH}" \
+      NVCCFLAGS="-O3 -std=c++17 --extended-lambda -gencode arch=compute_${CUDA_ARCH},code=sm_${CUDA_ARCH} -gencode arch=compute_${CUDA_ARCH},code=compute_${CUDA_ARCH}" \
+    && cp gpu-siever/glas-gpu /usr/local/bin/cognition-glas
+

@@ -18,6 +18,7 @@ from tools.finish import (cado_command, checked_shard, prepare, prime32,
 from tools.tune import relation_stats
 from tools import gnfs as cli
 from tools import finish
+from tools import large_sieve
 
 
 class HandoffTest(unittest.TestCase):
@@ -642,10 +643,120 @@ class HandoffTest(unittest.TestCase):
             read_job(self.rels, self.poly)
 
     def test_prime_boundaries(self):
-        for n in (2, 3, 37, 4294967291):
+        for n in (2, 3, 37, 4294967291, 4294967311, 34359865769, 18446744073709551557):
             self.assertTrue(prime32(n))
-        for n in (0, 1, 9, 3215031751, 4294967295, 4294967311):
+        for n in (0, 1, 9, 3215031751, 4294967295, 341550071728321, 3825123056546413051, 1 << 64):
             self.assertFalse(prime32(n))
+
+    def cognition_job(self):
+        job = dict(self.job, collector='cognition', lim0=100, lim1=100,
+                   lp=1 << 39, lpb0=38, lpb1=39, mfb0=109, mfb1=120,
+                   q_min=101, q_max=1001, qrange=100, I=12, width=4096, height=2048,
+                   ncurves0=28, ncurves1=31, sieve_image='cado-nfs-cognition')
+        job.pop('manifest')
+        return job
+
+    def test_cognition_manifest_and_side_specific_cado_bounds(self):
+        job = self.cognition_job()
+        manifest = self.rels / 'manifest.txt'
+        manifest.write_text('GNFS030 ' + json.dumps(job))
+        restored = read_job(self.rels, self.poly)
+        self.assertEqual({k: v for k, v in restored.items() if k != 'manifest'}, job)
+        args = argparse.Namespace(work_dir=self.work, image='cado-nfs-local', threads=2,
+                                  gpu_binary=Path('backend'), filter_only=False)
+        cmd = cado_command(args, restored, 201)
+        for setting in ('tasks.lpb0=38', 'tasks.lpb1=39',
+                        'tasks.sieve.mfb0=109', 'tasks.sieve.mfb1=120'):
+            self.assertIn(setting, cmd)
+        for changed in ([], dict(job, lpb0=64), dict(job, mfb1=121),
+                        dict(job, height=1), dict(job, coefficients='wrong'),
+                        dict(job, qrange=0), dict(job, lp=1 << 31)):
+            manifest.write_text('GNFS030 ' + json.dumps(changed))
+            with self.assertRaises(ValueError):
+                read_job(self.rels, self.poly)
+
+    def test_cognition_profile_uses_wide_bounds_and_supported_geometry(self):
+        settings = {k: self.job[k] for k in ('B', 'lp', 'k', 'width', 'height', 'q', 'q_min', 'q_max')}
+        metadata = dict(file='params.c270', values={'tasks.lpb0': 38, 'tasks.lpb1': 39,
+                        'tasks.sieve.mfb0': 109, 'tasks.sieve.mfb1': 120})
+        def profile(options=(), **overrides):
+            return large_sieve.profile(10763, self.poly, dict(settings, **overrides),
+                                       metadata, options, 100, 'cado-nfs-cognition')
+        job = profile()
+        self.assertEqual((job['lpb0'], job['lpb1'], job['mfb0'], job['mfb1']), (38, 39, 109, 120))
+        self.assertEqual((job['width'], job['height'], job['I']), (4096, 2048, 12))
+        with self.assertRaisesRegex(ValueError, 'width'):
+            profile(['--width', '2048'], width=2048, height=1024)
+        with self.assertRaisesRegex(ValueError, 'power of two'):
+            profile(['--lp', '300'])
+        fixed = profile(['--q', '503'], q=503)
+        self.assertEqual((fixed['q_min'], fixed['q_max']), (503, 504))
+
+    def test_uint64_certificate_import_and_side_bound(self):
+        prime = 34359865769
+        job = self.cognition_job()
+        job['y0'] = prime - 4
+        self.shard.write_text('# GNFS-GPU tile 0 q=101 root=0 source=cognition-glas\n'
+                              f'2,1:{prime:x}:25\n# Total 1 reports [test]\n')
+        out = io.BytesIO()
+        self.assertEqual(checked_shard(self.shard, job, out, set())['count'], 1)
+        self.assertIn(f'{prime:x}'.encode(), out.getvalue())
+        job['lpb0'] = 31
+        with self.assertRaisesRegex(ValueError, 'side-0 large-prime bound'):
+            checked_shard(self.shard, job, io.BytesIO(), set())
+
+    def test_cognition_cursor_recovers_published_shard_without_resieving(self):
+        args = argparse.Namespace(work_dir=self.work, relation_dir=self.rels,
+                                  native_options=[], threads=1)
+        before = self.shard.read_bytes(), self.shard.stat().st_mtime_ns
+        with patch('tools.large_sieve._run', side_effect=AssertionError('resieved committed tile')):
+            large_sieve.collect(args, self.cognition_job(), 1)
+        self.assertEqual(json.loads((self.work / 'sieve-cursor.json').read_text()),
+                         dict(next_tile=1, reports=2))
+        self.assertEqual((self.shard.read_bytes(), self.shard.stat().st_mtime_ns), before)
+
+    def test_external_collector_bootstraps_before_any_shards_exist(self):
+        self.shard.unlink()
+        def collector(args, job, target, relation_count=0):
+            self.assertEqual(finish.next_tile_index(self.work), 0)
+            self.assertEqual(relation_count, 2)
+            self.shard.write_text(self.valid)
+        opts = ['--poly-file', str(self.poly), '--relation-dir', str(self.rels),
+                '--work-dir', str(self.work), '--gpu-binary', 'backend', '--threads', '1',
+                '--cado-backend', 'cpu']
+        with patch('tools.finish.subprocess.check_output', return_value='image-id'), \
+             patch('tools.finish.relation_target', return_value=2), \
+             patch('tools.finish.run_cado', return_value=([101, 107], False)):
+            self.assertEqual(finish.main(opts, collector=collector), 0)
+        self.assertEqual(sum(r['count'] for r in finish.read_inventory(self.work)['sources'].values()), 2)
+
+    def test_cognition_rejects_bad_certificate_before_publication(self):
+        self.shard.unlink()
+        args = argparse.Namespace(work_dir=self.work, relation_dir=self.rels,
+                                  native_options=['--cpu'], threads=1)
+        def bad_kernel(command, unused):
+            output = Path(command[command.index('--output') + 1]).name
+            (self.work / output).write_text('2,1:9:25\n')
+        with patch('tools.large_sieve._run', side_effect=bad_kernel):
+            with self.assertRaisesRegex(ValueError, 'nonprime factor'):
+                large_sieve.collect(args, self.cognition_job(), 1)
+        self.assertFalse(self.shard.exists())
+        self.assertEqual(json.loads((self.work / 'sieve-cursor.json').read_text()),
+                         dict(next_tile=0, reports=0))
+
+    def test_large_inputs_route_to_cognition_unless_native_requested(self):
+        n = str(10 ** 200 + 3)
+        with patch('tools.gnfs.native_binary', return_value='backend'), \
+             patch('tools.large_sieve.main', return_value=0) as collector, \
+             patch('tools.gnfs.subprocess.run') as native:
+            native.return_value.returncode = 0
+            self.assertEqual(cli.main([n, '--sieve-only', '--relation-dir', str(self.rels)]), 0)
+            self.assertEqual(collector.call_count, 1)
+            native.assert_not_called()
+            self.assertEqual(cli.main([n, '--sieve-backend', 'native', '--sieve-only',
+                                       '--relation-dir', str(self.rels)]), 0)
+            self.assertEqual(collector.call_count, 1)
+            native.assert_called_once()
 
     def test_no_cpu_work_in_gpu_or_filter_only_mode(self):
         args = argparse.Namespace(work_dir=self.work, image='cado-nfs-local', threads=2,

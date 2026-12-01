@@ -576,3 +576,77 @@ PASS: polyselect_unit9 cases (5.9s target), finish_unit (11.9s), cognition_e2e
 (41.8s), now including a real parameter JSON probe before the GPU factorization.
 The unit regression simulates banner output from the default entrypoint.
 Artifacts: out/json-banner-tests.log, out/bazel-query-recovery-isolated.log.
+
+2026-12-01 JST: resume after interrupted first collection
+Bug: the first potentially unbounded relation-target collection ran before
+finish.main copied the selected polynomial to job.poly. Interrupting that phase
+left a relation manifest but no polynomial snapshot, preventing ordinary resume.
+Selected/explicit input polynomials are now published atomically before initial
+collection and the native command uses that immutable snapshot. Native-generated
+base polynomials still use the existing --write-poly path before native sieving.
+Legacy selected-polynomial caches can restore a missing job.poly only after N,
+SHA256, cache path confinement and manifest-polynomial checks; no new selection.
+Existing differing snapshots are refused.
+PASS: polyselect_unit11 cases (6.8s target), finish_unit (12.1s), cognition_e2e
+(47.6s). Regression cases interrupt collection before it finishes, check the
+snapshot already exists, restore a legacy cache through the CLI, and reject
+changed candidates/hashes, wrong-N caches, escaping paths and manifest mismatch.
+Actual user's280-digit job: --prepare-only restored job.poly from candidate-0
+without rerunning selection or launching collection. All2735 native shards
+imported, raw reports0, prepare1.922s,20 workers. Candidate SHA256 matches the
+saved selection and the polynomial matches the relation manifest.
+The pasted progress log covers2730 tiles,122 residual candidates,0 accepted.
+This validates resume, not280-digit factorization or a solution to its yield.
+Current native defaults above150 digits share B38M/lp2^31/I14, whereas the saved
+CADO c270 metadata has lpb38/39. uint32 large primes remain a scaling limitation.
+Artifacts: out/resume-poly-tests.log, out/resume-poly-actual.log.
+
+2026-12-01 JST: uint64 large primes and nonzero large-input collection
+Native --lp, Options ABI (48 bytes), GPU factor buffers/kernels, CPU certificates
+and raw hexadecimal output now carry uint64. Factor-base entries and native
+special-q remain uint32. Signed reduction also supports moduli above INT64_MAX.
+GPU residual factoring remains uint64; wider residuals use the existing CPU path.
+Python's legacy-named prime32 checker now uses deterministic uint64 MR bases.
+CPU and GPU audit fixtures export the exact 36-bit rational prime34359865769
+as 2,1:80001f1a9:25 and independently check both norm products/primality.
+PASS: unit, wide_unit, advanced_unit, nvrtc_smoke, advanced_cpu, advanced_gpu.
+Generated device source matches tools/generate_device.py byte-for-byte.
+
+Auto inputs above150 decimal digits now collect through the pinned Cognition
+GPU siever with CADO facul/adaptive cofactoring up to120 bits. The combined image
+builds cognition-glas. Ada uses block-local synchronization, with SM90 cluster
+modes rejected on SM<90. Actual GPU kernel requires I12..17; explicit unsupported
+geometry is refused and small implicit geometry is raised to I12.
+Bounded native FB/tile geometry is retained; side LPB/MFB/ncurves come from CADO.
+GNFS030 manifests, atomic interval shards/cursors, independent full certificate
+validation before publication, and side-specific CADO import bounds are wired
+through the public CLI. Old GNFS029 datasets/imports remain separate and intact.
+
+Actual user's280-digit N, same saved degree6 polynomial, RTX4090/Windows host:
+  lim0/1=38M, I14, lpb0/1=38/39, mfb0/1=109/120, qmin10M.
+  Reference metadata=params.c270; this is not its full multi-billion FB profile.
+  Previous native run:2730 logged tiles,122 residual candidates,0 accepted.
+  First isolated q=[10000000,10000100):2 reports,3 special-q roots,1.95s internal
+  elapsed including1.14s startup. Full host primality/product verification passes.
+  Public CLI:2 intervals produced3 reports; resume --tiles3 adds3, total6.
+  Maximum saved prime534265758893 (39 bits). All6 pass --verify-relations and
+  prepare-only (3 shards,0.047s). Header/cursor interval units differ from native
+  tile units; this sample is not a full-factorization benchmark or an ETA.
+  Original manifest and first2 published shards retain identical SHA256/mtime.
+  New data: rels/cognition; work: rels.work/cognition; no280-digit factors found.
+
+PASS: large_sieve_e2e69.7s: public CLI Cognition GPU collection -> full independent
+verification -> CADO import/filter -> GPU Krylov/Mksol -> sqrt -> factors
+1000000007*1000000009=1000000016000000063. First interval64330 raw reports;
+initial target7946 is only a starting budget. Parallel structural/full import
+fixtures produce identical bundles. Existing native-sieve cognition_e2e52.2s
+and polyselect_unit11 cases also pass. Physical multi-GPU and Linux-host runs
+were not newly tested; the tested Windows host uses the Linux GPU container.
+Artifacts: out/u64-collector-tests.log, out/u64-final-regression.log,
+out/u64-final-unit.log, out/large-prime-resume.log, out/large-prime-import.log,
+out/large-prime-proof.json, out/u64-fixture/.
+Final finish_unit:47 cases pass (12.7s Bazel target). Covers uint64 prime
+boundaries/pseudoprimes, GNFS030 and side LP bounds, publication failure, cursor
+recovery, fresh empty-job bootstrap, auto routing and supported GPU geometry.
+Certificate checking streams to a discard sink instead of copying entire shards
+into memory. Final git diff --check passes.

@@ -10,7 +10,7 @@
 #include <random>
 #include <map>
 namespace gnfs {
-static_assert(sizeof(Poly)==40 && sizeof(Tile)==56 && sizeof(Entry)==32 && sizeof(Candidate)==24 && sizeof(Side)==544 && sizeof(Result)==1112 && sizeof(Options)==40, "host ABI mismatch");
+static_assert(sizeof(Poly)==40 && sizeof(Tile)==56 && sizeof(Entry)==32 && sizeof(Candidate)==24 && sizeof(Side)==544 && sizeof(Result)==1112 && sizeof(Options)==48, "host ABI mismatch");
 static U cache_hash(const char* data,size_t n){U h=14695981039346656037ULL;for(size_t i=0;i<n;i++){h^=static_cast<unsigned char>(data[i]);h*=1099511628211ULL;}return h;}
 static fs::path cubin_path(int major,int minor){auto dir=std::getenv("GNFS_NVRTC_CACHE");if(!dir||!*dir||std::getenv("GNFS_NVRTC"))return {};std::string key=std::string("cuda13.0.2;std=c++17;fmad=false;ftz=false;")+std::to_string(major)+"."+std::to_string(minor)+";"+std::to_string(cache_hash(device_source,std::strlen(device_source)));return fs::path(dir)/(key+".cubin-cache");}
 static std::vector<char> read_cubin(const fs::path& p){if(p.empty())return {};std::ifstream in(p,std::ios::binary);U n=0,h=0;if(!in.read(reinterpret_cast<char*>(&n),sizeof n)||!in.read(reinterpret_cast<char*>(&h),sizeof h)||!n||n>64*1024*1024)return {};std::vector<char> data(static_cast<size_t>(n));if(!in.read(data.data(),data.size())||in.peek()!=EOF||cache_hash(data.data(),data.size())!=h)return {};return data;}
@@ -217,9 +217,9 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
  rank.release();bits.release();for(auto& e:ent){e.es.reset();e.trial.reset();e.recip.reset();}if(error.get(0))throw std::logic_error("GPU limb bound overflow");
  Dev<V> m(nc+1),o2(nc+1);m.zero();K(wide_filter,nc,nc,L,res.p,bd.p,m.p);scan<V>(m.p,o2.p,nc+1);V no=o2.get(nc);driver().count("filtered",no);b.rejected=nc-no;if(!no)return b;
  Dev<Candidate> out(no);Dev<V> ores(size_t(no)*2*L);K(wide_output,nc,nc,L,m.p,o2.p,cs.p,res.p,out.p,ores.p);cs.release();res.release();bd.release();
- // Residuals are bounded by lp^k, independent of the original N size. Default k=2
- // and uint32 lp imply a 64-bit bound. Wider sides remain exact CPU fallback.
- b.factor_stride=std::min<V>(o.k,64);Dev<V> statuses(size_t(no)*2),fac(size_t(no)*2*b.factor_stride);fac.zero();
+ // Residuals are bounded by lp^k, independent of the original N size. Residuals
+ // fitting uint64 run on the GPU; wider sides remain exact CPU fallback.
+ b.factor_stride=std::min<V>(o.k,64);Dev<V> statuses(size_t(no)*2);Dev<U> fac(size_t(no)*2*b.factor_stride);fac.zero();
  // Audit mode keeps the unstaged kernel: the host re-checks every GPU rejection.
  if(o.audit)K(wide_cofactor,U(no)*2,no,L,ores.p,out.p,o,b.factor_stride,statuses.p,fac.p);
  else{K(cof_quick,U(no)*2,no,L,ores.p,o,b.factor_stride,statuses.p,fac.p);Dev<V> list(size_t(no)*2),count(1);
@@ -237,7 +237,7 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
  }
  m.release();o2.release();b.candidates.resize(no);b.residuals.resize(size_t(no)*2*L);dtoh(b.candidates.data(),out.p,no*sizeof(Candidate));dtoh(b.residuals.data(),ores.p,b.residuals.size()*sizeof(V));
  b.factor_status.resize(size_t(no)*2);b.factors.resize(size_t(no)*2*b.factor_stride);
- dtoh(b.factor_status.data(),statuses.p,b.factor_status.size()*sizeof(V));if(driver().profile){U ok=0,ok0=0,ok1=0;for(V i=0;i<no;i++){bool x=b.factor_status[2*i]<UINT32_MAX-1,y=b.factor_status[2*i+1]<UINT32_MAX-1;ok0+=x;ok1+=y;ok+=x&&y;}driver().count("cof_ok0",ok0);driver().count("cof_ok1",ok1);driver().count("cof_both",ok);}if(!b.factors.empty())dtoh(b.factors.data(),fac.p,b.factors.size()*sizeof(V));
+ dtoh(b.factor_status.data(),statuses.p,b.factor_status.size()*sizeof(V));if(driver().profile){U ok=0,ok0=0,ok1=0;for(V i=0;i<no;i++){bool x=b.factor_status[2*i]<UINT32_MAX-1,y=b.factor_status[2*i+1]<UINT32_MAX-1;ok0+=x;ok1+=y;ok+=x&&y;}driver().count("cof_ok0",ok0);driver().count("cof_ok1",ok1);driver().count("cof_both",ok);}if(!b.factors.empty())dtoh(b.factors.data(),fac.p,b.factors.size()*sizeof(U));
  return b;
 }
 // Split only when CUDA reports allocation exhaustion. Row splitting preserves

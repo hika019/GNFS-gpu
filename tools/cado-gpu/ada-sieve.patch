@@ -1,0 +1,39 @@
+--- a/gpu-siever/src/sieve_core_gpu.cu
++++ b/gpu-siever/src/sieve_core_gpu.cu
+@@ -1277,6 +1277,7 @@
+     uint32_t off = ((uint64_t)r * jb + I / 2) % q;
+     if constexpr (ROWS) {
+         static_assert(FILL_THREADS * ROWS < (1u << (32 - 17)));
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+         auto const cluster = cooperative_groups::this_cluster();
+         auto sync = [&] {
+             if constexpr (C == 1) __syncthreads();
+@@ -1286,6 +1287,11 @@
+             if constexpr (C == 1) return p;
+             else return cluster.map_shared_rank(p, rank);
+         };
++#else
++        // Ada has block-local shared memory; C=1 uses the same algorithm.
++        auto sync = [&] { __syncthreads(); };
++        auto map = [&](uint32_t * p, uint32_t) { return p; };
++#endif
+         uint32_t const rank = blockIdx.x % C;
+         uint32_t const regions = ROWS << max((int)t.logI - SREG_LOG, 0);
+         extern __shared__ uint32_t row_window_storage[];
+@@ -3522,6 +3528,16 @@
+     assert(ctx.fill_row_window == 0 || ctx.fill_row_window == 8 ||
+            ctx.fill_row_window == 16 || ctx.fill_row_window == 32);
+     assert(ctx.fill_row_cluster == 1 || (ctx.fill_row_cluster == 2 && ctx.fill_row_window));
++    if (ctx.fill_row_cluster > 1) {
++        int device = 0;
++        cudaDeviceProp prop{};
++        CUDA_CHECK(cudaGetDevice(&device));
++        CUDA_CHECK(cudaGetDeviceProperties(&prop, device));
++        if (prop.major < 9) {
++            fprintf(stderr, "GLAS_FILL_ROW_CLUSTER>1 requires SM90 or newer\n");
++            abort();
++        }
++    }
+     assert(ctx.fill_row_window_blocks == 2 || ctx.fill_row_window_blocks == 6);
+     assert((!ctx.fill_row_window_lean && ctx.fill_row_window_blocks == 2) ||
+            (ctx.fill_row_window == 8 && ctx.fill_row_cluster == 1));

@@ -21,10 +21,10 @@ struct FBRoot { V p,mod,r,projective; }; // factor-base root (prime power modulu
 struct Candidate { V pos; I a,b; };
 struct Side { U n,rem; U factors[MAXF]; V size,small,status; }; // 0 pending, 1 done, 2 reject, 3 unresolved, 4 overflow
 struct Result { Candidate c; Side s[2]; };
-struct Options { V small=32, batch=128, slack=0, lp=1000, k=2, rho=1000, curves=4, ecm_b1=100, ecm_b2=0; bool all=false, audit=false; };
+struct Options { U lp=1000; V small=32, batch=128, slack=0, k=2, rho=1000, curves=4, ecm_b1=100, ecm_b2=0; bool all=false, audit=false; };
 HD inline U gcd(U a,U b){while(b){U t=a%b;a=b;b=t;}return a;}
 HD inline U mag(I a){return a<0?U(-(a+1))+1:U(a);}
-HD inline U mod(I a,U n){I r=a%I(n);return r<0?U(r+I(n)):U(r);}
+HD inline U mod(I a,U n){U r=mag(a)%n;return a<0&&r?n-r:r;}
 HD inline U add(U a,U b,U n){return a>=n-b?a-(n-b):a+b;}
 HD inline U sub(U a,U b,U n){return a>=b?a-b:n-(b-a);}
 HD inline U mul(U a,U b,U n){if(n<=UINT32_MAX)return a*b%n; U r=0;while(b){if(b&1)r=add(r,a,n);b>>=1;if(b)a=add(a,a,n);}return r;}
