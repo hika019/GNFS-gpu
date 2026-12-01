@@ -1,0 +1,10 @@
+exports_files(["r1136.manifest", "msieve.BUILD.bazel", "portability.patch"])
+
+# Win32 replacement for the few pthread calls in Msieve's common/thread.c.
+# Linux uses the system pthread library.
+cc_library(
+    name = "win_pthreads",
+    hdrs = ["wincompat/pthread.h"],
+    strip_include_prefix = "wincompat",
+    visibility = ["//visibility:public"],
+)
