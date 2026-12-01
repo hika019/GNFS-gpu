@@ -21,17 +21,30 @@
 - **CADOの扱い**: ブランチはCADOを削除して置き換えている。#23の方針（CADOは比較用の任意経路として残す）と合わせるには、CADO経路を残したままMsieveを既定にする形に作り直す必要がある。
 - **大入力プロファイル**: masterの150桁超の設定はlpb 38/39（素因子が32bitを超える）。ブランチの `msieve.py` は (a,b) の範囲は確認するが、素因子の大きさは確認していない。
 
-## 3. 取得元（2026-12-01 GitHub APIで確認）
+## 3. 取得元（2026-12-01 確認）
 
 | リポジトリ | 中身 | 最終更新 |
 |---|---|---|
-| 公式: SourceForge `msieve` のSVN | 作者（jasonp_sf）と brgladman が更新している本家 | 自動取得が拒否され（HTTP 403）未確認 |
+| **本家: SourceForge SVN** `https://svn.code.sf.net/p/msieve/code/trunk` | 作者 jasonp_sf と brgladman が更新。Webページ（sourceforge.net）は自動取得を拒否（403）するが、SVNサーバーには直接アクセスできる | trunkの最終変更 **r1136（2026-11-21）**。リポジトリ全体のHEADは r1145 |
 | `azet/msieve`（ブランチが使用中） | SourceForgeから **1回だけ取り込んだスナップショット**（1コミット、2013-10-04） | 2013-10 |
-| `upiter/msieve` | SVN履歴を変換したもの（562コミット、2009-07〜2022-12）＋2023年のREADMEのMarkdown化 | コードは2022-12（CUDA 12.0対応） |
+| `upiter/msieve` | SVN履歴を変換したもの（562コミット、2009-07〜2022-12）＋2023年のREADMEのMarkdown化 | コードは2022-12 |
 
-- `azet` 版には2014年以降の修正が入っていない。たとえば 2021-02-07「fix buffer overflows caused by array offsets exceeding 2^32」は大規模入力に直接関係する。
-- 評価には **SourceForgeの特定のSVN revision** を固定するのが本筋。`upiter` を使う場合は、そのrevisionと内容が一致することを確認してから固定する。
-- `upiter` 版にはCUDA版のソース（`cub`、`aprcl` 等）も含まれる。同梱物のライセンスは `docs/LICENSE-DECISION.md` の注意点と同じく未確認。
+本家trunkの最近の変更（SVN logより抜粋）:
+
+| rev | 日付 | 内容 |
+|---|---|---|
+| r1136 | 2026-11-21 | merge stage1opt branch（多項式選択stage 1） |
+| r1131 | 2026-11-19 | merge polysize branch |
+| r1124 | 2026-11-16 | 次数6のroot sieveの不具合修正 |
+| r1076 | 2026-04-23 | **NFS relationで b > 2^32 を許可** |
+| r1056 | 2024-06-09 | NVIDIAアーキテクチャ対応の更新 |
+| — | 2021-02-07 | 2^32を超える配列オフセットでのバッファオーバーフロー修正 |
+
+- 本家は2026年も活発に開発されている（特に多項式選択）。`Changes` の未リリース版1.54には「16GBを超えるデータでのsingleton/clique除去の修正」「b > 2^32 の対応」がある。どちらも大規模入力（#33 #36）に直接関係する。
+- `azet` 版にはこれらが入っていない。ブランチの `msieve.py` が課している「0 < b < 2^32」は古い版の制約。
+- trunkの `Readme` も引き続き「public domain」と記載（確認済み）。
+- **評価には本家SVNの特定revisionを固定する**。trunkは変化が速いので、HEADを追わない。
+- Bazelでの取得方法は要検討。`http_archive` はSVNを直接扱えない。候補は (a) 固定revisionのスナップショットを自前で作ってsha256で固定、(b) revision固定でSVNのWebDAVから取得するrepository_rule、(c) `svn export` を使うrule（svnクライアントが必要になるので避けたい）。(a) はコードの再配布にあたるので #43 の決定後。
 
 ## 4. ブランチが明示している制約
 
