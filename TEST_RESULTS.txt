@@ -998,3 +998,35 @@ NOT MEASURED / NOT VERIFIED: Linux (out of scope), CADO Docker/manual tests,
   timing, PCIe timing, full-pipeline VRAM peaks, controlled cold/warm cache runs,
   repeat-run distributions, and large-input complete factorization.
 >>>>>>> arch/32-msieve-postprocess
+
+2026-12-02 JST: ARCH-PLAN section 8 steps 1..3 (step 2 remains incomplete)
+Base: master 52f9875; merged PR #50 head b686a3f via a73f1c6 into codex/arch-plan-through-3.
+Windows CPU tests: 14/14 PASS (final command used validated cached results):
+  bazel test //:unit //:wide_unit //:cpu_e2e //:scale_cpu //:advanced_unit //:advanced_cpu //:finish_unit //:polyselect_unit //:progress_e2e //:nvrtc_smoke //:bench_unit //:msieve_smoke //:msieve_e2e //:postprocess_compare_unit --test_output=errors
+Changed tests executed earlier on this tree: advanced_cpu 33.8s, finish_unit 26.4s,
+  postprocess_compare_unit 9.5s; polyselect_unit 6.6s. CPU-only; no Linux result claimed.
+  advanced_cpu: 43 tiles / 42,559 raw / 41,261 distinct; shuffled ranges, resumed
+  failed publication, and raw multiplicity exactly match fixed-seed reference.
+  Finite Brent budget (rho=16, ECM curves=0): 36 earlier-q miss witnesses found
+  at a later q under the same low budget; exact export retains them, heuristic loses 35.
+  finish_unit: shuffled bundle commits, idempotent retry, failed output replacement;
+  existing hard-crash transaction test also passes.
+Matrix oracle: dense row boundaries 0/1/31/32/33/64/65, complete entry/weight equality,
+  malformed/truncated inputs, original-matrix GF(2) syndrome, nonzero vector rank.
+Small manual comparison: same 12,043 exact relations -> Msieve and CADO independently
+  factor N=1000000016000000063. Same 2036x2236 matrix / nnz=45,720 -> CADO BWC,
+  every dependency checked against original Msieve matrix, then sqrt product=N.
+  Artifact: validation/arch-through3/small-comparison.json.
+c130 attempt within requested 30-minute budget: 7,852,971 frozen raw / 4,932,360 unique
+  relations -> both filters request more. No medium LA/sqrt/matrix result.
+  Msieve filter 59.317s, peak working set 367,845,376 bytes; CADO purge excess=-22,970.
+  Continued collection completed at 00:25:59 JST, adding 21,000,559 raw on resume;
+  those later relations have NOT been processed in this comparison.
+  Input, fixed polynomial, selection metadata, partial comparison and filter logs:
+  validation/arch-through3/. Details/limits: docs/MSIEVE-EVAL.md section 9 / ADR-0002.
+Initial full test build encountered a Windows file lock on a running gnfs_native.exe;
+  copied the experiment binary into out/, resumed shards, and reran successfully.
+Initial manual trials exposed missing CADO relation footer and weight sidecars in the
+  new harness; fixed before the successful small comparison. An over-complete small
+  relation input triggered repeated BWC prep projection attempts; bounded trials now
+  stop their named container on timeout. No speedup or large-input completion claim.

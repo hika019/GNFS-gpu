@@ -233,3 +233,14 @@ graph TD
 - Linuxでの確認
 - MsieveのCUDA版（NVRTCでPTXを作る方針。MSVCやシステムのnvccは使わない）
 - #46 のWindows実機での30分試験（4の後に行う）
+
+### 順3までの実施記録（2026-12-02 JST）
+
+| 順 | 今回の到達点 | Issueの扱い |
+|---|---|---|
+| 1 | Windowsのpoly-file比較をPath同士に修正。Ubuntuだけnvrtc_smokeを一時除外し、Windowsでは継続。Windows CPUテストとビルドを検証 | Refs #45 |
+| 2 | PR #50の変更を作業ブランチに取り込み。小規模で同一relation・同一行列の比較に成功。新規c130入力は30分枠で収集と両filterを試行したが関係式不足。ADR-0002に暫定判断と残条件を記録 | #32・#42はCloseしない |
+| 3 | 固定seedのshuffle、保存失敗→再試行、SQLite出力失敗→再試行を追加。有限Brent予算で先行qが失敗する36例も確認し、canonical unionとraw multiplicityの保存を検証 | #41の残条件を検証済み。PRマージでClose予定 |
+
+詳細: `docs/adr/0002-msieve-postprocessing.md`、`docs/MSIEVE-EVAL.md`、
+`validation/arch-through3/`。順2の中規模LA/sqrt比較は残っているため、順3まで全完了したという記録ではない。

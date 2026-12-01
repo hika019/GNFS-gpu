@@ -128,7 +128,7 @@ class PolynomialTest(unittest.TestCase):
                 self.assertEqual(select.call_args.args[2], settings)
                 self.assertEqual(select.call_args.kwargs['seconds'], 45)
                 command = run.call_args.args[0]
-                self.assertEqual(command[command.index('--poly-file') + 1], str(root / 'rels.work/job.poly'))
+                self.assertEqual(Path(command[command.index('--poly-file') + 1]), root / 'rels.work/job.poly')
                 self.assertEqual(command[command.index('--tiles') + 1], '13')
                 self.assertEqual(int(command[command.index('--relations-target') + 1]),
                                  gnfs.finish.relation_target(settings))

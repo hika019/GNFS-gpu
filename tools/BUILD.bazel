@@ -1,3 +1,5 @@
 exports_files(["nvrtc.bzl", "finish.py", "msieve.py", "tune.py", "gnfs.py", "polyselect.py", "bench.py"])
 exports_files(["cognition_matrix.py"])
 exports_files(["cado-gpu/matrix-run.py"])
+exports_files(["postprocess_compare.py"])
+exports_files(["c130_fixture.py"])

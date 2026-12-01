@@ -88,6 +88,35 @@ py_binary(
 
 alias(name = "finish", actual = ":gnfs")
 
+py_binary(
+    name = "c130_fixture",
+    srcs = ["//tools:c130_fixture.py"],
+    main = "//tools:c130_fixture.py",
+    python_version = "3.12",
+)
+
+py_library(
+    name = "postprocess_compare_lib",
+    srcs = ["//tools:postprocess_compare.py"],
+    deps = [":finish_lib"],
+)
+
+py_binary(
+    name = "postprocess_compare",
+    srcs = ["//tools:postprocess_compare.py"],
+    main = "//tools:postprocess_compare.py",
+    deps = [":finish_lib"],
+    python_version = "3.12",
+)
+
+py_test(
+    name = "postprocess_compare_unit",
+    srcs = ["tests/postprocess_compare_unit.py"],
+    main = "tests/postprocess_compare_unit.py",
+    deps = [":postprocess_compare_lib"],
+    python_version = "3.12",
+)
+
 cc_test(
     name = "gpu128_unit",
     srcs = ["tests/gpu128.cpp"],

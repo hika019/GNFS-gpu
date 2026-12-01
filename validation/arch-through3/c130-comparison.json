@@ -1,0 +1,114 @@
+{
+  "n": "5673240622824398920158407627532058554155495110359339129716003498017253788027031141492734976438144479212482275364929482713767496711",
+  "digits": 130,
+  "threads": 8,
+  "complete": false,
+  "polynomial_sha256": "0d2a16024075375818db546356ae17885319d044cd623349c07cc50ddbdff886",
+  "cado_image_id": "sha256:d835a781c610cf62c95e75ed3704679dd87f9b1e09e9aea0e8087cfc85c740dc",
+  "cado_revision": "692ecb7e62f0f3bdab88ee44cc60b8ded0ea1a1b",
+  "msieve_binary_sha256": "9d55527cdb390079ed36d7c10a063cc16709d224d54966db4815a0602fa9fd44",
+  "relations": {
+    "raw_reports": 7852971,
+    "distinct_relations": 4932360,
+    "duplicate_relations": 2920611
+  },
+  "canonical_relations_sha256": "eff6c4099e41fe4bee57f63e3e9cd10662cf4017f19b933cf1bcd5d7e8bfe040",
+  "msieve": {
+    "backend": "msieve",
+    "identity": {
+      "manifest": "GNFS031 5673240622824398920158407627532058554155495110359339129716003498017253788027031141492734976438144479212482275364929482713767496711 degree=5 m=70936303968504962043099530456294114345677785107692926613304938781617983685286060565322766552404572310267409033720179803345090493 Y0=-16849267457721531953027568 Y1=1665957949173400063 skew_log2=17 coefficients=273968584272649623728807892610,-10266931865644482602401321,-120418727600542566034,3217552631232223,7725446526,7560, 6000000 268435456 2 8192 4096 6000000 0 25000 6000000 1 16 0 0 131072 4 100 0 0 0 56 56 raw-v2",
+      "distinct_relations": 4932360,
+      "executable_sha256": "9d55527cdb390079ed36d7c10a063cc16709d224d54966db4815a0602fa9fd44"
+    },
+    "phases": {
+      "filter": [
+        {
+          "exit_code": 0,
+          "seconds": 59.31706119999944,
+          "peak_rss_bytes": 367845376,
+          "flag": "-nc1",
+          "log": "C:\\Users\\hikar\\develop\\GNFS-gpu\\out\\arch-through3-c130\\comparison-first\\msieve\\0001-filter.log"
+        }
+      ]
+    },
+    "needs_more_rounds": 1,
+    "raw_reports": 7852971,
+    "distinct_relations": 4932360,
+    "duplicate_relations": 2920611,
+    "product_verified": false,
+    "dedup_seconds": 6.999876400001085,
+    "controller_peak_rss_bytes": 99684352,
+    "requested_additional": 1000000,
+    "free_relations": 99049,
+    "msieve_duplicates": 0,
+    "unique_relations_including_free": 5031409,
+    "needs_more_relations": true,
+    "factors": []
+  },
+  "cado_command": [
+    "docker",
+    "run",
+    "--rm",
+    "--name",
+    "gnfs-finish-71fd6834b1f3",
+    "--hostname",
+    "buildkitsandbox",
+    "--mount",
+    "type=bind,source=C:\\Users\\hikar\\develop\\GNFS-gpu\\out\\arch-through3-c130\\comparison-first\\cado-reference,target=/work",
+    "cado-nfs-local",
+    "/cado/cado-nfs.py",
+    "--nfs",
+    "--no-colors",
+    "-t",
+    "8",
+    "--server",
+    "5673240622824398920158407627532058554155495110359339129716003498017253788027031141492734976438144479212482275364929482713767496711",
+    "tasks.workdir=/work/cado",
+    "tasks.name=gnfs",
+    "tasks.polyselect.import=/work/job.poly",
+    "tasks.sieve.import=@/work/relations.list",
+    "tasks.sieve.rels_wanted=1",
+    "tasks.qmin=6000000",
+    "tasks.lim0=6000000",
+    "tasks.lim1=6000000",
+    "tasks.lpb0=28",
+    "tasks.lpb1=28",
+    "tasks.sieve.mfb0=56",
+    "tasks.sieve.mfb1=56",
+    "tasks.filter.add_ratio=0.10",
+    "tasks.sieve.qmax=6000000"
+  ],
+  "cado": {
+    "cado_raw_reports": 4932360,
+    "unique_relations": 4932360,
+    "purged_relations": 60,
+    "purged_ideals": 23030,
+    "excess": -22970,
+    "cado_exit_code": 1,
+    "needs_more_relations": true,
+    "product_verified": false,
+    "factors": [],
+    "phases": {
+      "makefb": {
+        "cpu_seconds": 3.74,
+        "wall_seconds": 0.761523
+      },
+      "freerel": {
+        "cpu_seconds": 197.54,
+        "wall_seconds": 29.9599
+      },
+      "dup1": {
+        "cpu_seconds": 15.49,
+        "wall_seconds": 6.10546
+      },
+      "dup2": {
+        "cpu_seconds": 95.54,
+        "wall_seconds": 26.5476
+      },
+      "purge": {
+        "cpu_seconds": 11.21,
+        "wall_seconds": 5.98584
+      }
+    }
+  }
+}

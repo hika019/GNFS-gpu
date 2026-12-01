@@ -5,6 +5,7 @@ import gzip
 import io
 import json
 import os
+import random
 from pathlib import Path
 import re
 import sqlite3
@@ -899,6 +900,35 @@ class MsieveTest(unittest.TestCase):
         store.publish(output, 8051)
         self.assertEqual(output.read_text().splitlines()[1:],
                          sorted(lines, key=lambda line: tuple(map(int, line.split(':')[0].split(',')))))
+
+    def test_shuffled_commits_and_failed_publish_preserve_canonical_union(self):
+        lines = ['3,1:7:2,5,d\n', '2,1:3,3:25\n', '3,1:7:d,2,5\n',
+                 '4,1:5:137\n', '2,1:3,3:25\n']
+        rng = random.Random(41)
+        rng.shuffle(lines)
+        output = self.work / 'job.dat'
+        store = self.store()
+        committed = set()
+        for i, line in enumerate(lines):
+            name = self.bundle(f'{i}.gz', line)
+            store.update()
+            committed.add(msieve.checked_relation(line.encode())[2])
+            store.publish(output, self.job['n'])
+            expected = f'N {self.job["n"]}\n' + ''.join(sorted(
+                committed, key=lambda text: tuple(map(int, text.split(':')[0].split(',')))))
+            self.assertEqual(output.read_text(), expected)
+            self.assertEqual(store.db.execute('SELECT COUNT(*) FROM imported').fetchone()[0], i+1)
+            # Retrying an already committed bundle must not double its raw count.
+            store.import_bundle(name)
+            self.assertEqual(store.update()['raw_reports'], i+1)
+        saved = output.read_bytes()
+        with patch('tools.msieve._replace_file', side_effect=OSError('publication failed')):
+            with self.assertRaisesRegex(OSError, 'publication failed'):
+                store.publish(output, self.job['n'])
+        self.assertEqual(output.read_bytes(), saved)
+        store.publish(output, self.job['n'])
+        self.assertEqual(output.read_bytes(), saved)
+        self.assertEqual(store.update(), dict(raw_reports=5, distinct_relations=3, duplicate_relations=2))
 
     def test_hard_crash_mid_bundle_rolls_back_and_resumes(self):
         name = self.bundle('a.gz', '2,1:3:5\n3,1:7:d\n')

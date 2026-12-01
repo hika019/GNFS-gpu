@@ -1,0 +1,219 @@
+{
+  "n": "1000000016000000063",
+  "digits": 19,
+  "threads": 4,
+  "complete": true,
+  "polynomial_sha256": "d4b683d069c7498e8cfb711c55111c6f219a9386dbe4274da33a7abe7185a1fd",
+  "cado_image_id": "sha256:d835a781c610cf62c95e75ed3704679dd87f9b1e09e9aea0e8087cfc85c740dc",
+  "cado_revision": "692ecb7e62f0f3bdab88ee44cc60b8ded0ea1a1b",
+  "msieve_binary_sha256": "9d55527cdb390079ed36d7c10a063cc16709d224d54966db4815a0602fa9fd44",
+  "relations": {
+    "raw_reports": 12153,
+    "distinct_relations": 12043,
+    "duplicate_relations": 110
+  },
+  "canonical_relations_sha256": "cf10ab49e1883db6111ae4166976757838c69b8639945d97df56c61fabd00fcc",
+  "msieve": {
+    "backend": "msieve",
+    "identity": {
+      "manifest": "GNFS031 1000000016000000063 degree=3 m=1000000 Y0=-1000000 Y1=1 skew_log2=0 coefficients=63,16000,0,1, 3000 60000 2 256 128 4096 0 1000 1400 1 16 0 0 1959 4 100 0 0 0 128 128 raw-v2",
+      "distinct_relations": 12043,
+      "executable_sha256": "9d55527cdb390079ed36d7c10a063cc16709d224d54966db4815a0602fa9fd44"
+    },
+    "phases": {
+      "filter": [
+        {
+          "exit_code": 0,
+          "seconds": 0.16081169999961276,
+          "peak_rss_bytes": 22876160,
+          "flag": "-nc1",
+          "log": "C:\\Users\\hikar\\develop\\GNFS-gpu\\out\\arch-through3-small-final\\msieve\\0001-filter.log"
+        }
+      ],
+      "la": [
+        {
+          "exit_code": 0,
+          "seconds": 0.14007029999993392,
+          "peak_rss_bytes": 6987776,
+          "flag": "-nc2",
+          "log": "C:\\Users\\hikar\\develop\\GNFS-gpu\\out\\arch-through3-small-final\\msieve\\0002-la.log"
+        }
+      ],
+      "sqrt": [
+        {
+          "exit_code": 0,
+          "seconds": 0.07295850000082282,
+          "peak_rss_bytes": 6701056,
+          "flag": "-nc3",
+          "log": "C:\\Users\\hikar\\develop\\GNFS-gpu\\out\\arch-through3-small-final\\msieve\\0003-sqrt.log"
+        }
+      ]
+    },
+    "needs_more_rounds": 0,
+    "raw_reports": 12153,
+    "distinct_relations": 12043,
+    "duplicate_relations": 110,
+    "product_verified": true,
+    "dedup_seconds": 0.020951399999830755,
+    "controller_peak_rss_bytes": 27959296,
+    "free_relations": 992,
+    "msieve_duplicates": 0,
+    "unique_relations_including_free": 13035,
+    "needs_more_relations": false,
+    "matrices": [
+      {
+        "rows": 5673,
+        "cols": 6652,
+        "nnz": 135645,
+        "excess": 979
+      },
+      {
+        "rows": 2036,
+        "cols": 2236,
+        "nnz": 45720,
+        "excess": 200
+      },
+      {
+        "rows": 2036,
+        "cols": 2236,
+        "nnz": 45720,
+        "excess": 200
+      }
+    ],
+    "matrix": {
+      "rows": 2036,
+      "cols": 2236,
+      "nnz": 45720,
+      "excess": 200
+    },
+    "excess": 200,
+    "factors": [
+      "1000000009",
+      "1000000007"
+    ]
+  },
+  "cado_command": [
+    "docker",
+    "run",
+    "--rm",
+    "--name",
+    "gnfs-finish-ff3910f226f8",
+    "--hostname",
+    "buildkitsandbox",
+    "--mount",
+    "type=bind,source=C:\\Users\\hikar\\develop\\GNFS-gpu\\out\\arch-through3-small-final\\cado-reference,target=/work",
+    "cado-nfs-local",
+    "/cado/cado-nfs.py",
+    "--nfs",
+    "--no-colors",
+    "-t",
+    "4",
+    "--parameters",
+    "/cado/parameters/factor/params.c30",
+    "--server",
+    "1000000016000000063",
+    "tasks.workdir=/work/cado",
+    "tasks.name=gnfs",
+    "tasks.polyselect.import=/work/job.poly",
+    "tasks.sieve.import=@/work/relations.list",
+    "tasks.sieve.rels_wanted=1",
+    "tasks.qmin=3000",
+    "tasks.lim0=3000",
+    "tasks.lim1=3000",
+    "tasks.lpb0=16",
+    "tasks.lpb1=16",
+    "tasks.sieve.mfb0=32",
+    "tasks.sieve.mfb1=32",
+    "tasks.filter.add_ratio=0.10",
+    "tasks.sieve.qmax=3000"
+  ],
+  "cado": {
+    "cado_raw_reports": 12043,
+    "unique_relations": 12043,
+    "purged_relations": 960,
+    "purged_ideals": 800,
+    "excess": 160,
+    "cado_exit_code": 0,
+    "needs_more_relations": false,
+    "product_verified": true,
+    "factors": [
+      "1000000007",
+      "1000000009"
+    ],
+    "phases": {
+      "makefb": {
+        "cpu_seconds": 0.01,
+        "wall_seconds": 0.0144103
+      },
+      "freerel": {
+        "cpu_seconds": 0.07,
+        "wall_seconds": 0.0538926
+      },
+      "dup1": {
+        "cpu_seconds": 0.02,
+        "wall_seconds": 0.0446966
+      },
+      "dup2": {
+        "cpu_seconds": 0.12,
+        "wall_seconds": 0.13098
+      },
+      "purge": {
+        "cpu_seconds": 0.05,
+        "wall_seconds": 0.260037
+      },
+      "merge": {
+        "cpu_seconds": 1.08,
+        "wall_seconds": 0.531551
+      },
+      "replay": {
+        "cpu_seconds": 0.01,
+        "wall_seconds": 0.0928855
+      },
+      "bwc": {
+        "cpu_seconds": 0.32,
+        "wall_seconds": 3.8
+      },
+      "characters": {
+        "cpu_seconds": 0.01,
+        "wall_seconds": 0.0429492
+      },
+      "sqrt": {
+        "cpu_seconds": 9.37,
+        "wall_seconds": 1.0964
+      }
+    },
+    "matrix": {
+      "rows": 312,
+      "cols": 120,
+      "nnz": 7472,
+      "sha256": "016c9c0120acb36e9b8a9602025adec75d9d3f04c75ba94199e59ca0ac570233"
+    }
+  },
+  "same_matrix": {
+    "rows": 2036,
+    "cols": 2236,
+    "dense_rows": 71,
+    "nnz": 45720,
+    "msieve_sha256": "99114b8a8d2db1b73ecb1fa4ebfd004636bcac4a97c5a0cb33780b5eef9300c9",
+    "cado_transpose_sha256": "0caefcedb66d2425d2c08557f234fba0a0e3b6082d9e44f9e183d8083f9a4ac8",
+    "msieve_dependencies": {
+      "nonzero_vectors": 62,
+      "rank": 62,
+      "syndrome_zero": true,
+      "sha256": "df9c7d20962916f4caa1dd7b17fc484aa9e7bd99c56ab42c9c18e269ef6211b4"
+    },
+    "cado_la_seconds": 2.9210000000002765,
+    "cado_dependencies": {
+      "nonzero_vectors": 64,
+      "rank": 64,
+      "syndrome_zero": true,
+      "sha256": "282e29521a676d5d4f2840ba2003f2bf3c5ec6b50abd140f31cec051c253da5f"
+    },
+    "sqrt_seconds": 0.5470000000004802,
+    "product_verified": true,
+    "factors": [
+      "1000000009",
+      "1000000007"
+    ]
+  }
+}

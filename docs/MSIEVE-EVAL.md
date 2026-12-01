@@ -126,3 +126,66 @@
 - CPU 単体試験で、複数バンドル・複数回の取り込み、途中の強制終了と再開、数値順の出力、全幅のキー、範囲検査、結果の解析、LA の再開選択と入力変更時の無効化を確認した。
 - 公開 CLI の CPU E2E は Docker のない PATH で追加収集・因数検証・prepare-only / filter-only の再開を確認した。GPU 収集も同じ入力と多項式で完走した。両方で不足判定3回、raw 12,153 / distinct 12,043 / duplicate 110。工程時間・RSS・行列の測定とコマンドは `TEST_RESULTS.txt` に記録した。
 - Linux、CADO 参照経路の実行、実際の大きな LA を中断しての `-ncr`、大素因子や大きい b を含む実関係式の後処理、c130 比較は未確認。チェックポイントの形式検査と再開分岐の単体試験を、大規模 LA 再開の実証とはしない。
+
+## 9. 同一入力・同一行列の比較とc130部分試行（2026-12-02 JST）
+
+PR #50の後処理を今回のブランチへ取り込んだ。採用範囲は
+`docs/adr/0002-msieve-postprocessing.md`に記録する。#32・#42は未完了のまま残す。
+
+### 小規模の完走
+
+`validation/arch-through3/small-comparison.json`に記録。N=`1000000016000000063`、
+raw 12,153 / 一意12,043をMsieveとCADOへ同じ順序で渡し、双方のfilter/LA/sqrtで積=Nを確認。
+Msieveの縮約行列2036×2236、nnz 45,720をCADOへ転置して渡す追加試験でも、
+返された全非零依存が元の行列でsyndrome=0となり、同じcycle mapでsqrtが成功した。
+
+### 130桁の30分枠
+
+- 固定seed `GNFS-gpu/ARCH-PLAN/step2/20261201`。`tools/c130_fixture.py`で生成。
+  65桁の異なるprobable primeを乗じた130桁入力で、Miller–Rabinのbase 2..65を確認した。
+  素数性の証明はしていない。入力と選択済み多項式は`validation/arch-through3/c130-input.json`、
+  `c130.poly`、選択metadataは`polyselect.json`。
+- Windows / RTX 4090。B=6,000,000、lpb両側28、mfb両側56、k=2、8192×4096、
+  q∈[25,000,6,000,000]、有限Brent予算131072・ECM 4曲線。多項式選択の上限300秒。
+- GPU収集と後処理は同時進行。収集中の確定済み39,686シャードを固定した最初の比較集合は
+  raw **7,852,971** / 一意 **4,932,360** / 重複 **2,920,611**。
+  両後段へ渡したcanonical入力のhashは`c130-comparison.json`に残した。
+- Msieve filter: **59.317秒**、子プロセスpeak working set **367,845,376 bytes**。
+  free 99,049、厳密dedup後の追加重複dropはログ上0件、singleton除去後は85 relation / 0 ideal。
+  追加1,000,000件を要求した。これは必要件数がちょうど100万という保証ではない。
+- CADO: 同じ一意4,932,360件を受理。purge後 **60 relation / 23,030 ideal、excess −22,970**。
+  関係式不足で停止。free relationやfilterの除去方針が違うため、Msieveの85件との一致は求めない。
+  内部wallはfreerel 29.960秒、dup1 6.105秒、dup2 26.548秒、purge 5.986秒。
+- prepare終了00:06:22.759からMsieve filter開始00:21:22.759まで**900秒**。
+  この区間には前段の厳密SQLite取り込み、canonical出力・hash、CADO用gzip出力等が含まれ、
+  個々の内訳は未分離。summaryの`dedup_seconds=7.0`はその後の再利用呼び出し分であり、
+  最初の約493万件の取り込み時間として使ってはいけない。
+- 収集はBazel出力とのファイルロックを避けるため一度停止し、outへコピーした同じバイナリで再開。
+  再開分は00:25:59に21,000,559件を追加して正常終了した。全保存済み集合についての後段比較は
+  30分枠では行っていない。最初の比較集合の結果と混同しない。
+
+中規模のLA・sqrt・同一行列比較には到達していない。c130完走、M2の容量適合、
+Msieveの性能優位性は主張しない。大きなLAの実中断再開とCognition GPU LA比較も残る。
+ライセンスは#43で引き続き保留。Linuxの確認は所有者方針によりClose条件から外す。
+
+### 再実行
+
+入力だけの再生成（出力ファイルは新規）:
+
+```powershell
+bazel run //:c130_fixture -- --out C:/absolute/path/c130-input.json
+```
+
+固定済み多項式での収集は、上記パラメータを`//:gnfs`の`--sieve-only`へ渡す。
+部分試行なので必ず`--tiles`または`--relations-target`で停止条件を指定する。
+再開時は同じrelation-dir・同じ設定を使用する。
+
+```powershell
+bazel build //:msieve //:postprocess_compare
+bazel run //:postprocess_compare -- --relation-dir C:/absolute/path/rels --poly-file C:/absolute/path/c130.poly --output-dir C:/absolute/path/new-comparison --msieve-binary C:/absolute/path/msieve.exe --threads 8 --cado-timeout 600
+```
+
+`--msieve-binary`にはBazelでビルドした`@msieve//:msieve`の実行ファイルを指定する。
+比較はexit 0を全工程成功、exit 2を関係式不足とする。その他の例外でも
+`comparison.json`に`complete=false`とエラーを保存する。大量のrelationやDBはGitへ追加せず、
+metadataとfilterログだけを`validation/arch-through3/`へ保存した。CADOのRSSと取り込み工程のRSS内訳は未測定。
