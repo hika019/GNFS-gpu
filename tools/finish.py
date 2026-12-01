@@ -1,12 +1,5 @@
 #!/usr/bin/env python3
-"""Finish GNFS-GPU raw shards with CADO filtering, block Wiedemann and sqrt.
-
-Uses tools/cado-gpu/Dockerfile by default, or tools/cado/Dockerfile with
---cado-backend cpu. With --gpu-binary, collect
-additional GPU tiles only when CADO filtering actually needs more relations.
-Without it, CADO's CPU siever supplies any missing relations. No known factors
-are used. All paths passed to this tool may be absolute (recommended with Bazel).
-"""
+"""Finish verified raw shards with Msieve, or explicitly selected CADO."""
 import argparse
 import errno
 from concurrent.futures import ThreadPoolExecutor
@@ -26,6 +19,8 @@ import sys
 import tempfile
 import time
 import uuid
+
+from .bench import peak_rss
 
 
 FIELDS = ('B lp k width height power q q_min q_max q_tiles chars slack all '
@@ -569,24 +564,30 @@ def _prepare(directory, work, job, threads, recheck_imported, verify_relations,
     (work / 'relations.list').write_text(''.join('/work/' + b + '\n' for b in inventory.paths()),
                                         encoding='utf-8')
     shard_count, total, qnext = inventory.totals()
-    log_message(f'available raw reports={total} shards={shard_count}; unique count is determined '
-          'by CADO filtering')
+    log_message(f'available raw reports={total} shards={shard_count}')
     log_message(f'prepare_seconds={time.monotonic() - began:.6f} verification_workers={workers}')
     return total, qnext
 
 
 def add_cado_options(parser):
+    # Defaults are resolved only after detecting explicit CADO options. --cpu
+    # controls collection and must not opt into a Docker postprocessor.
     parser.add_argument('--cado-backend', choices=('cpu', 'cognition'),
                         help='CADO linear algebra backend (default: cognition; --cpu selects cpu)')
     parser.add_argument('--image', help='override the selected backend Docker image')
-    parser.add_argument('--cado-gpus', default='all', help='all or comma-separated GPU indices')
-    parser.add_argument('--cado-lingen', choices=('auto', 'cpu', 'gpu'), default='auto',
+    parser.add_argument('--cado-gpus', help='all or comma-separated GPU indices')
+    parser.add_argument('--cado-lingen', choices=('auto', 'cpu', 'gpu'),
                         help='auto: GPU Lingen on SM>=90, CPU on older architectures')
-    parser.add_argument('--cado-mpi', default='1x1', help='MPI rank grid; one rank per node')
+    parser.add_argument('--cado-mpi', help='MPI rank grid; one rank per node')
     parser.add_argument('--cado-hosts', help='comma-separated MPI hosts for multi-node runs')
 
 
 def resolve_cado_options(args, parser):
+    args.postprocessor = 'cado' if any(getattr(args, k) is not None for k in
+        ('cado_backend', 'image', 'cado_gpus', 'cado_lingen', 'cado_mpi', 'cado_hosts')) else 'msieve'
+    args.cado_gpus = args.cado_gpus or 'all'
+    args.cado_lingen = args.cado_lingen or 'auto'
+    args.cado_mpi = args.cado_mpi or '1x1'
     args.cado_backend = args.cado_backend or ('cpu' if getattr(args, 'cpu', False) else 'cognition')
     args.image = args.image or ('cado-nfs-cognition' if args.cado_backend == 'cognition' else 'cado-nfs-local')
     if args.cado_gpus != 'all':
@@ -805,17 +806,20 @@ def collect(args, job, target, relation_count=0):
         raise
     finally:
         if proc.poll() is not None:
+            args.collection_peak_rss_bytes = max(getattr(args, 'collection_peak_rss_bytes', 0),
+                                                peak_rss(proc) or 0)
             lock.child_done()
 
 
-def main(argv=None, native_options=()):
+def main(argv=None, native_options=(), msieve_executable=None, collection_seconds=0,
+         collection_peak_rss_bytes=0):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--poly-file', type=Path, required=True)
     p.add_argument('--relation-dir', type=Path, required=True)
     p.add_argument('--work-dir', type=Path, required=True)
     add_cado_options(p)
     p.add_argument('--threads', type=int, default=os.cpu_count() or 1,
-                   help='Python import workers and CADO threads; default: all logical CPUs')
+                   help='Python import workers and postprocessor threads; default: all logical CPUs')
     p.add_argument('--gpu-binary', type=Path,
                    help='continue GPU collection when filtering needs more reports')
     p.add_argument('--tiles-per-round', type=int, default=10000)
@@ -842,6 +846,11 @@ def main(argv=None, native_options=()):
     args.work_lock = lock
     started = time.monotonic()
     try:
+        metrics_path = args.work_dir / 'filtering.json'
+        previous_metrics = json.loads(metrics_path.read_text()) if metrics_path.exists() else {}
+        collection_seconds += previous_metrics.get('collection_seconds', 0)
+        args.collection_peak_rss_bytes = max(collection_peak_rss_bytes,
+                                            previous_metrics.get('collection_peak_rss_bytes') or 0)
         job = read_job(args.relation_dir, args.poly_file)
         dest = args.work_dir / 'job.poly'
         if dest.exists() and dest.read_bytes() != args.poly_file.read_bytes():
@@ -849,13 +858,28 @@ def main(argv=None, native_options=()):
         if not dest.exists():
             shutil.copyfile(args.poly_file, dest)
         image_id = None
-        if not args.prepare_only:
+        if not args.prepare_only and args.postprocessor == 'cado':
             image_id = subprocess.check_output(
                 ['docker', 'image', 'inspect', '--format', '{{.Id}}', args.image], text=True).strip()
             if args.cado_backend == 'cognition':
                 probe_cado_gpu(args)
+        import_started = time.perf_counter()
         total, qnext = prepare(args.relation_dir, args.work_dir, job, args.threads,
                                args.recheck_imported, args.verify_relations)
+        import_seconds = previous_metrics.get('import_seconds', 0) + time.perf_counter() - import_started
+        if args.postprocessor == 'msieve':
+            from . import msieve
+            if msieve_executable is None:
+                from .gnfs import msieve_binary
+                msieve_executable = msieve_binary()
+            msieve_executable = Path(msieve_executable)
+            if args.prepare_only:
+                msieve.postprocess(args.work_dir, job, msieve_executable, args.threads,
+                                   lock, prepare_only=True)
+                summary = json.loads(metrics_path.read_text())
+                summary.update(collection_seconds=collection_seconds, import_seconds=import_seconds,
+                               collection_peak_rss_bytes=args.collection_peak_rss_bytes or None)
+                atomic_json(metrics_path, summary)
         if args.prepare_only:
             return 0
         wanted = relation_target(job)
@@ -863,7 +887,7 @@ def main(argv=None, native_options=()):
             log_message(f'initial raw relation target={wanted} available={total}; filtering determines sufficiency')
         else:
             log_message(f'wide-input raw relation target=uncalibrated available={total}; filtering current sample')
-        while args.gpu_binary and total < wanted:
+        while args.postprocessor == 'cado' and args.gpu_binary and total < wanted:
             next_tile = next_tile_index(args.work_dir)
             if args.max_tiles and next_tile >= args.max_tiles:
                 break
@@ -875,24 +899,36 @@ def main(argv=None, native_options=()):
             if total <= previous:
                 raise RuntimeError('GPU collection produced no new reports; q range may be exhausted')
         while True:
-            factors, needs_more = run_cado(cado_command(args, job, qnext),
-                                           args.work_dir / 'finish.log', job['n'], lock)
+            if args.postprocessor == 'msieve':
+                factors, needs_more = msieve.postprocess(args.work_dir, job, msieve_executable,
+                                                        args.threads, lock)
+                summary_path = args.work_dir / 'filtering.json'
+                summary = json.loads(summary_path.read_text())
+                summary.update(collection_seconds=collection_seconds, import_seconds=import_seconds)
+                summary['collection_peak_rss_bytes'] = args.collection_peak_rss_bytes or None
+                atomic_json(summary_path, summary)
+            else:
+                factors, needs_more = run_cado(cado_command(args, job, qnext),
+                                               args.work_dir / 'finish.log', job['n'], lock)
             if factors:
+                if not all(1 < f < job['n'] for f in factors) or math.prod(factors) != job['n']:
+                    raise RuntimeError('postprocessor factor verification failed')
                 atomic_json(args.work_dir / 'factors.json', {
                     'n': str(job['n']), 'factors': list(map(str, factors)),
-                    'product_verified': True, 'source': 'CADO-NFS computation',
+                    'product_verified': True, 'backend': args.postprocessor,
+                    'source': 'Msieve computation' if args.postprocessor == 'msieve' else 'CADO-NFS computation',
                     'cado_image_id': image_id, 'imported_raw_reports': total,
-                    'cado_backend': args.cado_backend,
-                    'cado_gpus': args.cado_gpus if args.cado_backend == 'cognition' else None,
-                    'cado_lingen': args.cado_lingen if args.cado_backend == 'cognition' else None,
-                    'cado_mpi': args.cado_mpi if args.cado_backend == 'cognition' else None,
+                    'cado_backend': args.cado_backend if args.postprocessor == 'cado' else None,
+                    'cado_gpus': args.cado_gpus if args.postprocessor == 'cado' and args.cado_backend == 'cognition' else None,
+                    'cado_lingen': args.cado_lingen if args.postprocessor == 'cado' and args.cado_backend == 'cognition' else None,
+                    'cado_mpi': args.cado_mpi if args.postprocessor == 'cado' and args.cado_backend == 'cognition' else None,
                     'manifest_sha256': hashlib.sha256(job['manifest'].encode()).hexdigest(),
                     'wall_seconds': time.monotonic() - started})
                 log_message('factorization completed')
                 print('factor ' + ' '.join(map(str, factors)), flush=True)
                 return 0
             if not needs_more:
-                raise RuntimeError('unexpected CADO state')
+                raise RuntimeError('unexpected postprocessor state')
             if not args.gpu_binary:
                 log_message('insufficient relations after filtering; no factors found')
                 return 1
@@ -903,10 +939,14 @@ def main(argv=None, native_options=()):
             if target <= next_tile:
                 log_message('GPU tile budget exhausted; no factors found')
                 return 1
+            collect_started = time.perf_counter()
             collect(args, job, target)
+            collection_seconds += time.perf_counter() - collect_started
             previous = total
+            import_started = time.perf_counter()
             total, qnext = prepare(args.relation_dir, args.work_dir, job, args.threads,
                                    args.recheck_imported, args.verify_relations)
+            import_seconds += time.perf_counter() - import_started
             if total <= previous:
                 raise RuntimeError('GPU collection produced no new reports; q range may be exhausted')
     finally:

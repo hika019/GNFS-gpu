@@ -7,13 +7,16 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 
 from python.runfiles import runfiles
 from tools import finish, polyselect
+from tools.bench import peak_rss
 
 
 def native_binary():
@@ -22,6 +25,36 @@ def native_binary():
     if not resolved or not Path(resolved).is_file():
         raise FileNotFoundError('native GNFS runfile missing; run bazel run //:gnfs')
     return str(Path(resolved).resolve())
+
+
+def msieve_binary():
+    name = 'msieve/msieve' + ('.exe' if os.name == 'nt' else '')
+    resolved = runfiles.Create().Rlocation(name, source_repo='')
+    if not resolved or not Path(resolved).is_file():
+        raise FileNotFoundError('Msieve runfile missing; run bazel run //:gnfs')
+    return str(Path(resolved).resolve())
+
+
+def require_polyselect_docker():
+    message = 'polynomial selection needs Docker; pass --poly-file to run without Docker'
+    if shutil.which('docker') is None:
+        raise ValueError(message)
+    try:
+        subprocess.run(['docker', 'info'], check=True, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=15)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise ValueError(message) from error
+
+
+def collect_initial(command):
+    with subprocess.Popen(command) as process:
+        try:
+            rc = process.wait()
+        except BaseException:
+            process.terminate()
+            process.wait()
+            raise
+        return rc, peak_rss(process) or 0
 
 
 def save_job_polynomial(source, snapshot):
@@ -59,7 +92,7 @@ def parse_args(argv):
     p.add_argument('--log-every', type=int, default=10,
                    help='progress every N processed tiles (default 10; 0 disables progress)')
     p.add_argument('--threads', type=int, default=os.cpu_count() or 1,
-                   help='Python import workers and CADO threads; default: all logical CPUs')
+                   help='Python import workers and postprocessor threads; default: all logical CPUs')
     p.add_argument('--cpu', action='store_true')
     p.add_argument('--plan', action='store_true')
     p.add_argument('--filter-only', action='store_true')
@@ -125,7 +158,8 @@ def configure_large(args, options, backend, base):
             else:
                 options += [flag, str(value)]
     if not manifest.exists() and '--lp' not in options:
-        values = polyselect.parameters(n, args.image)['values']
+        values = (polyselect.parameters(n, args.image)['values']
+                  if args.postprocessor == 'cado' else {})
         bounds = {}
         for side in (0, 1):
             for flag, key, default in ((f'--lpb{side}', f'tasks.lpb{side}', 39),
@@ -137,6 +171,7 @@ def configure_large(args, options, backend, base):
         if '--k' not in options:
             options += ['--k', str(max(math.ceil(bounds[f'--mfb{s}']/bounds[f'--lpb{s}']) for s in (0,1)))]
     if args.poly_file is None and args.sieve_only:
+        require_polyselect_docker()
         settings = json.loads(subprocess.check_output([backend, args.n, *options, '--settings'], text=True))
         args.poly_file = polyselect.select(n, args.work_dir / 'polyselect', settings, backend,
                                           image=args.image, threads=args.threads, seconds=args.poly_seconds)
@@ -156,7 +191,7 @@ def main(argv=None):
         cmd.append('--cpu')
     if args.write_poly:
         cmd += ['--write-poly', str(args.write_poly)]
-    # Small ordinary inputs keep the native E2E; large jobs use scalable CADO
+    # Small ordinary inputs keep the native E2E; large jobs use scalable
     # postprocessing. Explicit raw collection always has the same semantics.
     n = int(args.n)
     native = (args.native or args.plan or args.sieve_only or n % 2 == 0 or math.isqrt(n) ** 2 == n or
@@ -180,6 +215,8 @@ def main(argv=None):
         args.work_dir = args.relation_dir.with_name(args.relation_dir.name + '.work')
     manifest = args.relation_dir / 'manifest.txt'
     snapshot = args.work_dir / 'job.poly'
+    collection_seconds = 0
+    collection_peak = 0
     batch = args.tiles or (256 if len(str(n)) > 150 else 10000)
     finish.log_message(f'factorization: relations={args.relation_dir} work={args.work_dir}')
     if not manifest.exists():
@@ -192,6 +229,7 @@ def main(argv=None):
         generated_polynomial = False
         if args.poly_file is None:
             if n.bit_length() > 200 and '--poly' not in other:
+                require_polyselect_docker()
                 settings = json.loads(subprocess.check_output([backend, args.n, *other, '--settings'], text=True))
                 args.poly_file = polyselect.select(n, args.work_dir / 'polyselect', settings, backend,
                                                   image=args.image, threads=args.threads,
@@ -208,16 +246,21 @@ def main(argv=None):
             settings = json.loads(subprocess.check_output([backend, args.n, *other, '--settings'], text=True))
         wanted = finish.relation_target(settings)
         initial_tiles = args.max_tiles
-        if len(str(n)) > 150:
+        if args.postprocessor == 'msieve':
+            initial_tiles = min(args.max_tiles, batch) if args.max_tiles else batch
+            finish.log_message(f'initial collection: at most {initial_tiles} tiles; filtering determines sufficiency')
+        elif len(str(n)) > 150:
             initial_tiles = min(args.max_tiles, batch) if args.max_tiles else batch
             finish.log_message(f'large-input bootstrap: at most {initial_tiles} native tiles; relation target uncalibrated')
         else:
             finish.log_message(f'initial raw relation target={wanted}; filtering determines sufficiency')
-        result = subprocess.run(cmd + ['--sieve-only', '--relation-dir', str(args.relation_dir),
-                                       '--tiles', str(initial_tiles), '--relations-target', str(wanted)])
-        if result.returncode or not manifest.exists():
+        collection_started = time.perf_counter()
+        rc, collection_peak = collect_initial(cmd + ['--sieve-only', '--relation-dir', str(args.relation_dir),
+                                                   '--tiles', str(initial_tiles), '--relations-target', str(wanted)])
+        collection_seconds += time.perf_counter() - collection_started
+        if rc or not manifest.exists():
             # Native pre-processing may already have printed verified factors.
-            return result.returncode
+            return rc
     elif args.poly_file is None:
         if not snapshot.is_file():
             raise ValueError('resuming this job needs --poly-file (no saved polynomial in the work directory)')
@@ -235,10 +278,12 @@ def main(argv=None):
             if job[field] != value:
                 raise ValueError(f'{flag} differs from the saved native tile profile')
     opts = ['--poly-file', str(args.poly_file), '--relation-dir', str(args.relation_dir),
-            '--work-dir', str(args.work_dir), '--threads', str(args.threads), '--image', args.image,
-            '--cado-backend', args.cado_backend, '--cado-gpus', args.cado_gpus, '--cado-mpi', args.cado_mpi,
-            '--cado-lingen', args.cado_lingen,
+            '--work-dir', str(args.work_dir), '--threads', str(args.threads),
             '--tiles-per-round', str(batch), '--max-tiles', str(args.max_tiles)]
+    if args.postprocessor == 'cado':
+        opts += ['--image', args.image, '--cado-backend', args.cado_backend,
+                 '--cado-gpus', args.cado_gpus, '--cado-mpi', args.cado_mpi,
+                 '--cado-lingen', args.cado_lingen]
     if args.cado_hosts:
         opts += ['--cado-hosts', args.cado_hosts]
     if args.recheck_imported:
@@ -249,9 +294,10 @@ def main(argv=None):
         opts.append('--filter-only')
     elif args.prepare_only:
         opts.append('--prepare-only')
-    elif not args.cpu:
+    elif args.postprocessor == 'msieve' or not args.cpu:
         opts += ['--gpu-binary', str(args.gpu_binary or backend)]
-    return finish.main(opts, native_options=native_options)
+    return finish.main(opts, native_options=native_options,
+                       collection_seconds=collection_seconds, collection_peak_rss_bytes=collection_peak)
 
 
 if __name__ == '__main__':

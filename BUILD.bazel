@@ -3,7 +3,8 @@ load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
 
 py_library(
     name = "finish_lib",
-    srcs = ["//tools:finish.py"],
+    srcs = ["//tools:finish.py", "//tools:msieve.py"],
+    deps = [":bench_lib"],
 )
 
 py_library(
@@ -45,6 +46,18 @@ py_test(
 )
 
 py_test(
+    name = "msieve_e2e",
+    srcs = ["tests/msieve_e2e.py"],
+    main = "tests/msieve_e2e.py",
+    deps = ["@rules_python//python/runfiles"],
+    args = ["$(rlocationpath :gnfs)"],
+    data = [":gnfs"],
+    size = "large",
+    timeout = "long",
+    python_version = "3.12",
+)
+
+py_test(
     name = "bench_unit",
     srcs = ["tests/bench_unit.py"],
     main = "tests/bench_unit.py",
@@ -69,7 +82,7 @@ py_binary(
     srcs = ["//tools:gnfs.py"],
     main = "//tools:gnfs.py",
     deps = [":finish_lib", ":polyselect_lib", "@rules_python//python/runfiles"],
-    data = [":gnfs_native"],
+    data = [":gnfs_native", ":msieve"],
     python_version = "3.12",
 )
 
@@ -201,7 +214,7 @@ cc_binary(
 
 alias(name = "cpu", actual = ":gnfs_cpu")
 
-# Msieve (official SVN trunk, pinned in MODULE.bazel), CPU build. Not used by //:gnfs yet.
+# Msieve (official SVN trunk, pinned in MODULE.bazel), CPU postprocessing.
 alias(name = "msieve", actual = "@msieve//:msieve")
 
 cc_test(
