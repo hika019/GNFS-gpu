@@ -12,6 +12,19 @@ PAIR = 'n: 10763\nY0: -13\nY1: 2\nc0: -5\nc1: 3\nc2: -1\nc3: 5\nskew: 1.25\n'
 
 
 class PolynomialTest(unittest.TestCase):
+    def test_parameter_probe_bypasses_container_banner(self):
+        metadata = dict(file='/cado/parameters/factor/params.c280', values={}, revision='test')
+
+        def output(command, **kwargs):
+            if command[:3] == ['docker', 'image', 'inspect']:
+                return 'image-id\n'
+            payload = json.dumps(metadata)
+            return payload if command[3:5] == ['--entrypoint', 'python3'] else '\n== CUDA ==\n' + payload
+
+        with patch('tools.polyselect.subprocess.check_output', side_effect=output):
+            self.assertEqual(polyselect.parameters(10**279 + 7, 'cado-nfs-cognition'),
+                             dict(metadata, image_id='image-id'))
+
     def test_common_root_and_primitive_pair_required(self):
         for damaged in (PAIR.replace('10763', '10765'),
                         PAIR.replace('c0: -5', 'c0: -4'),
@@ -93,7 +106,8 @@ class PolynomialTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             selected = root / 'best.poly'
-            settings = dict(degree=5, width=8192, height=4096, q_min=250000, lp=268435456)
+            selected.write_text(PAIR)
+            settings = dict(degree=5, width=8192, height=4096, q_min=250000, lp=268435456, k=2, mfb0=128, mfb1=128)
             with patch('tools.gnfs.native_binary', return_value='backend'), \
                  patch('tools.gnfs.subprocess.check_output', return_value=json.dumps(settings)) as query, \
                  patch('tools.gnfs.polyselect.select', return_value=selected) as select, \
@@ -105,7 +119,7 @@ class PolynomialTest(unittest.TestCase):
                 self.assertEqual(select.call_args.args[2], settings)
                 self.assertEqual(select.call_args.kwargs['seconds'], 45)
                 command = run.call_args.args[0]
-                self.assertEqual(command[command.index('--poly-file') + 1], str(selected))
+                self.assertEqual(command[command.index('--poly-file') + 1], str(root / 'rels.work/job.poly'))
                 self.assertEqual(command[command.index('--tiles') + 1], '0')
                 self.assertEqual(int(command[command.index('--relations-target') + 1]),
                                  gnfs.finish.relation_target(settings))
@@ -115,10 +129,11 @@ class PolynomialTest(unittest.TestCase):
         n = str((1 << 256) + 17)
         with tempfile.TemporaryDirectory() as temp, \
              patch('tools.gnfs.native_binary', return_value='backend'), \
-             patch('tools.gnfs.subprocess.check_output', return_value=json.dumps({'lp': 268435456})), \
+             patch('tools.gnfs.subprocess.check_output', return_value=json.dumps({'lp': 268435456, 'k':2, 'mfb0':128, 'mfb1':128})), \
              patch('tools.gnfs.polyselect.select') as select, \
              patch('tools.gnfs.subprocess.run') as run:
             run.return_value.returncode = 7
+            (Path(temp) / 'given.poly').write_text(PAIR)
             self.assertEqual(gnfs.main([n, '--poly-file', str(Path(temp) / 'given.poly'),
                                        '--relation-dir', str(Path(temp) / 'rels')]), 7)
             select.assert_not_called()

@@ -1,5 +1,7 @@
 #include "../src/core.hpp"
 #include "../src/verify_pool.hpp"
+#include "../src/cofactor128.hpp"
+#include "../src/word128.hpp"
 #include <atomic>
 #ifdef NDEBUG
 #undef NDEBUG
@@ -10,7 +12,34 @@
 #include <random>
 using namespace gnfs;
 int main(){
+ assert(tile_q(Tile{4000000001LL,4000000000LL,4000000000LL,3999999999LL,0,1,1,1})==1);
+ {
+  Options capped;assert(capped.mfb0==128&&capped.mfb1==128);capped.lp=U(1)<<25;
+  Options automatic=capped;automatic.mfb0=automatic.mfb1=0;
+  assert(cofactor_margin(capped)==cofactor_margin(automatic));
+  Side impossible{};impossible.rem=U(1)<<51;classify(impossible,capped);assert(impossible.status==2);
+ }
  std::mt19937_64 rng(42);
+ for(int i=0;i<10000;i++){
+  C128 mask=C128(0)-1,n=((C128(rng())<<64)|rng())&mask;n|=1;if(n<3)n=3;
+  Mont128 m(n);C128 a=((C128(rng())<<64)|rng())%n,b=((C128(rng())<<64)|rng())%n;
+  boost::multiprecision::cpp_int expected=(boost::multiprecision::cpp_int(a)*b)%n;
+  assert(m.dec(m.prod(m.enc(a),m.enc(b)))==expected.convert_to<C128>());
+  assert(m.prod(a,b)==m.reduce(C256(a)*b));
+  assert(m.dec(m.enc(a))==a);C128 g,iv=cinv(a,n,g);assert(g==cgcd(a,n));
+  if(g==1)assert(C128(C256(a)*iv%n)==1);
+ }
+ for(C128 n:{C128(0)-1,(C128(1)<<127)+1,(C128(1)<<127)-1,(C128(1)<<120)-1,(C128(1)<<119)+1,(C128(1)<<64)+1,C128(3)}){
+  Mont128 m(n);C128 x=n-1;assert(m.prod(x,x)==m.reduce(C256(x)*x));assert(m.dec(m.prod(m.enc(x),m.enc(x)))==1);
+ }
+ {
+  C128 p=2147483647,q=34359865769,n=p*q;Options o;o.lp=U(1)<<40;o.rho=1<<20;o.curves=4;o.ecm_b1=100;
+  C128 d=factor128(n,1,o);assert(d>1&&d<n&&n%d==0);
+  C128 prime89=(C128(1)<<89)-1;assert(probable_prime128(Mont128(prime89)));
+  assert(!probable_prime128(Mont128(prime89*3)));
+  bool failed=false;try{Mont128 bad(C128(1)<<127);}catch(const std::invalid_argument&){failed=true;}assert(failed);
+ }
+ for(int i=0;i<10000;i++){I a=I(rng());U n=rng()|1;boost::multiprecision::cpp_int expected=boost::multiprecision::cpp_int(a)%n;if(expected<0)expected+=n;assert(mod(a,n)==expected.convert_to<U>());}
  for(int i=0;i<10000;i++){U n=rng()|1;if(n==1)n=3;U a=rng()%n,b=rng()%n;assert(mul(a,b,n)==((boost::multiprecision::cpp_int(a)*b)%n).convert_to<U>());U g;U x=inv(a,n,g);assert(g==gcd(a,n));if(g==1)assert(mul(a,x,n)==1);}
  Poly f{{8,12,2,1},21};
  for(Tile t: {Tile{1,0,0,1,-32,1,64,13},Tile{2,0,1,1,-32,-3,64,13},Tile{5,2,0,1,-31,0,63,17}}){for(int s=0;s<2;s++)for(auto e:entries(f,t,s,40,1024))for(V i=0;i<t.w*t.h;i++){auto c=point(t,i);assert(hit(e,t,i)==(mod(c.a-I(e.r)*c.b,e.mod)==0));}}

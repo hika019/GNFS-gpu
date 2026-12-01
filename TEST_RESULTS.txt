@@ -301,3 +301,418 @@ verified 38062 pending shards using 20 workers, and committed 2603673 raw
 reports / 58542 shards / 458 bundles (51.36 s prepare). Previously
 committed 20480 shards were reused. No bundle references are missing and the
 finish.lock was released. No additional sieving or factorization was started.
+
+2026-11-30 JST: region-local GPU scoring and algebraic-side gates
+Design reference (read-only source study, independently implemented):
+https://github.com/cognition-research/cado-nfs-public/blob/b5ca9c4fd3e331edc8978f93830f8de1e8dda70c/gpu-siever/src/sieve_core_gpu.cu
+Baseline: c870acd. No upstream source files, POSIX APIs, GMP/MPI/NCCL dependencies,
+Hopper-specific instructions or platform build changes were imported.
+New CUDA path: exact uint32 row scores in shared memory, algebraic-side survivors
+gate rational-side sparse bucket writes and norm evaluation; no whole-tile s0/s1
+score arrays. FP32 normalized coefficients/coordinates with relative and gradual
+underflow bounds, then FP64, then exact limb fallback for uncertain thresholds.
+Floating intervals decide only inside a single power-of-two bin. --ftz=false is
+explicit in NVRTC and the CUBIN cache key. Product/primality/host norm checks remain.
+Bucket/list overflow clears partial results and reruns the legacy scorer, preserving
+the candidate set. --all, GNFS_NO_GATHER and widths >12288 retain the legacy path.
+Default fusion: widths >=4096 fitting 48 KiB shared memory; small rows use legacy.
+GNFS_FUSED_SIEVE=0/1 is an optional override (still subject to shared memory/all).
+GNFS_FUSED_BUCKET_CAP, GNFS_FUSED_LIST_CAP, GNFS_FUSED_THREADS are diagnostics.
+
+PASS: fused_gpu, nvrtc_smoke, gpu_e2e, advanced_gpu.
+fused_gpu compares ordered relation lines per tile with legacy mode and runs the
+independent CPU --audit of candidates, coordinates, residuals and hit certificates.
+Cases: nonmonic cubic/quartic, cancellation/zero coefficient, odd width 63,
+forced bucket overflow and compact-list overflow, --all, width16384 fallback,
+default small-row policy; extra 2^100/2^1200 coefficient scales preserve the root
+modulo N and exercise normalized floating / nonfinite exact fallback.
+The large-scale coefficient cases permit zero reports; CPU candidate/residual
+audits are still mandatory. Normal comparison cases require nonzero reports.
+Windows and Ubuntu CI now compile the full device program via nvrtc_smoke.
+NOT TESTED LOCALLY: Linux runtime/build, other GPUs, full RSA129/RSA232 completion.
+Existing production relation directories were not modified by this work.
+
+Performance: RTX4090 / Windows / 20 logical CPUs / gpu-inflight=6, same saved
+polynomials, k=2. Warm CUBIN, GNFS_PROFILE unset, --log-every 0, native raw export.
+Order before/after/after/before/before/after, 3 samples each, automatic path policy.
+RSA100: B=650000 lp=2^25, 2048x1024, first1000 tiles q>=180000, legacy selected.
+Median seconds: backend 4.43565 -> 4.47414, host 2.17651 -> 2.18235,
+wall 2.47330 -> 2.45724, whole process 2.90216 -> 2.88051. Essentially unchanged;
+no meaningful RSA100 speedup claim. Forced fusion was slightly slower in pilots.
+RSA129: B=6000000 lp=2^28, 8192x4096, first220 tiles q>=25000, fusion selected.
+Median seconds: backend 10.66910 -> 9.77582, host 0.753013 -> 0.742221,
+wall 1.98122 -> 1.82649, whole process 3.05739 -> 2.91837.
+RSA129 sieve elapsed -7.8%, throughput +8.5%; backend durations overlap across
+streams and are not additive with host time or wall time. No LA/sqrt time claim.
+Every before/after run matches exact report count and ordered relation-line SHA:
+ RSA100 79072: e0f2ea0685f46233a112a32f79135f5c69b6c7aa64b9cb1bbf23b16ea9457d49
+ RSA129 80368: ef44cfbfc9105cb5c7906f862cbe357e6498de8e90c762af3a8d99bfbf8e3b94
+Binary SHA256 before: 9acfb57509be6511151f3b1759f6772371e0002b6d00f188f7d3124c3959f4cd
+Binary SHA256 after:  b65a3668d54b3063c19449cbc87856cce3ffb4ddad44e6bb9c1ae55969d53d3a
+Artifacts: out/cognition-integration/comparison-v5.json, binaries-v5.json,
+compare-final.py, bench.py, v5-*.log, and per-run tile shards. Relation hashes
+exclude headers/footer and concatenate relation lines in ascending tile order.
+Regressions: bazel test //:fused_gpu //:nvrtc_smoke //:gpu_e2e //:advanced_gpu
+ --test_output=errors --local_test_jobs=1. Final fused_gpu passed again (13.0 s)
+after removing the redundant bitmap clear from the non-fused legacy path.
+Generated src/device_source.hpp matches tools/generate_device.py; diff check clean.
+
+2026-11-30 JST: skip duplicate mathematical verification during Python import
+Native C++ exact pre-publication certificate checks remain unchanged. Default
+Python prepare checks headers, complete lines, relation syntax, positive b,
+factor-list syntax, terminal report counts, EOF and manifest/poly agreement;
+records SHA256 and creates the same immutable gzip bundles/inventory. It skips
+coordinate GCD, polynomial/norm recomputation, prime tests and factor products.
+The low-level checked_shard API still defaults to full certificate checking.
+Public --verify-relations explicitly restores full Python checking of NEW imports,
+including multiprocessing workers. Existing imported shards are still skipped;
+use a separate work-dir to fully audit them. --recheck-imported retains its
+separate meaning of rehashing original shards. Default progress now says
+"imported raw reports"; "validated raw reports" is reserved for the full audit.
+Both counts are per committed bundle; available raw reports is cumulative.
+No format migration, new dependency or changes to native GPU/CPU validation.
+
+Concurrency inspection: src/main.cpp already launches the next GPU tile before
+CPU verification of the oldest finished tile, with gpu-inflight=6 by default.
+The Python collect -> prepare sequence waits for subprocess.run to finish;
+gzip import still follows collection. No new concurrent writer/process added.
+
+PASS: finish_unit (23 cases) and polyselect_unit. Cases cover skipping all prime,
+GCD and norm work by default, serial/full bundle byte equivalence, actual spawned
+workers in structural/full modes, rejecting malformed/truncated/count-mismatched
+files in default mode, mathematical rejection in explicit audit, CLI flag routing,
+incremental reuse, atomic commit failure recovery, Windows lock retry.
+Benchmark: public Bazel Python3.12 CLI, Windows, 20 logical CPUs/workers,
+same saved RSA100 data: 10000 shards / 737047 reports / 79 bundles. Fresh separate
+work dirs, order full/structure/structure/full; all inventory records and gzip
+bundle SHA256 values identical. No source/prod files changed.
+prepare seconds: full 12.563,5.703; structure 2.875,2.953 (median 2.914).
+Whole process seconds: full 19.3029,11.0359; structure 9.5862,8.5882.
+The full-mode samples have substantial startup/cache variability; these samples
+do not establish a stable speedup ratio or whole-factorization improvement.
+Artifacts: out/native-import/run-cs9et6an/results.json and 0.log through 3.log;
+reproduction harness: out/native-import/benchmark.py.
+PASS: finish_e2e (45.4 s): public CLI collected/exported/imported with structural
+checks, ran CADO filter/LA/sqrt, and verified 1000000007 * 1000000009 against N.
+The same test exercised real Windows spawn with 3 import workers and 258 shards
+in both structural and explicit full modes; inventory and all gzip bytes matched.
+
+2026-11-30 JST: recover interrupted finish without existence-based lock failures
+Replaced O_EXCL-only finish.lock with a persistent OS-held .finish.guard:
+Windows msvcrt byte lock / Linux fcntl.flock, nonblocking. Never unlink the guard
+inode. finish.lock now holds atomic JSON diagnostic state (owner PID, child PID,
+container name, pending-launch flag) and is normally removed before unlock.
+Abrupt controller exit automatically releases the OS lock; the next run recovers
+the marker only after checking that recorded child/container writers are gone.
+Live children/containers, unknown launch state, invalid markers and failed process
+or Docker queries fail closed. Legacy PID-only markers require manual inspection
+before removal because they do not identify orphaned writers. Normal collection
+waits/stops its native child before clearing state; CADO cleanup retains its
+container record when a stop cannot be confirmed. No relation format changes.
+PASS: finish_unit 29 cases (8.0 s test target), polyselect_unit, finish_e2e (41.3 s).
+Tests include real cross-process exclusion and os._exit with no cleanup followed
+by successful acquisition, same-process exclusion, stale-child/container checks,
+legacy/invalid/unknown-launch refusal without marker deletion, failed native
+collection cleanup, missing executable, and the unchanged full CADO factorization.
+Local Windows execution; Linux branch is covered by Ubuntu CI, not run locally.
+Production incident: legacy marker PID45632 had exited. Read-only process and
+Docker enumeration found no GNFS/Python writers or running containers. Removed
+only rels.work/finish.lock after confirming its content was unchanged. Existing
+inventory at inspection: 180864 shards / 13113296 reports / 1413 bundles.
+Production public //:finish --prepare-only then acquired the new lock and resumed
+140130 pending shards using 20 import workers. OS-only acquisition from a second
+process was rejected while the owner was active (no second import was started).
+Stopped this verification-only run with Ctrl+C after confirming resumed commits;
+full pending import was not completed. Reacquisition recovered its interrupted
+JSON marker automatically, released cleanly, and left finish.lock absent.
+Final committed inventory: 207872 shards / 14279119 reports / 1624 bundles;
+27008 additional shards and 1165823 reports retained. No new GPU collection or
+CADO computation was started for this production verification. The persistent
+.finish.guard remains intentionally; the same user command can resume remaining
+imports and factorization. Generated temporary bundles are not inventory inputs.
+
+2026-11-30 JST: incremental SQLite import history, replacing full JSON rewrites
+prepare now stores metadata in imports.sqlite3 using Python's standard sqlite3,
+WAL mode and synchronous=FULL. Each promoted gzip/stats pair is followed by one
+transaction inserting its bundle and source records. A transaction failure cannot
+publish partial source/bundle history; unreferenced promoted files can be rebuilt.
+No full history JSON serialization per batch and no extra pip/system dependency.
+Normal resume loads only committed names (hashes only for --recheck-imported).
+next_tile_index uses an indexed SQL MAX, and read_inventory exposes a consistent
+snapshot for diagnostics/tests. Relation lines, gzip data, source hashes and
+bundle ordering are unchanged. Mathematical verification remains opt-in.
+
+Legacy imports.json is imported once, in the same transaction as the readiness
+marker. Migration failure leaves no partial rows and retries from JSON. Keep the
+legacy file unchanged as a backup; after readiness the database is authoritative.
+An interrupted migration still reports the legacy next-tile value. Existing
+sources are not reopened or recertified for migration. Production work dirs were
+not migrated/modified during these tests; active processes continue with old code.
+
+PASS: finish_unit (33 cases), polyselect_unit, finish_e2e (41.1 s).
+Coverage: legacy migration without rewriting old JSON or opening old sources;
+rollback/retry of failed migration, mismatched manifest, failed second transaction
+after its source rows were inserted, restart without changing the first bundle;
+actual subprocess os._exit after committed WAL writes with no database close;
+structural/full multiprocessing imports produce identical metadata and gzip bytes;
+CADO filtering / LA / sqrt still compute and verify 1000000007 * 1000000009.
+Local Windows / Bazel Python3.12; Ubuntu CI includes finish_unit. Linux runtime
+was not executed here. This does not establish power-failure durability of gzip
+and statistics files; filesystem flush guarantees are unchanged.
+
+History-only benchmark, Windows / Python3.13: frozen copy of actual legacy
+metadata with 228352 shards, 35386837 JSON bytes. Append 32 batches of 128
+synthetic source records (4096 total) and bundle names, comparing exact final
+metadata and bundle order. No sieving, certificate checks, gzip or CADO in timing.
+Order JSON/SQLite/SQLite/JSON, two samples each. Old atomic_json vs new commits:
+ JSON update seconds: 7.208083, 7.257171, median 7.232627.
+ SQLite update seconds: 0.103371, 0.102584, median 0.102978 (includes final close).
+History updates ~70.2x faster. Initial one-time SQLite migration: 2.003360,
+1.982636 s, excluded from update timing; subsequent opens do not repeat migration.
+All records match and both SQLite runs leave legacy JSON byte-identical.
+Artifacts: out/inventory-speed/run-bp_xzhy2/results.json, baseline.json, trial dirs;
+out/inventory-speed/benchmark.py and finish_before.py preserve the comparison.
+No whole-import or whole-factorization speedup ratio is inferred from this test.
+
+2026-12-01 JST: timestamped human-readable logs
+Native progress/setup/audit/error/profile messages and Python collection/import/
+polyselect status now carry [YYYY-MM-DD HH:MM:SS.mmm+HH:MM] prefixes using the
+host local clock and explicit UTC offset. Native formatting uses thread-safe
+localtime/gmtime and an offset calculation portable across Windows/Linux CRTs.
+Progress still formats once per emitted batch; no clock work is added per point.
+CADO lines receive one host receipt timestamp reused verbatim in stderr and
+finish.log. Parsing still uses the original raw CADO line, so factors and filter
+counts remain machine-readable. Completion gets a separate timestamped status;
+stdout factor/settings/plan data, relations and polynomial file formats remain.
+Raw polynomial-candidate output files retain their parseable data format.
+PASS: finish_unit 34 cases (11.4 s target), polyselect_unit (5.8 s),
+progress_e2e (4.4 s), finish_e2e (43.2 s). Tests parse timestamps/offsets, compare
+saved and displayed CADO lines including empty lines, preserve original numeric
+factor parsing, verify 1/10/off progress with identical relations and resume,
+check unprefixed JSON settings, and complete GPU -> CADO -> verified factors.
+Local Windows execution; Bazel test uses TZ=UTC, with the same tests in Ubuntu CI.
+Existing production logs were not rewritten. New timestamps apply on next start.
+
+2026-12-01 JST: Cognition GPU linear algebra integration
+Pinned upstream: cognition-research/cado-nfs-public
+b5ca9c4fd3e331edc8978f93830f8de1e8dda70c, plus the checked-in
+tools/cado-gpu/single-gpu-combine.patch. Build: CUDA13.0.2 Ubuntu24.04,
+SM89 cubin+PTX, NCCL2.28.3-1+cuda13.0, shared CPU pipeline and MPI BWC.
+Single-GPU direct mirror operation legitimately has zero source replicas.
+Only validate replica generations when replicas exist; stale_check still checks
+the destination range and replica_on checks each source before GPU combining.
+No removal of the nullspace or final product checks.
+
+Hardware: Windows host, Docker Linux VM 20 CPUs / 16GiB RAM,
+RTX4090 SM8.9 23027MiB, driver617.42. Physical multi-GPU/MPI and a Linux host
+were unavailable. CUDA/NCCL shared-library dependencies resolve in the image;
+NCCL multi-rank communication has not been exercised. Explicit --cado-gpus 0
+uses the same subprocess/Docker CSV quoting path as the CLI and detects the GPU.
+
+PASS: finish_unit 40 cases (10.5s target), polyselect_unit (6.2s),
+cognition_e2e (49.3s), prior CPU-backend finish_e2e (41.3s).
+Public GPU CLI collected native relations, imported them, ran CUDA gkrylov /
+gmksol with CPU lingen_b64, characters, sqrt and verified 1000000007*1000000009.
+E2E checks GPU program names in the BWC logs, result backend, timestamped logs,
+bulk collection, parallel import, and structural/full bundle equality.
+Unit checks backend/GPU/rank CLI routing, separate CPU/GPU checkpoints, selected
+GPUs' capability policy and preservation of unconfirmed remote MPI writer state.
+PASS: //:cado_matrix Bazel build / --help; helper is included in its zip runfiles.
+
+GPU Lingen on this SM8.9 machine did not complete a small random-input trial
+within 30s, and the RSA130 Lingen attempt was stopped after several minutes.
+Upstream documents SM>=90. Default auto policy selects CPU Lingen below SM90,
+GPU Lingen otherwise; the latter policy is configuration-tested, not locally
+hardware-validated. Explicit cpu/gpu overrides are available. The GPU Lingen
+wrapper restricts only Lingen to one GPU if all-pairs peer access is unavailable.
+GPU solver errors are reported; there is no silent retry with a CPU solver.
+
+RSA130 saved-matrix validation: original CPU input mounted read-only, all new
+files isolated in out/cognition-rsa130-3. Matrix dimensions 1019619 x 1019427,
+weight113896087, SHA256
+9f533f726e6bec64dc822b0bf00143293047a7df9a61ddc9803dee9cf75ce2fc.
+Image ID sha256:94ff5f8502ad2b667586062f62849adc609a94ae1f7fe2ced73a5d1a26375a92.
+Same matrix, m=n=64, nullspace=left; CPU reference thr20/interval3000,
+GPU trial mpi1x1/thr1x1/interval1024. Seed, balancing and iteration counts differ.
+One prior CPU observation vs one final GPU trial, not an alternating benchmark.
+                  CPU seconds       Cognition seconds
+Krylov               964.42                61.13 (GPU)
+Lingen                64.46                32.19 (CPU)
+Mksol                506.91                34.42 (GPU)
+BWC overall         1734.4                213.340739
+Observed BWC ratio ~8.13x, including setup/secure/cache and checkpoint I/O;
+does not include relation generation/import/filtering/characters/sqrt.
+
+Gather verified the original matrix's left nullspace. The matrix trial helper
+initially omitted dense.rw/cw metadata symlinks; those links were added and
+characters/sqrt were retried using the unchanged GPU W output, without rerunning
+BWC or copying a CPU kernel. This helper omission is fixed in the Bazel package.
+Characters12.216958s, dependency extraction11.132882s, sqrt deps0/1/2:
+26.927615 / 28.787819 / 38.168772s. Deps0/1 gave trivial gcds; dep2 returned
+39685999459597454290161126162883786067576449112810064832555157243 and
+45534498646735972188403686897274408864356301263205069600999044599.
+Their product was independently verified against the polynomial's N.
+Measured phase sum330.574784s includes three sqrt attempts, excludes the debug
+gap and failed characters attempt. It is not continuous end-to-end elapsed time.
+Artifacts: out/cognition-rsa130-3/{bwc.log,finish-bwc.log,finish.log,timings.json,
+factors.json}, out/cognition-tests-pass.log, out/cognition-build.log.
+
+2026-12-01 JST: recursive Bazel discovery and CUDA JSON probe fixes
+VS Code's target-list discovery had queued about1900 Bazel client processes.
+Server logs confirmed recursive queries loaded packages under out/bazel-cognition.
+.bazelignore now excludes out, rels and rels.work. Local .vscode/settings.json
+pins the workspace root, separates query/build servers and excludes generated
+directories from file watchers. Only the identified Code target-list query
+processes were stopped; the factorization command/server were not terminated.
+After cleanup: zero queued target-list queries; isolated //... query completed
+in ~4s, listing31 project targets and zero targets under generated directories.
+
+Fresh polynomial selection with cado-nfs-cognition reproduced JSONDecodeError:
+the NVIDIA image's default entrypoint wrote a CUDA banner before the JSON.
+The parameter probe now uses --entrypoint python3, for both CADO images.
+Actual metadata retrieval for the user's280-digit N succeeds with cognition and
+legacy CPU images (params.c270, degree6). This does not factor that280-digit N.
+PASS: polyselect_unit9 cases (5.9s target), finish_unit (11.9s), cognition_e2e
+(41.8s), now including a real parameter JSON probe before the GPU factorization.
+The unit regression simulates banner output from the default entrypoint.
+Artifacts: out/json-banner-tests.log, out/bazel-query-recovery-isolated.log.
+
+2026-12-01 JST: native tile large-input branch (base8e413ed)
+Branch: codex/native-tiles-large-input. master84881ff retains the Cognition-only
+implementation. Working tree was clean before branching; no user edits discarded.
+Backported uint64 LP, certificates, GPU factor buffers and exact primality checks.
+Options ABI is64 bytes, with side-specific LPB/MFB. GNFS031 persists the four
+bounds; GNFS029 small-job fixtures still load with zero/default side overrides.
+Native FB/special-q remain uint32. LPB<=63, MFB<=120, and factor counts<=MAXF.
+No Cognition glas subprocess/container is used for native collection. A single
+native process retains FB/GPU setup across each multi-tile collection round.
+CADO metadata selection and later postprocessing still use Docker.
+
+Wide residuals use fixed128-bit Montgomery arithmetic, ECM and Brent on persistent
+host workers. Native64x64-word CIOS multiply uses LLVM/GCC unsigned__int128 when
+available, with a Boost implementation as fallback. Inner CIOS multiply does not
+divide. Random10k cases plus carry-heavy boundary moduli agree with independent
+Boost big-integer modular arithmetic; inversion/encoding and known factorizations
+also pass. Residuals exceeding the native120-bit capacity are explicitly refused.
+Deterministic uint64 primality and both exact norm products gate every export.
+Wide probable-prime filtering and bounded ECM/Brent can miss admissible reports;
+the tests establish certificate soundness, not exhaustive relation recovery.
+
+Synthetic same-tile test: a118-bit rational residual with four known primes,
+including a37-bit prime. Old31-bit/62-bit policy drops the target; new120-bit/
+39-bit/k4 policy recovers it on CPU and GPU. Independent Python verifies primitive
+coordinates, primality, both products and unchanged published files on resume.
+
+Actual user's280-digit N/928bits, unchanged saved degree6 polynomial SHA256
+15603b25ff76eda6d76f3a110613bf2e75335c13bba32d26befd1f7ab60c8008:
+  B38M,16384x8192, qmin10M, lpb38/39, mfb109/120, k4, ECM8 curves/B1=2000.
+  First3 native tiles: q10000019, roots6237353/6570632/9473282; reports1/0/1.
+  Maximum published prime39bits. Exact report sets and manifests are identical
+  between the initial wide prototype and optimized CIOS/adaptive-budget version.
+  Host prototype seconds70.7897/71.9303/71.4629 ->9.8198/7.84317/8.09545.
+  Optimized3-tile internal wall26.9893s; host25.7584s. This excludes FB setup
+  (8.16848s), process startup and Bazel. Backend time includes initialization/
+  queueing and is not a pure GPU-kernel metric. CPU wide cofactoring dominates.
+  The initial8-tile slow diagnostic was intentionally stopped after3 commits.
+  No280-digit factorization or speed advantage over Cognition is established.
+
+Frontend: new data in <relation-dir>/native-large; matching polynomial snapshots
+are reused, bounds restored on resume and passed unchanged to CADO. Parameter
+metadata is probed for a new profile, not each tile or ordinary resume. Wide
+initial relation budgets are uncalibrated: first collect at most256 tiles (or
+--tiles, capped by --max-tiles), then ask filtering; replenish by the same batch.
+This avoids extrapolating LP2^39 to an untested27-billion initial collection goal.
+Small-input0.83-scaled budgets remain. Mathematical import checks now accept
+uint64 primes and GNFS031 side bounds reach CADO lpb/mfb settings.
+
+PASS final8 targets: unit0.6s, wide_unit, advanced_unit, nvrtc_smoke8.1s,
+finish_unit13.3s, polyselect_unit7.4s, native_wide_e2e19.4s,
+cognition_e2e52.4s. The latter uses native GPU collection -> CADO filtering ->
+GPU Krylov/Mksol -> square root, verifies1000000007*1000000009, and exercises
+Windows parallel structural/full imports. Linux-host and physical multi-GPU
+tests were not performed. Existing GNU/LLVM platform selections are retained.
+Artifacts: out/native-wide-final-tests.log, out/native-large-fast.log,
+out/native-large-actual.log, out/native-large-proof.json,
+out/native-large-import.log.
+Additional GPU side-bound regression passes (native_wide_e2e23.6s): a36-bit
+prime allowed by side1's39-bit limit is correctly rejected on side0's31-bit
+limit. A large-input --settings probe with explicit LPB35/36 reports common
+LP2^36, proving the large-job fallback2^39 does not override narrower settings.
+Actual --prepare-only --verify-relations imports all2 reports/3 native tiles
+in0.047s. The coordinates also match the2 reports in the first saved Cognition
+100-q interval; this is a relation-set observation, not an exhaustive-area or
+timing-equivalence claim. Final git diff --check passes.
+
+2026-12-01 JST: native GPU cofactorization through the full 128-bit boundary
+Added shared two-word host/device Montgomery arithmetic with explicit 129th-bit
+addition and 257th-bit reduction carries. CPU reference capacity is also128bits.
+GPU probable-prime screening, projective ECM and cooperative Brent now handle
+65..128-bit residuals by default. Each published factor still fits uint64 and
+passes deterministic primality and both exact norm-product checks on the host.
+Side-specific MFB bounds are applied before splitting on GPU and CPU; explicit
+MFB128 means <=2^128-1, with no overflow/truncation. Original norms may be wider.
+LPB remains<=63, MFB<=128; existing job defaults109/120 are retained.
+
+Both sides first get a small ECM/Brent search; an unresolved cheap search remains
+pending for the full GPU search. Only proper prime/policy rejection or exhaustion
+of the final bounded search discards a candidate. This remains heuristic relation
+recovery, not an exhaustive factorization guarantee. Published certificates are
+exact. GNFS_GPU_WIDE_COFACTOR=0 is an explicit CPU-reference diagnostic, not an
+automatic fallback for65..128-bit residuals. The old64-bit fallback is retained.
+
+GPU arithmetic:10080 independent Boost comparisons, including full-range random
+odd moduli,2^128-1 and carry-heavy operands. Product/add/subtract, roundtrip,
+division/remainder,GCD and modular inverse agree on host and GPU. Production GPU
+factor kernels recover known four-prime residuals of65,66,79,95,96,97,111,120,
+121,127,128bits with ECM enabled and with ECM disabled (Brent). An intentionally
+empty cheap search preserves pending work. Mersenne127 is rejected as oversized
+prime;129-bit input is explicitly detected instead of truncated. The native
+same-tile regression now uses a genuine128-bit four-prime residual and asserts
+cpu_cofactor_sides=0. Exact Python norm/primality checks and resume still pass.
+
+Actual280-digit benchmark: same saved polynomial, q/root/area, LPB38/39,
+MFB109/120,k4,B38M,16384x8192,3 tiles, RTX4090,20 logical CPUs, warm NVRTC cache.
+One CPU-reference run vs one final GPU run; no concurrent GPU benchmarks.
+                            CPU cofactor        GPU128 final
+Internal wall seconds          28.6822             22.4030
+Host check/save seconds         28.1013              0.007398
+FB setup seconds                7.65139             7.67953
+Reports                         2                  2
+CPU cofactor sides              16025               0
+Final wall ratio1.28x (~22% shorter); excludes FB creation, process startup,
+metadata probe and Bazel. Backend_seconds are sums of overlapping task latencies,
+not total elapsed kernel time. All four old/new reference/initial-GPU/final-GPU
+report sets match exactly; independent Python fully rechecks each certificate.
+Only3 tiles/2 reports: not a full280-digit factorization or proof of an advantage
+over Cognition. Initial GPU trial was23.0861s before adding the cheap-both-sides
+pass. Test results/logs: out/gpu128-{first,tests,factor-tests,cheap-tests}.log,
+out/native-cpu128-reference.log, out/native-gpu128-staged.log,
+out/gpu128-proof.json. Linux and physical multi-GPU execution were not tested.
+
+Final regression PASS9 targets: unit0.6s,wide_unit0.4s,advanced_unit1.0s,
+nvrtc_smoke14.0s,finish_unit12.3s,polyselect_unit8.5s,gpu128_unit0.6s,
+native_wide_e2e8.1s(cached from final-kernel run),cognition_e2e43.8s.
+The end-to-end test uses native GPU collection and Cognition postprocessing to
+recover1000000007*1000000009, with strict import checks. Full log:
+out/gpu128-final-tests.log. Generated device source is reproducible and
+git diff --check passes.
+
+2026-12-01 JST: default residual cap128 for every input size
+Options and fresh public/native jobs now default both MFBs to128. Large-input
+metadata selects LPB only; it no longer overwrites MFB with109/120. Explicit
+MFB options and saved resume profiles retain precedence. The effective bound
+is min(2^mfb-1,side_lp^k). Presieve margins and64-bit classification also honor
+both constraints, so raising the default cap does not inflate small-input work.
+Host worker granularity, Python initial raw targets and CADO handoff use the
+effective width. RSA100/129 retain their two-LP policies and bulk raw target;
+large four-LP profiles retain the bounded-bootstrap/filtering policy.
+
+PASS6 targets: unit0.5s,finish_unit12.3s,polyselect_unit6.9s,gpu128_unit16.1s,
+native_wide_e2e8.0s,cognition_e2e49.4s. Regression checks native default128 for
+100/129/200-digit inputs, explicit overrides, unchanged small-job score margin
+and raw target, effective CADO MFB, old-profile resume, and recovery of a genuine
+128-bit four-prime residual without explicit --mfb flags or CPU cofactor work.
+End-to-end native GPU collection -> CADO -> verified factors still passes.
+These setting checks do not claim full RSA100/129/200 factorization runs.
+Log:out/default128-tests.log. Prior28.68/22.40s benchmark used MFB109/120;
+it is not a performance measurement of the newly enlarged default128 bounds.

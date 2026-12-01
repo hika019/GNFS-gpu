@@ -7,8 +7,10 @@ import math
 import os
 from pathlib import Path
 import re
+import sqlite3
 import subprocess
 import sys
+import tempfile
 
 from python.runfiles import runfiles
 from tools import finish, polyselect
@@ -20,6 +22,24 @@ def native_binary():
     if not resolved or not Path(resolved).is_file():
         raise FileNotFoundError('native GNFS runfile missing; run bazel run //:gnfs')
     return str(Path(resolved).resolve())
+
+
+def save_job_polynomial(source, snapshot):
+    """Publish the exact input before native collection can create a manifest."""
+    data = source.read_bytes()
+    if snapshot.exists():
+        if snapshot.read_bytes() != data:
+            raise ValueError('polynomial differs from the existing work directory')
+        return snapshot
+    fd, name = tempfile.mkstemp(prefix='.job.poly.', suffix='.tmp', dir=snapshot.parent)
+    tmp = Path(name)
+    try:
+        with os.fdopen(fd, 'wb') as out:
+            out.write(data)
+        finish._replace_file(tmp, snapshot)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return snapshot
 
 
 def parse_args(argv):
@@ -39,16 +59,19 @@ def parse_args(argv):
     p.add_argument('--log-every', type=int, default=10,
                    help='progress every N processed tiles (default 10; 0 disables progress)')
     p.add_argument('--threads', type=int, default=os.cpu_count() or 1,
-                   help='Python verification workers and CADO threads; default: all logical CPUs')
+                   help='Python import workers and CADO threads; default: all logical CPUs')
     p.add_argument('--cpu', action='store_true')
     p.add_argument('--plan', action='store_true')
     p.add_argument('--filter-only', action='store_true')
     p.add_argument('--prepare-only', action='store_true')
     p.add_argument('--recheck-imported', action='store_true', help='rehash already imported source shards')
-    p.add_argument('--image', default='cado-nfs-local')
+    p.add_argument('--verify-relations', action='store_true',
+                   help='fully recheck newly imported relations (for external data/audit)')
+    finish.add_cado_options(p)
     p.add_argument('--gpu-binary', type=Path, help=argparse.SUPPRESS)  # legacy finish spelling
     p.add_argument('--native', action='store_true', help=argparse.SUPPRESS)
     args, other = p.parse_known_args(argv)
+    finish.resolve_cado_options(args, p)
     if args.threads < 1 or args.poly_seconds < 1 or args.max_tiles < 0 or args.log_every < 0 or (args.tiles is not None and args.tiles < 0):
         p.error('threads and poly-seconds must be positive; tiles, max-tiles and log-every must be nonnegative')
     if args.sieve_only and (args.filter_only or args.prepare_only):
@@ -67,9 +90,65 @@ def parse_args(argv):
     return args, other, base
 
 
+def configure_large(args, options, backend, base):
+    """Native tiles with wider bounds, one metadata probe and one native process."""
+    n = int(args.n)
+    if len(str(n)) <= 150 or args.plan or args.native or n % 2 == 0 or math.isqrt(n) ** 2 == n:
+        return options
+    original = args.relation_dir or base / 'out' / ('gnfs-' + hashlib.sha256(args.n.encode()).hexdigest()[:12]) / 'relations'
+    parent = args.work_dir or original.with_name(original.name + '.work')
+    if original.name == 'native-large':
+        args.relation_dir = original
+        args.work_dir = args.work_dir or original.parent.with_name(original.parent.name + '.work') / 'native-large'
+    else:
+        args.relation_dir, args.work_dir = original / 'native-large', parent / 'native-large'
+    args.work_dir.mkdir(parents=True, exist_ok=True)
+    snapshot = args.work_dir / 'job.poly'
+    if args.poly_file is None:
+        if snapshot.is_file():
+            args.poly_file = snapshot
+        elif (parent / 'job.poly').is_file():
+            args.poly_file = parent / 'job.poly'
+    options = list(options)
+    # Existing manifests already contain the selected bounds. Do not query an
+    # image or select another polynomial just to resume/prepare an existing job.
+    manifest = args.relation_dir / 'manifest.txt'
+    if manifest.exists() and snapshot.is_file():
+        job = finish.read_job(args.relation_dir, snapshot)
+        for field in finish.FIELDS:
+            flag = '--' + field.replace('_', '-')
+            value = job[field]
+            if flag in options or (field == 'q' and not value and job['q_min']) or (field in ('q_min','q_max') and not value):
+                continue
+            if field == 'all':
+                if value: options.append(flag)
+            else:
+                options += [flag, str(value)]
+    if not manifest.exists() and '--lp' not in options:
+        values = polyselect.parameters(n, args.image)['values']
+        bounds = {}
+        for side in (0, 1):
+            for flag, key, default in ((f'--lpb{side}', f'tasks.lpb{side}', 39),
+                                        (f'--mfb{side}', None, 128)):
+                if flag not in options:
+                    value = int(values.get(key, default))
+                    options += [flag, str(value)]
+                bounds[flag] = int(options[options.index(flag)+1])
+        if '--k' not in options:
+            options += ['--k', str(max(math.ceil(bounds[f'--mfb{s}']/bounds[f'--lpb{s}']) for s in (0,1)))]
+    if args.poly_file is None and args.sieve_only:
+        settings = json.loads(subprocess.check_output([backend, args.n, *options, '--settings'], text=True))
+        args.poly_file = polyselect.select(n, args.work_dir / 'polyselect', settings, backend,
+                                          image=args.image, threads=args.threads, seconds=args.poly_seconds)
+    if args.poly_file is not None:
+        args.poly_file = save_job_polynomial(args.poly_file, snapshot)
+    return options
+
+
 def main(argv=None):
     args, other, base = parse_args(sys.argv[1:] if argv is None else argv)
     backend = native_binary()
+    other = configure_large(args, other, backend, base)
     cmd = [backend, args.n, *other, '--log-every', str(args.log_every)]
     if args.poly_file:
         cmd += ['--poly-file', str(args.poly_file)]
@@ -101,8 +180,8 @@ def main(argv=None):
         args.work_dir = args.relation_dir.with_name(args.relation_dir.name + '.work')
     manifest = args.relation_dir / 'manifest.txt'
     snapshot = args.work_dir / 'job.poly'
-    batch = args.tiles or 10000
-    print(f'factorization: relations={args.relation_dir} work={args.work_dir}', file=sys.stderr)
+    batch = args.tiles or (256 if len(str(n)) > 150 else 10000)
+    finish.log_message(f'factorization: relations={args.relation_dir} work={args.work_dir}')
     if not manifest.exists():
         if any(args.relation_dir.glob('tile-*.rels')):
             raise ValueError('relation shards exist but manifest.txt is missing; restore it or use a new directory')
@@ -110,6 +189,7 @@ def main(argv=None):
             raise ValueError('no relation manifest; run without --filter-only/--prepare-only to collect first')
         args.work_dir.mkdir(parents=True, exist_ok=True)
         settings = None
+        generated_polynomial = False
         if args.poly_file is None:
             if n.bit_length() > 200 and '--poly' not in other:
                 settings = json.loads(subprocess.check_output([backend, args.n, *other, '--settings'], text=True))
@@ -120,12 +200,21 @@ def main(argv=None):
             else:
                 args.poly_file = args.write_poly or snapshot
                 cmd += ['--write-poly', str(args.poly_file)]
+                generated_polynomial = True
+        if not generated_polynomial:
+            args.poly_file = save_job_polynomial(args.poly_file, snapshot)
+            cmd[cmd.index('--poly-file')+1] = str(args.poly_file)
         if settings is None:
             settings = json.loads(subprocess.check_output([backend, args.n, *other, '--settings'], text=True))
         wanted = finish.relation_target(settings)
-        print(f'initial raw relation target={wanted}; filtering determines sufficiency', file=sys.stderr)
+        initial_tiles = args.max_tiles
+        if len(str(n)) > 150:
+            initial_tiles = min(args.max_tiles, batch) if args.max_tiles else batch
+            finish.log_message(f'large-input bootstrap: at most {initial_tiles} native tiles; relation target uncalibrated')
+        else:
+            finish.log_message(f'initial raw relation target={wanted}; filtering determines sufficiency')
         result = subprocess.run(cmd + ['--sieve-only', '--relation-dir', str(args.relation_dir),
-                                       '--tiles', str(args.max_tiles), '--relations-target', str(wanted)])
+                                       '--tiles', str(initial_tiles), '--relations-target', str(wanted)])
         if result.returncode or not manifest.exists():
             # Native pre-processing may already have printed verified factors.
             return result.returncode
@@ -139,15 +228,23 @@ def main(argv=None):
     # Validate explicit sieve overrides against the persisted job, and carry
     # audit options into every subsequent collection round.
     native_options = other + ['--log-every', str(args.log_every)] + (['--cpu'] if args.cpu else [])
-    if other:
-        check = argparse.Namespace(gpu_binary=backend, poly_file=args.poly_file,
-                                   relation_dir=args.relation_dir, native_options=native_options)
-        finish.collect(check, job, 1)
+    for field in finish.FIELDS:
+        flag = '--' + field.replace('_', '-')
+        if flag in other:
+            value = 1 if field == 'all' else int(other[other.index(flag)+1])
+            if job[field] != value:
+                raise ValueError(f'{flag} differs from the saved native tile profile')
     opts = ['--poly-file', str(args.poly_file), '--relation-dir', str(args.relation_dir),
             '--work-dir', str(args.work_dir), '--threads', str(args.threads), '--image', args.image,
+            '--cado-backend', args.cado_backend, '--cado-gpus', args.cado_gpus, '--cado-mpi', args.cado_mpi,
+            '--cado-lingen', args.cado_lingen,
             '--tiles-per-round', str(batch), '--max-tiles', str(args.max_tiles)]
+    if args.cado_hosts:
+        opts += ['--cado-hosts', args.cado_hosts]
     if args.recheck_imported:
         opts.append('--recheck-imported')
+    if args.verify_relations:
+        opts.append('--verify-relations')
     if args.filter_only:
         opts.append('--filter-only')
     elif args.prepare_only:
@@ -160,6 +257,6 @@ def main(argv=None):
 if __name__ == '__main__':
     try:
         sys.exit(main())
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-        print(f'error: {error}', file=sys.stderr)
+    except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as error:
+        finish.log_message(f'error: {error}')
         sys.exit(2)

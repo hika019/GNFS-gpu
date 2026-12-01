@@ -13,5 +13,5 @@ jobs:
         with:
           bazelisk-cache: true
           repository-cache: true
-      - run: bazel test //:unit //:wide_unit //:cpu_e2e //:scale_cpu //:advanced_unit //:advanced_cpu //:finish_unit //:polyselect_unit //:progress_e2e --test_output=all
+      - run: bazel test //:unit //:wide_unit //:cpu_e2e //:scale_cpu //:advanced_unit //:advanced_cpu //:finish_unit //:polyselect_unit //:progress_e2e //:nvrtc_smoke --test_output=all
       - run: bazel build //:gnfs

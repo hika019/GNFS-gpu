@@ -1,4 +1,5 @@
 #pragma once
+#include "log.hpp"
 #include <filesystem>
 #include <fstream>
 #include <cstdlib>
@@ -78,6 +79,6 @@ struct Driver {
  Handle function(const char* name){std::lock_guard<std::mutex> l(mutex);auto i=kernels.find(name);if(i!=kernels.end())return i->second;Handle f=nullptr;check(cuModuleGetFunction(&f,module,name),name);kernels.emplace(name,f);return f;}
  template<class... A>void launch(const char* name,unsigned blocks,unsigned threads,A... args){launch_shared(name,blocks,threads,0u,args...);}
  template<class... A>void launch_shared(const char* name,unsigned blocks,unsigned threads,unsigned shared,A... args){if(!blocks)return;Handle f=function(name);void* params[]={static_cast<void*>(&args)...};auto t0=std::chrono::steady_clock::now();if(profile)check(cuCtxSynchronize(),"profile sync");t0=std::chrono::steady_clock::now();check(cuLaunchKernel(f,blocks,1,1,threads,1,1,shared,current_stream(),params,nullptr),name);if(profile){check(cuCtxSynchronize(),name);std::lock_guard<std::mutex> l(mutex);auto& p=profile_time[name];p.first+=std::chrono::duration<double>(std::chrono::steady_clock::now()-t0).count();p.second++;}}
- void report(){if(!profile)return;for(auto& kv:profile_time)fprintf(stderr,"profile kernel=%s seconds=%.4f launches=%llu\n",kv.first.c_str(),kv.second.first,kv.second.second);for(auto& kv:profile_count)fprintf(stderr,"profile count=%s total=%llu\n",kv.first.c_str(),kv.second);}
+ void report(){if(!profile)return;for(auto& kv:profile_time)fprintf(stderr,"%sprofile kernel=%s seconds=%.4f launches=%llu\n",log_stamp().c_str(),kv.first.c_str(),kv.second.first,kv.second.second);for(auto& kv:profile_count)fprintf(stderr,"%sprofile count=%s total=%llu\n",log_stamp().c_str(),kv.first.c_str(),kv.second);}
 };
 }

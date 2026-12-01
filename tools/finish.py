@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Finish GNFS-GPU raw shards with CADO filtering, block Wiedemann and sqrt.
 
-Requires the image built by tools/cado/Dockerfile. With --gpu-binary, collect
+Uses tools/cado-gpu/Dockerfile by default, or tools/cado/Dockerfile with
+--cado-backend cpu. With --gpu-binary, collect
 additional GPU tiles only when CADO filtering actually needs more relations.
 Without it, CADO's CPU siever supplies any missing relations. No known factors
 are used. All paths passed to this tool may be absolute (recommended with Bazel).
 """
 import argparse
+import errno
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 import gzip
 import hashlib
 import json
@@ -17,6 +20,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -25,7 +29,21 @@ import uuid
 
 
 FIELDS = ('B lp k width height power q q_min q_max q_tiles chars slack all '
-          'rho curves ecm_b1 ecm_b2').split()
+          'rho curves ecm_b1 ecm_b2 lpb0 lpb1 mfb0 mfb1').split()
+_FACTORS = r'(?:[0-9a-f]+(?:,[0-9a-f]+)*)?'
+_RELATION_LINE = re.compile(r'-?\d+,[1-9]\d*:' + _FACTORS + ':' + _FACTORS)
+
+
+def log_message(message, *, file=None):
+    """Timestamp human-readable logs; optionally persist the same console text."""
+    stamp = datetime.now().astimezone().isoformat(sep=' ', timespec='milliseconds')
+    lines = str(message).splitlines() or ['']
+    text = ''.join(f'[{stamp}] {line}\n' for line in lines)
+    if file is not None:
+        file.write(text)
+        file.flush()
+    sys.stderr.write(text)
+    sys.stderr.flush()
 
 
 def _replace_file(source, target, timeout=5.0):
@@ -46,9 +64,8 @@ def _replace_file(source, target, timeout=5.0):
             if remaining <= 0:
                 raise
             if not waiting:
-                print(f'waiting for Windows file access: {target} '
-                      f'(error={error.winerror}, retry up to {timeout:g}s)',
-                      file=sys.stderr, flush=True)
+                log_message(f'waiting for Windows file access: {target} '
+                      f'(error={error.winerror}, retry up to {timeout:g}s)')
                 waiting = True
             time.sleep(min(delay, remaining))
             delay = min(delay * 2, 0.25)
@@ -72,18 +89,185 @@ def atomic_json(path, value):
             pass
 
 
+def _pid_alive(pid):
+    if os.name == 'nt':
+        import ctypes
+        from ctypes import wintypes
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel.WaitForSingleObject.restype = wintypes.DWORD
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = kernel.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+        if not handle:
+            if ctypes.get_last_error() == 87:  # invalid PID
+                return False
+            raise OSError(ctypes.get_last_error(), f'cannot check process {pid}')
+        try:
+            status = kernel.WaitForSingleObject(handle, 0)
+            if status not in (0, 258):
+                raise OSError(f'cannot check process {pid}')
+            return status == 258
+        finally:
+            kernel.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+class FinishLock:
+    """Kernel-held guard plus diagnostic/recovery state, not an existence lock.
+
+    Never unlink the guard inode: otherwise two POSIX owners can lock different
+    inodes. Child/container state prevents takeover of an orphaned writer after
+    the controller is killed. Only the controller commits Python import bundles.
+    """
+    def __init__(self, work):
+        self.path = work / 'finish.lock'
+        self.guard = work / '.finish.guard'
+        self.fd = None
+        self.state = dict(version=1, pid=os.getpid(), pending_launch=False,
+                          child_pid=None, container=None, remote_hosts=None)
+
+    def _unlock(self):
+        try:
+            if os.name == 'nt':
+                import msvcrt
+                os.lseek(self.fd, 0, os.SEEK_SET)
+                msvcrt.locking(self.fd, msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self.fd, fcntl.LOCK_UN)
+        finally:
+            os.close(self.fd)
+            self.fd = None
+
+    def acquire(self):
+        self.fd = os.open(self.guard, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            if os.name == 'nt':
+                import msvcrt
+                msvcrt.locking(self.fd, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            os.close(self.fd)
+            self.fd = None
+            if error.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                raise RuntimeError(f'another finish process holds {self.path}; '
+                                   'wait for it to finish; do not delete the guard') from error
+            raise
+        try:
+            if self.path.exists():
+                text = self.path.read_text(encoding='utf-8').strip()
+                if text.isdecimal():
+                    pid = int(text)
+                    state = 'running' if pid > 0 and _pid_alive(pid) else 'stale'
+                    raise RuntimeError(f'{state} legacy finish.lock (PID {pid}): {self.path}; '
+                                       'check for GPU processes/CADO containers before removing it')
+                try:
+                    previous = json.loads(text)
+                except ValueError as error:
+                    raise RuntimeError(f'unrecognized finish.lock: {self.path}; '
+                                       'check existing writers before removing it') from error
+                if (not isinstance(previous, dict) or previous.get('version') != 1 or
+                        not {'pid', 'pending_launch', 'child_pid', 'container'} <= previous.keys()):
+                    raise RuntimeError(f'unrecognized finish.lock: {self.path}')
+                child = previous['child_pid']
+                container = previous['container']
+                if ((child is not None and (type(child) is not int or not 0 < child <= 0xffffffff)) or
+                        (container is not None and (not isinstance(container, str) or
+                                                   not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', container)))):
+                    raise RuntimeError(f'unrecognized finish.lock: {self.path}')
+                if previous.get('pending_launch'):
+                    raise RuntimeError(f'finish was interrupted while launching a child: {self.path}; '
+                                       'check GPU processes/containers before removing it')
+                if previous.get('remote_hosts'):
+                    raise RuntimeError(f'previous MPI ranks may still run on {previous["remote_hosts"]}; '
+                                       f'check all remote writers before removing {self.path}')
+                if child and _pid_alive(child):
+                    raise RuntimeError(f'previous finish child PID {child} is still running; '
+                                       f'cannot take over {self.path}')
+                if container:
+                    running = subprocess.check_output(
+                        ['docker', 'ps', '--format', '{{.Names}}'], text=True, timeout=15)
+                    if container in running.splitlines():
+                        raise RuntimeError(f'previous CADO container {container} is still running; '
+                                           f'cannot take over {self.path}')
+                log_message(f'recovered interrupted finish: {self.path}')
+            atomic_json(self.path, self.state)
+        except BaseException:
+            self._unlock()
+            raise
+        return self
+
+    def popen(self, cmd, container=None, remote_hosts=None, **kwargs):
+        if self.state.get('remote_hosts'):
+            raise RuntimeError('previous MPI ranks have not been confirmed stopped; '
+                               f'cannot launch another writer for {self.path}')
+        self.state.update(pending_launch=True, container=container, remote_hosts=remote_hosts)
+        atomic_json(self.path, self.state)
+        proc = None
+        try:
+            proc = subprocess.Popen(cmd, **kwargs)
+            self.state.update(pending_launch=False, child_pid=proc.pid)
+            atomic_json(self.path, self.state)
+            return proc
+        except BaseException as error:
+            if proc is not None:
+                proc.terminate()
+                proc.wait()
+            elif isinstance(error, FileNotFoundError):
+                self.state.update(pending_launch=False, container=None, remote_hosts=None)
+                atomic_json(self.path, self.state)
+            # Preserve pending/child/container state if publication failed.
+            raise
+
+    def child_done(self):
+        if self.state['container']:
+            running = subprocess.check_output(
+                ['docker', 'ps', '--format', '{{.Names}}'], text=True, timeout=15)
+            if self.state['container'] in running.splitlines():
+                raise RuntimeError(f'CADO container {self.state["container"]} is still running')
+        self.state.update(pending_launch=False, child_pid=None, container=None, remote_hosts=None)
+        atomic_json(self.path, self.state)
+
+    def release(self):
+        try:
+            if not any(self.state[k] for k in ('pending_launch', 'child_pid', 'container', 'remote_hosts')):
+                try:
+                    self.path.unlink(missing_ok=True)
+                except OSError:
+                    # The next owner can safely recover this diagnostic marker.
+                    pass
+        finally:
+            self._unlock()
+
+    def __enter__(self):
+        return self.acquire()
+
+    def __exit__(self, *exc):
+        self.release()
+
+
 def read_job(directory, polynomial):
     manifest = (directory / 'manifest.txt').read_text(encoding='utf-8').strip()
-    match = re.fullmatch(r'GNFS029 (\d+) degree=(\d+) m=(\d+) Y0=(-?\d+) '
+    match = re.fullmatch(r'GNFS0(?:29|31) (\d+) degree=(\d+) m=(\d+) Y0=(-?\d+) '
                          r'Y1=(\d+) skew_log2=(-?\d+) coefficients=([-\d,]+) '
                          r'([\d ]+) raw-v1', manifest)
     if not match:
         raise ValueError('unsupported relation manifest (expected GNFS029 raw-v1)')
     n, degree, _, y0, y1, _, coefficients, settings = match.groups()
     values = list(map(int, settings.split()))
-    if len(values) != len(FIELDS):
+    if len(values) != (len(FIELDS) if manifest.startswith('GNFS031 ') else len(FIELDS)-4):
         raise ValueError('invalid manifest settings')
-    job = dict(zip(FIELDS, values))
+    job = dict(zip(FIELDS, values + [0] * (len(FIELDS)-len(values))))
     job.update(n=int(n), degree=int(degree), y0=int(y0), y1=int(y1),
                coefficients=list(map(int, coefficients.rstrip(',').split(','))),
                manifest=manifest)
@@ -104,7 +288,7 @@ def read_job(directory, polynomial):
 
 
 def prime32(n):
-    if not 2 <= n <= 0xffffffff:
+    if not 2 <= n <= 0xffffffffffffffff:
         return False
     for p in (2, 3, 5, 7, 11):
         if n % p == 0:
@@ -113,8 +297,10 @@ def prime32(n):
     while d % 2 == 0:
         d //= 2
         s += 1
-    # Deterministic for the uint32 factors exported by this project.
-    for a in (2, 3, 5, 7, 11):
+    # Deterministic over the full uint64 certificate range.
+    for a in (2, 325, 9375, 28178, 450775, 9780504, 1795265022):
+        if a % n == 0:
+            continue
         x = pow(a, d, n)
         if x in (1, n - 1):
             continue
@@ -127,10 +313,13 @@ def prime32(n):
     return True
 
 
-def checked_shard(path, job, out, primes):
-    """Check the complete certificate, header and terminal count; strip comments.
+def checked_shard(path, job, out, primes, verify_relations=True):
+    """Check framing/format/count; optionally recheck mathematical certificates.
 
     Memory is bounded by one line and a prime cache, independent of raw count.
+    Native exports already passed exact C++ verification before atomic publication.
+    prepare() trusts that verification by default; external data can opt into a
+    full Python recheck. Keep the low-level checker's default strict.
     CADO performs global deduplication; raw reports are never called unique.
     """
     count, footer, q = 0, None, None
@@ -157,30 +346,31 @@ def checked_shard(path, job, out, primes):
                 continue
             if not line or line.startswith('#'):
                 raise ValueError(f'{path}:{number}: unexpected content')
-            if not re.fullmatch(r'-?\d+,\d+:[0-9a-f,]*:[0-9a-f,]*', line):
+            if not _RELATION_LINE.fullmatch(line):
                 raise ValueError(f'{path}:{number}: invalid relation format')
-            ab, *sides = line.split(':')
-            a, b = map(int, ab.split(','))
-            if b <= 0 or math.gcd(a, b) != 1:
-                raise ValueError(f'{path}:{number}: nonprimitive coordinates')
-            alg = job['coefficients'][-1]
-            bp = 1
-            for c in reversed(job['coefficients'][:-1]):
-                bp *= b
-                alg = alg * a + c * bp
-            for text, norm in zip(sides, (job['y1'] * a + job['y0'] * b, alg)):
-                product = 1
-                for token in text.split(',') if text else ():
-                    p = int(token, 16)
-                    if p not in primes:
-                        if not prime32(p):
-                            raise ValueError(f'{path}:{number}: nonprime factor {p}')
-                        # Bound cache memory even for very large jobs.
-                        if len(primes) < 1000000:
-                            primes.add(p)
-                    product *= p
-                if product != abs(norm):
-                    raise ValueError(f'{path}:{number}: factor product != norm')
+            if verify_relations:
+                ab, *sides = line.split(':')
+                a, b = map(int, ab.split(','))
+                if math.gcd(a, b) != 1:
+                    raise ValueError(f'{path}:{number}: nonprimitive coordinates')
+                alg = job['coefficients'][-1]
+                bp = 1
+                for c in reversed(job['coefficients'][:-1]):
+                    bp *= b
+                    alg = alg * a + c * bp
+                for text, norm in zip(sides, (job['y1'] * a + job['y0'] * b, alg)):
+                    product = 1
+                    for token in text.split(',') if text else ():
+                        p = int(token, 16)
+                        if p not in primes:
+                            if not prime32(p):
+                                raise ValueError(f'{path}:{number}: nonprime factor {p}')
+                            # Bound cache memory even for very large jobs.
+                            if len(primes) < 1000000:
+                                primes.add(p)
+                        product *= p
+                    if product != abs(norm):
+                        raise ValueError(f'{path}:{number}: factor product != norm')
             out.write((line + '\n').encode('ascii'))
             count += 1
     if footer is None:
@@ -196,55 +386,143 @@ def _check_imported(item):
         raise ValueError(f'previously imported shard changed: {path}')
 
 
-def _checked_bundle(batch, job, primes, tmp):
+def _checked_bundle(batch, job, primes, tmp, verify_relations=True):
     records, count = {}, 0
     # No temporary filename or timestamp in the gzip header: serial and parallel
     # verification produce identical bundles, independent of completion order.
     with tmp.open('wb') as target, gzip.GzipFile(
             filename='', mode='wb', fileobj=target, compresslevel=1, mtime=0) as out:
         for path in batch:
-            record = checked_shard(path, job, out, primes)
+            record = checked_shard(path, job, out, primes, verify_relations)
             records[path.name] = record
             count += record['count']
         out.write(f'# Total {count} reports [0.00s/r, 0.00r/sq]\n'.encode())
     return records, count, tmp
 
 
-def _verification_init(job):
-    global _verification_job, _verification_primes
-    _verification_job, _verification_primes = job, set()
+def _verification_init(job, verify_relations):
+    global _verification_job, _verification_primes, _verify_relations
+    _verification_job, _verification_primes, _verify_relations = job, set(), verify_relations
 
 
 def _verification_task(task):
     batch, tmp = task
-    return _checked_bundle(batch, _verification_job, _verification_primes, tmp)
+    return _checked_bundle(batch, _verification_job, _verification_primes, tmp, _verify_relations)
 
 
-def prepare(directory, work, job, threads=None, recheck_imported=False):
+class ImportInventory:
+    """Incremental, transactional import history; only the parent writes it."""
+    def __init__(self, work, manifest):
+        self.db = sqlite3.connect(work / 'imports.sqlite3', timeout=30)
+        try:
+            self.db.execute('PRAGMA journal_mode=WAL')
+            self.db.execute('PRAGMA synchronous=FULL')
+            self.db.executescript('''
+                CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS sources (
+                    name TEXT PRIMARY KEY, tile_index INTEGER NOT NULL,
+                    sha256 TEXT NOT NULL, reports INTEGER NOT NULL, q INTEGER NOT NULL);
+                CREATE INDEX IF NOT EXISTS source_tiles ON sources(tile_index);
+                CREATE TABLE IF NOT EXISTS bundles (id INTEGER PRIMARY KEY, path TEXT UNIQUE NOT NULL);
+            ''')
+            saved = self.db.execute("SELECT value FROM metadata WHERE key='manifest'").fetchone()
+            if saved is None:
+                legacy = work / 'imports.json'
+                state = json.loads(legacy.read_text()) if legacy.exists() else {
+                    'manifest': manifest, 'sources': {}, 'bundles': []}
+                if state['manifest'] != manifest:
+                    raise ValueError('work directory belongs to a different job')
+                if legacy.exists():
+                    log_message(f'migrating import inventory: shards={len(state["sources"])}')
+                # The readiness marker commits in the same transaction as all
+                # legacy records. An interrupted migration can be retried whole.
+                with self.db:
+                    self._insert_sources(state['sources'])
+                    self.db.executemany('INSERT INTO bundles(path) VALUES (?)',
+                                        ((p,) for p in state['bundles']))
+                    self.db.execute('INSERT INTO metadata VALUES (?,?)', ('manifest', manifest))
+            elif saved[0] != manifest:
+                raise ValueError('work directory belongs to a different job')
+        except BaseException:
+            self.db.close()
+            raise
+
+    def _insert_sources(self, records):
+        self.db.executemany('INSERT INTO sources VALUES (?,?,?,?,?)',
+            ((name, int(Path(name).stem.split('-')[1]), r['sha256'], r['count'], r['q'])
+             for name, r in records.items()))
+
+    def commit_bundle(self, bundle, records):
+        # The gzip/stats files have been promoted before this transaction. If it
+        # fails, those files are unreferenced and can be regenerated on resume.
+        with self.db:
+            self.db.execute('INSERT INTO bundles(path) VALUES (?)', (bundle,))
+            self._insert_sources(records)
+
+    def paths(self):
+        return [r[0] for r in self.db.execute('SELECT path FROM bundles ORDER BY id')]
+
+    def totals(self):
+        count, reports, q = self.db.execute(
+            'SELECT COUNT(*), COALESCE(SUM(reports),0), COALESCE(MAX(q),0) FROM sources').fetchone()
+        return count, reports, q + 1
+
+    def close(self):
+        self.db.close()
+
+
+def read_inventory(work):
+    """Read committed metadata for diagnostics/tests, including legacy work dirs."""
+    path = work / 'imports.sqlite3'
+    if not path.exists():
+        return json.loads((work / 'imports.json').read_text())
+    db = sqlite3.connect(path)
+    try:
+        db.execute('BEGIN')
+        manifest = db.execute("SELECT value FROM metadata WHERE key='manifest'").fetchone()
+        if manifest is None:
+            # A migration that never committed still has its authoritative JSON.
+            return json.loads((work / 'imports.json').read_text())
+        return dict(manifest=manifest[0],
+                    sources={n: dict(sha256=s, count=c, q=q) for n, s, c, q in db.execute(
+                        'SELECT name,sha256,reports,q FROM sources ORDER BY rowid')},
+                    bundles=[r[0] for r in db.execute('SELECT path FROM bundles ORDER BY id')])
+    finally:
+        db.close()
+
+
+def prepare(directory, work, job, threads=None, recheck_imported=False, verify_relations=False):
     threads = (os.cpu_count() or 1) if threads is None else threads
     if threads < 1:
         raise ValueError('threads must be positive')
     began = time.monotonic()
     imports = work / 'imports'
     imports.mkdir(exist_ok=True)
-    inventory = work / 'imports.json'
-    state = json.loads(inventory.read_text()) if inventory.exists() else {
-        'manifest': job['manifest'], 'sources': {}, 'bundles': []}
-    if state['manifest'] != job['manifest']:
-        raise ValueError('work directory belongs to a different job')
+    inventory = ImportInventory(work, job['manifest'])
+    try:
+        return _prepare(directory, work, job, threads, recheck_imported,
+                        verify_relations, inventory, imports, began)
+    finally:
+        inventory.close()
+
+
+def _prepare(directory, work, job, threads, recheck_imported, verify_relations,
+             inventory, imports, began):
+    # Normal resume needs only names; load source hashes only for explicit audit.
+    previous_names = {r[0] for r in inventory.db.execute('SELECT name FROM sources')}
     paths = sorted(directory.glob('tile-*.rels'), key=lambda p: int(p.stem.split('-')[1]))
-    if not paths and not state['sources']:
+    if not paths and not previous_names:
         raise ValueError('no completed relation shards')
     names = {p.name for p in paths}
-    if recheck_imported and set(state['sources']) - names:
+    if recheck_imported and previous_names - names:
         raise ValueError('previously imported source shards are missing')
     pending, previous_files = [], []
+    hashes = dict(inventory.db.execute('SELECT name,sha256 FROM sources')) if recheck_imported else {}
     for path in paths:
-        previous = state['sources'].get(path.name)
-        if previous:
+        if path.name in previous_names:
             # Committed bundles are the input now; original shards are immutable.
             if recheck_imported:
-                previous_files.append((path, previous['sha256']))
+                previous_files.append((path, hashes[path.name]))
         else:
             pending.append(path)
     if previous_files:
@@ -260,17 +538,16 @@ def prepare(directory, work, job, threads=None, recheck_imported=False):
         _replace_file(tmp, work / bundle)
         (work / (bundle + '.stats.txt')).write_text(
             f'# Total {count} reports [0.00s/r, 0.00r/sq]\n', encoding='ascii')
-        state['sources'].update(records)
-        state['bundles'].append(bundle)
-        atomic_json(inventory, state)
-        print(f'validated raw reports={sum(r["count"] for r in records.values())} '
-              f'shards={len(records)}', file=sys.stderr, flush=True)
+        inventory.commit_bundle(bundle, records)
+        action = 'validated' if verify_relations else 'imported'
+        log_message(f'{action} raw reports={sum(r["count"] for r in records.values())} '
+              f'shards={len(records)}')
 
     batches = [pending[start:start + 128] for start in range(0, len(pending), 128)]
     workers = min(threads, len(batches))
     if batches:
-        print(f'verifying pending_shards={len(pending)} workers={workers} '
-              f'requested_threads={threads}', file=sys.stderr, flush=True)
+        log_message(f'preparing pending_shards={len(pending)} workers={workers} '
+              f'requested_threads={threads} verification={"full" if verify_relations else "structure"}')
         # Workers only write isolated staging files. Only the parent commits
         # complete results and updates the inventory, in source order. On any
         # error/interruption the pool stops before staging cleanup and unlock.
@@ -279,24 +556,86 @@ def prepare(directory, work, job, threads=None, recheck_imported=False):
             if workers == 1:
                 primes = set()
                 for batch, tmp in tasks:
-                    commit(_checked_bundle(batch, job, primes, tmp))
+                    commit(_checked_bundle(batch, job, primes, tmp, verify_relations))
             else:
                 with multiprocessing.get_context('spawn').Pool(
-                        processes=workers, initializer=_verification_init, initargs=(job,)) as pool:
+                        processes=workers, initializer=_verification_init,
+                        initargs=(job, verify_relations)) as pool:
                     for start in range(0, len(tasks), 2 * workers):
                         for result in pool.imap(_verification_task,
                                                 tasks[start:start + 2 * workers], chunksize=1):
                             commit(result)
     # All paths are container paths, independent of Windows host spelling.
-    (work / 'relations.list').write_text(''.join('/work/' + b + '\n' for b in state['bundles']),
+    (work / 'relations.list').write_text(''.join('/work/' + b + '\n' for b in inventory.paths()),
                                         encoding='utf-8')
-    total = sum(r['count'] for r in state['sources'].values())
-    qnext = max(r['q'] for r in state['sources'].values()) + 1
-    print(f'available raw reports={total} shards={len(state["sources"])}; unique count is determined '
-          'by CADO filtering', file=sys.stderr, flush=True)
-    print(f'prepare_seconds={time.monotonic() - began:.6f} verification_workers={workers}',
-          file=sys.stderr, flush=True)
+    shard_count, total, qnext = inventory.totals()
+    log_message(f'available raw reports={total} shards={shard_count}; unique count is determined '
+          'by CADO filtering')
+    log_message(f'prepare_seconds={time.monotonic() - began:.6f} verification_workers={workers}')
     return total, qnext
+
+
+def add_cado_options(parser):
+    parser.add_argument('--cado-backend', choices=('cpu', 'cognition'),
+                        help='CADO linear algebra backend (default: cognition; --cpu selects cpu)')
+    parser.add_argument('--image', help='override the selected backend Docker image')
+    parser.add_argument('--cado-gpus', default='all', help='all or comma-separated GPU indices')
+    parser.add_argument('--cado-lingen', choices=('auto', 'cpu', 'gpu'), default='auto',
+                        help='auto: GPU Lingen on SM>=90, CPU on older architectures')
+    parser.add_argument('--cado-mpi', default='1x1', help='MPI rank grid; one rank per node')
+    parser.add_argument('--cado-hosts', help='comma-separated MPI hosts for multi-node runs')
+
+
+def resolve_cado_options(args, parser):
+    args.cado_backend = args.cado_backend or ('cpu' if getattr(args, 'cpu', False) else 'cognition')
+    args.image = args.image or ('cado-nfs-cognition' if args.cado_backend == 'cognition' else 'cado-nfs-local')
+    if args.cado_gpus != 'all':
+        if not re.fullmatch(r'\d+(?:,\d+)*', args.cado_gpus):
+            parser.error('--cado-gpus must be all or comma-separated GPU indices')
+        ids = args.cado_gpus.split(',')
+        if len(set(map(int, ids))) != len(ids):
+            parser.error('--cado-gpus contains duplicate indices')
+    if not re.fullmatch(r'[1-9]\d*x[1-9]\d*', args.cado_mpi):
+        parser.error('--cado-mpi must be a positive rank grid such as 1x1 or 2x2')
+    if args.cado_hosts and not all(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.:-]*', h)
+                                  for h in args.cado_hosts.split(',')):
+        parser.error('--cado-hosts must be comma-separated host names')
+    if args.cado_mpi != '1x1' and not args.cado_hosts:
+        parser.error('multi-node --cado-mpi requires --cado-hosts and shared /work storage')
+    if args.cado_hosts:
+        hosts = args.cado_hosts.split(',')
+        ranks = math.prod(map(int, args.cado_mpi.split('x')))
+        if len(hosts) != ranks or len(set(hosts)) != ranks:
+            parser.error('--cado-hosts must list one distinct host per MPI rank')
+
+
+def cado_gpu_options(args):
+    if getattr(args, 'cado_backend', 'cpu') != 'cognition':
+        return []
+    # Docker's --gpus flag is itself CSV: quote the device value so a list of
+    # indices is one device= field, even when invoked without a shell.
+    gpus = 'all' if args.cado_gpus == 'all' else f'"device={args.cado_gpus}"'
+    options = ['--gpus', gpus, '--shm-size=2g', '--ulimit', 'memlock=-1',
+               '-e', f'OMP_NUM_THREADS={args.threads}', '-e', f'BWC_MPI={args.cado_mpi}',
+               '-e', f'BWC_LINGEN={getattr(args, "cado_lingen", "auto")}']
+    if args.cado_hosts:
+        options += ['-e', f'BWC_HOSTS={args.cado_hosts}']
+    return options
+
+
+def probe_cado_gpu(args):
+    info = subprocess.check_output(
+        ['docker', 'run', '--rm', *cado_gpu_options(args), args.image,
+         '/usr/local/bin/cognition-info'], text=True, timeout=30)
+    if args.cado_lingen == 'auto':
+        capabilities = [10 * int(major) + int(minor) for major, minor in
+                        re.findall(r'^GPU \d+:.* SM (\d+)\.(\d+),', info, re.M)]
+        if not capabilities:
+            raise RuntimeError('Cognition probe returned no GPU capabilities')
+        args.cado_lingen = 'gpu' if min(capabilities) >= 90 else 'cpu'
+    log_message(f'CADO backend=cognition image={args.image} mpi={args.cado_mpi} '
+                f'lingen={args.cado_lingen}\n{info}')
+    return info
 
 
 def cado_command(args, job, qnext):
@@ -304,7 +643,7 @@ def cado_command(args, job, qnext):
     # different side-1 parameters. CADO can still append compatible relations.
     lpb = (job['lp'] - 1).bit_length()
     cmd = ['docker', 'run', '--rm', '--name', 'gnfs-finish-' + uuid.uuid4().hex[:12],
-           '--hostname', 'buildkitsandbox',
+           '--hostname', 'buildkitsandbox', *cado_gpu_options(args),
            '--mount', f'type=bind,source={args.work_dir},target=/work',
            args.image, '/cado/cado-nfs.py', '--nfs', '--no-colors',
            '-t', str(args.threads)]
@@ -313,15 +652,19 @@ def cado_command(args, job, qnext):
     if args.gpu_binary or args.filter_only:
         cmd += ['--server']
     cmd += [str(job['n']),
-           'tasks.workdir=/work/cado', 'tasks.name=gnfs',
+           'tasks.workdir=/work/' + ('cado-cognition' if getattr(args, 'cado_backend', 'cpu') == 'cognition' else 'cado'),
+           'tasks.name=gnfs',
            'tasks.polyselect.import=/work/job.poly',
            'tasks.sieve.import=@/work/relations.list',
            'tasks.sieve.rels_wanted=1', f'tasks.qmin={qnext}',
            f'tasks.lim0={job["B"]}', f'tasks.lim1={job["B"]}',
-           f'tasks.lpb0={lpb}', f'tasks.lpb1={lpb}',
-           f'tasks.sieve.mfb0={lpb * job["k"]}',
-           f'tasks.sieve.mfb1={lpb * job["k"]}',
+           f'tasks.lpb0={job.get("lpb0") or lpb}', f'tasks.lpb1={job.get("lpb1") or lpb}',
+           f'tasks.sieve.mfb0={cofactor_bits(job, 0) if job.get("mfb0") else lpb * job["k"]}',
+           f'tasks.sieve.mfb1={cofactor_bits(job, 1) if job.get("mfb1") else lpb * job["k"]}',
            'tasks.filter.add_ratio=0.10']
+    if getattr(args, 'cado_backend', 'cpu') == 'cognition':
+        cmd += ['tasks.linalg.bwc.execpath=/usr/local/bin',
+                'tasks.linalg.bwc.execbin=cognition-bwc']
     if args.gpu_binary or args.filter_only:
         # No CPU sieve jobs: CADO attempts filtering on available reports, then
         # requests more if necessary. qmax=qmin makes that request return failure.
@@ -334,17 +677,21 @@ def cado_command(args, job, qnext):
     return cmd
 
 
-def run_cado(cmd, logfile, n):
-    print('running CADO filtering / linear algebra / sqrt', file=sys.stderr, flush=True)
+def run_cado(cmd, logfile, n, lock=None):
+    log_message('running CADO filtering / linear algebra / sqrt')
     factors, needs_more, summary = None, False, {}
     with logfile.open('w', encoding='utf-8') as log:
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, encoding='utf-8', errors='replace')
+        options = dict(stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                       text=True, encoding='utf-8', errors='replace')
+        container = cmd[cmd.index('--name') + 1] if '--name' in cmd else None
+        remote_hosts = next((arg.split('=', 1)[1] for arg in cmd if arg.startswith('BWC_HOSTS=')), None)
+        proc = (lock.popen(cmd, container=container, remote_hosts=remote_hosts, **options) if lock else
+                subprocess.Popen(cmd, **options))
         try:
             for line in proc.stdout:
-                log.write(line)
-                log.flush()
-                print(line, end='', file=sys.stderr, flush=True)
+                # Parse the original line below, while recording exactly the
+                # same host timestamp in the terminal and persisted CADO log.
+                log_message(line, file=log)
                 if ' -- sieving has failed' in line and 'Could not reach target' in line:
                     needs_more = True
                 m = re.search(r'Total number of relations: (\d+)', line)
@@ -363,15 +710,21 @@ def run_cado(cmd, logfile, n):
                     if all(1 < f < n for f in values) and math.prod(values) == n:
                         factors = values
             rc = proc.wait()
+            if lock and (rc == 0 or not remote_hosts):
+                lock.child_done()
         except BaseException:
             if '--name' in cmd:
                 # Terminating only the Docker client can leave the writer alive.
                 # Stop this invocation's uniquely named container before unlock.
-                subprocess.run(['docker', 'stop', '-t', '10', cmd[cmd.index('--name') + 1]],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                               timeout=30, check=False)
+                stopped = subprocess.run(['docker', 'stop', '-t', '10', container],
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                         timeout=30, check=False)
+            else:
+                stopped = None
             proc.terminate()
             proc.wait()
+            if lock and not remote_hosts and (stopped is None or stopped.returncode == 0):
+                lock.child_done()
             raise
     summary.update(cado_exit_code=rc, needs_more_relations=needs_more,
                    product_verified=bool(rc == 0 and factors))
@@ -384,15 +737,37 @@ def run_cado(cmd, logfile, n):
     raise RuntimeError(f'CADO exited {rc} without verified factors; see {logfile}')
 
 
+def cofactor_bits(job, side):
+    """Effective residual width under both the MFB and factor-count policies."""
+    lp = (1 << job[f'lpb{side}']) if job.get(f'lpb{side}') else job['lp']
+    bound = lp ** job['k']
+    mfb = job.get(f'mfb{side}', 0)
+    if mfb:
+        bound = min(bound, (1 << mfb) - 1)
+    return bound.bit_length()
+
+
 def relation_target(job):
     """Starting raw budget, not a guarantee of enough independent relations."""
+    if max(cofactor_bits(job, side) for side in (0, 1)) > 64:
+        return 0  # Wide profiles need measured filtering, not an extrapolated 27-billion budget.
     lp = job['lp']
     return math.ceil(0.83 * 0.81 * 2 * lp / math.log(lp))
 
 
 def next_tile_index(work):
-    inventory = json.loads((work / 'imports.json').read_text())
-    return max((int(Path(s).stem.split('-')[1]) for s in inventory['sources']), default=-1) + 1
+    path = work / 'imports.sqlite3'
+    if not path.exists():
+        inventory = read_inventory(work)
+        return max((int(Path(s).stem.split('-')[1]) for s in inventory['sources']), default=-1) + 1
+    db = sqlite3.connect(path)
+    try:
+        if db.execute("SELECT value FROM metadata WHERE key='manifest'").fetchone() is None:
+            inventory = read_inventory(work)
+            return max((int(Path(s).stem.split('-')[1]) for s in inventory['sources']), default=-1) + 1
+        return db.execute('SELECT COALESCE(MAX(tile_index),-1)+1 FROM sources').fetchone()[0]
+    finally:
+        db.close()
 
 
 def collect(args, job, target, relation_count=0):
@@ -413,7 +788,24 @@ def collect(args, job, target, relation_count=0):
                 cmd += ['--' + key.replace('_', '-'), str(value)]
         else:
             cmd += ['--' + key.replace('_', '-'), str(value)]
-    subprocess.run(cmd + list(getattr(args, 'native_options', ())), check=True)
+    cmd += list(getattr(args, 'native_options', ()))
+    lock = getattr(args, 'work_lock', None)
+    if lock is None:
+        subprocess.run(cmd, check=True)
+        return
+    proc = lock.popen(cmd)
+    try:
+        rc = proc.wait()
+        if rc:
+            raise subprocess.CalledProcessError(rc, cmd)
+    except BaseException:
+        if proc.poll() is None:
+            proc.terminate()
+        proc.wait()
+        raise
+    finally:
+        if proc.poll() is not None:
+            lock.child_done()
 
 
 def main(argv=None, native_options=()):
@@ -421,9 +813,9 @@ def main(argv=None, native_options=()):
     p.add_argument('--poly-file', type=Path, required=True)
     p.add_argument('--relation-dir', type=Path, required=True)
     p.add_argument('--work-dir', type=Path, required=True)
-    p.add_argument('--image', default='cado-nfs-local')
+    add_cado_options(p)
     p.add_argument('--threads', type=int, default=os.cpu_count() or 1,
-                   help='Python verification workers and CADO threads; default: all logical CPUs')
+                   help='Python import workers and CADO threads; default: all logical CPUs')
     p.add_argument('--gpu-binary', type=Path,
                    help='continue GPU collection when filtering needs more reports')
     p.add_argument('--tiles-per-round', type=int, default=10000)
@@ -432,7 +824,10 @@ def main(argv=None, native_options=()):
     p.add_argument('--prepare-only', action='store_true')
     p.add_argument('--recheck-imported', action='store_true',
                    help='rehash original shards already committed to import bundles')
+    p.add_argument('--verify-relations', action='store_true',
+                   help='fully recheck certificates of newly imported relations (for external data/audit)')
     args = p.parse_args(argv)
+    resolve_cado_options(args, p)
     args.native_options = list(native_options)
     if args.threads < 1 or args.tiles_per_round < 1 or args.max_tiles < 0:
         p.error('threads and tiles-per-round must be positive; max-tiles must be >=0')
@@ -443,27 +838,31 @@ def main(argv=None, native_options=()):
         if value is not None:
             setattr(args, key, value.resolve())
     args.work_dir.mkdir(parents=True, exist_ok=True)
-    lock = args.work_dir / 'finish.lock'
-    # Keep work and imports immutable to other instances throughout CADO's run.
-    fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    lock = FinishLock(args.work_dir).acquire()
+    args.work_lock = lock
     started = time.monotonic()
     try:
-        os.write(fd, f'{os.getpid()}\n'.encode())
         job = read_job(args.relation_dir, args.poly_file)
         dest = args.work_dir / 'job.poly'
         if dest.exists() and dest.read_bytes() != args.poly_file.read_bytes():
             raise ValueError('polynomial differs from the existing work directory')
         if not dest.exists():
             shutil.copyfile(args.poly_file, dest)
-        total, qnext = prepare(args.relation_dir, args.work_dir, job, args.threads, args.recheck_imported)
+        image_id = None
+        if not args.prepare_only:
+            image_id = subprocess.check_output(
+                ['docker', 'image', 'inspect', '--format', '{{.Id}}', args.image], text=True).strip()
+            if args.cado_backend == 'cognition':
+                probe_cado_gpu(args)
+        total, qnext = prepare(args.relation_dir, args.work_dir, job, args.threads,
+                               args.recheck_imported, args.verify_relations)
         if args.prepare_only:
             return 0
-        # Fail before any expensive work if Docker or the image is unavailable.
-        image_id = subprocess.check_output(
-            ['docker', 'image', 'inspect', '--format', '{{.Id}}', args.image], text=True).strip()
         wanted = relation_target(job)
-        print(f'initial raw relation target={wanted} available={total}; '
-              'filtering determines sufficiency', file=sys.stderr, flush=True)
+        if wanted:
+            log_message(f'initial raw relation target={wanted} available={total}; filtering determines sufficiency')
+        else:
+            log_message(f'wide-input raw relation target=uncalibrated available={total}; filtering current sample')
         while args.gpu_binary and total < wanted:
             next_tile = next_tile_index(args.work_dir)
             if args.max_tiles and next_tile >= args.max_tiles:
@@ -472,46 +871,51 @@ def main(argv=None, native_options=()):
             collect(args, job, args.max_tiles, relation_count=wanted - total)
             previous = total
             total, qnext = prepare(args.relation_dir, args.work_dir, job, args.threads,
-                                   args.recheck_imported)
+                                   args.recheck_imported, args.verify_relations)
             if total <= previous:
                 raise RuntimeError('GPU collection produced no new reports; q range may be exhausted')
         while True:
             factors, needs_more = run_cado(cado_command(args, job, qnext),
-                                           args.work_dir / 'finish.log', job['n'])
+                                           args.work_dir / 'finish.log', job['n'], lock)
             if factors:
                 atomic_json(args.work_dir / 'factors.json', {
                     'n': str(job['n']), 'factors': list(map(str, factors)),
                     'product_verified': True, 'source': 'CADO-NFS computation',
                     'cado_image_id': image_id, 'imported_raw_reports': total,
+                    'cado_backend': args.cado_backend,
+                    'cado_gpus': args.cado_gpus if args.cado_backend == 'cognition' else None,
+                    'cado_lingen': args.cado_lingen if args.cado_backend == 'cognition' else None,
+                    'cado_mpi': args.cado_mpi if args.cado_backend == 'cognition' else None,
                     'manifest_sha256': hashlib.sha256(job['manifest'].encode()).hexdigest(),
                     'wall_seconds': time.monotonic() - started})
+                log_message('factorization completed')
                 print('factor ' + ' '.join(map(str, factors)), flush=True)
                 return 0
             if not needs_more:
                 raise RuntimeError('unexpected CADO state')
             if not args.gpu_binary:
-                print('insufficient relations after filtering; no factors found', file=sys.stderr)
+                log_message('insufficient relations after filtering; no factors found')
                 return 1
             next_tile = next_tile_index(args.work_dir)
             target = next_tile + args.tiles_per_round
             if args.max_tiles:
                 target = min(target, args.max_tiles)
             if target <= next_tile:
-                print('GPU tile budget exhausted; no factors found', file=sys.stderr)
+                log_message('GPU tile budget exhausted; no factors found')
                 return 1
             collect(args, job, target)
             previous = total
-            total, qnext = prepare(args.relation_dir, args.work_dir, job, args.threads, args.recheck_imported)
+            total, qnext = prepare(args.relation_dir, args.work_dir, job, args.threads,
+                                   args.recheck_imported, args.verify_relations)
             if total <= previous:
                 raise RuntimeError('GPU collection produced no new reports; q range may be exhausted')
     finally:
-        os.close(fd)
-        lock.unlink()
+        lock.release()
 
 
 if __name__ == '__main__':
     try:
         sys.exit(main())
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-        print(f'error: {error}', file=sys.stderr)
+    except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as error:
+        log_message(f'error: {error}')
         sys.exit(2)

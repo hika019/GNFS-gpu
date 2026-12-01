@@ -1,0 +1,15 @@
+diff --git a/gpu-siever/src/spmv_gf2.cu b/gpu-siever/src/spmv_gf2.cu
+--- a/gpu-siever/src/spmv_gf2.cu
++++ b/gpu-siever/src/spmv_gf2.cu
+@@ -1013,7 +1013,10 @@ static void arena_dev_addmul64(bwc_device_arena * dst, size_t doff,
+     for (unsigned int j = 0; j < nsrc; j++)
+         arena_make_dev(src[j], 0);
+     bwc_dev_pieces const & p = cd->pieces;
+-    if (!p.nrep || p.rep_wgen != p.wgen) {
++    // A single GPU reads the current mirror in place and needs no replicas.
++    // copies_of() includes that mirror even when nrep is zero. Its range is
++    // checked by stale_check below; check replica generations when present.
++    if (p.nrep && p.rep_wgen != p.wgen) {
+         fprintf(stderr, "spmv_gf2: the combine finds no current source"
+                 " replicas (%d replicas, written at generation %lu of %lu)\n",
+                 p.nrep, p.rep_wgen, p.wgen);

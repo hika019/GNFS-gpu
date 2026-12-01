@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+# Upstream glingen requires P2P between every visible device. Keep Krylov and
+# Mksol multi-GPU, but use one GPU for glingen on PCIe/WSL configurations that
+# cannot provide peer access. Never substitute a CPU solver silently.
+if ! /usr/local/bin/cognition-info --p2p; then
+    export CUDA_VISIBLE_DEVICES=$(/usr/local/bin/cognition-info --first-uuid)
+    echo "Cognition: no all-pairs GPU P2P; glingen uses one GPU, Krylov/Mksol retain all selected GPUs" >&2
+fi
+exec "${BWC_LA_BUILD:-/cado/build/cognition-la}/linalg/bwc/glingen.real" "$@"

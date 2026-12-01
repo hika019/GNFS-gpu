@@ -9,7 +9,7 @@ import sys
 import time
 import uuid
 
-from .finish import atomic_json
+from .finish import atomic_json, log_message
 
 
 def validate(poly, n):
@@ -99,7 +99,7 @@ def stage(image, work, binary, options, seconds, logfile):
     # an external deadline, and line-buffer completed candidates for recovery.
     command = cado_command(image, work, 'timeout', '--kill-after=5', seconds, 'stdbuf', '-oL', '-eL',
                            '/cado/build/buildkitsandbox/polyselect/' + binary, *options)
-    print(f'polyselect: {binary}, budget={seconds}s, log={logfile}', file=sys.stderr, flush=True)
+    log_message(f'polyselect: {binary}, budget={seconds}s, log={logfile}')
     with logfile.open('w', encoding='utf-8') as log:
         process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
         try:
@@ -131,7 +131,10 @@ for line in path.read_text().splitlines():
 print(json.dumps(dict(file=str(path),values=values,revision=subprocess.check_output(['git','-C','/cado','rev-parse','HEAD'],text=True).strip())))
 '''
     metadata = json.loads(subprocess.check_output(
-        ['docker', 'run', '--rm', image, 'python3', '-c', script, str(n)], text=True))
+        # CUDA images print a banner from their default entrypoint. This is a
+        # machine-readable probe: run Python directly so stdout contains JSON.
+        ['docker', 'run', '--rm', '--entrypoint', 'python3', image,
+         '-c', script, str(n)], text=True))
     metadata['image_id'] = image_id
     return metadata
 
@@ -209,6 +212,5 @@ def select(n, work, settings, backend, image='cado-nfs-local', threads=1, second
                     size_exit_code=size_rc, root_exit_code=root_rc,
                     wall_seconds=time.monotonic() - began)
     atomic_json(work / 'selection.json', metadata)
-    print(f'polyselect: selected MurphyE={selected["murphy_E"]:.6g}, {len(accepted)} valid candidates',
-          file=sys.stderr, flush=True)
+    log_message(f'polyselect: selected MurphyE={selected["murphy_E"]:.6g}, {len(accepted)} valid candidates')
     return work / selected['file']

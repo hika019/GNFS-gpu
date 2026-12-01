@@ -1,0 +1,99 @@
+// 65..128-bit staged cofactorization. The 64-bit path remains unchanged.
+struct CofGroup {
+ V lane,width,mask;
+ __device__ explicit CofGroup(V w):lane(threadIdx.x%w),width(w),mask((0xffffffffu>>(32-w))<<((threadIdx.x&31)/w*w)){}
+ __device__ void sync()const{__syncwarp(mask);}
+ __device__ bool any(bool x)const{return __any_sync(mask,x);}
+ __device__ bool all(bool x)const{return __all_sync(mask,x);}
+};
+template<int Stack>struct CofState {
+ W128 stack[Stack],value;U output[Stack],small_value;WMont128 modulus;
+ V pick;int top,nf,state,kind;
+};
+__device__ inline bool cof_load128(const V* res,V L,V i,W128& n){
+ const V* r=res+U(i)*L;for(V j=4;j<L;j++)if(r[j])return false;
+ n={U(r[0])|(L>1?U(r[1])<<32:0),(L>2?U(r[2]):0)|(L>3?U(r[3])<<32:0)};return true;
+}
+extern "C" __global__ void cof_wide_quick(V nc,V L,const V* res,V* status){
+ V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=2*nc||status[i]!=COF_WIDE_PENDING)return;
+ W128 n;if(!cof_load128(res,L,i,n)){status[i]=UINT32_MAX;return;}
+ if(!n.hi)return;
+ if((n.lo&1)&&wprime128(WMont128(n)))status[i]=UINT32_MAX-1;
+}
+extern "C" __global__ void cof_wide_cpu(V n,V* status){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n&&status[i]==COF_WIDE_PENDING)status[i]=UINT32_MAX;}
+extern "C" __global__ void cof_wide_select(V n,V side,const V* status,V* list,V* count){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=n)return;i=2*i+side;if(status[i]==COF_WIDE_PENDING&&status[i^1]!=UINT32_MAX-1)list[atomicAdd(count,1u)]=i;}
+extern "C" __global__ void cof_wide_skip(V n,V* status){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n&&status[i]==COF_WIDE_PENDING&&status[i^1]==UINT32_MAX-1)status[i]=UINT32_MAX-1;}
+// Pack similar-sized residuals into each warp. This changes scheduling only;
+// coordinates still determine every candidate's search seeds.
+extern "C" __global__ void cof_wide_hist(V n,V L,const V* res,const V* list,V* hist){V j=blockIdx.x*blockDim.x+threadIdx.x;if(j>=n)return;W128 x;cof_load128(res,L,list[j],x);atomicAdd(hist+wbits128(x),1u);}
+extern "C" __global__ void cof_wide_order(V n,V L,const V* res,const V* list,V* offsets,V* ordered){V j=blockIdx.x*blockDim.x+threadIdx.x;if(j>=n)return;W128 x;cof_load128(res,L,list[j],x);ordered[atomicAdd(offsets+wbits128(x),1u)]=list[j];}
+__device__ U group_brent64(U n,U seed,U budget,V* pick,U* value,const CofGroup& cg){
+ V lane=cg.lane;if(!(n&1))return 2;if(n<4)return 0;Mont64 m(n);U sd=seed+2*U(lane),c=m.enc(sd%(n-1)+1),y=m.enc(sd%(n-3)+2),x=y,ys=y,q=m.one,g=1,r=1,used=0;bool dead=false;
+ while(true){x=y;for(U i=0;i<r;i++)y=add(m.prod(y,y),c,n);used+=r;bool any=false;
+  for(U k=0;k<r;){ys=y;U lim=r-k<64?r-k:64;for(U i=0;i<lim;i++){y=add(m.prod(y,y),c,n);q=m.prod(q,x>y?x-y:y-x);}g=dead?1:gcd(q,n);k+=lim;if(cg.any(g!=1)){any=true;break;}}
+  used+=r;r*=2;
+  if(any){U d=0;if(g==n){for(V i=0;i<=64;i++){ys=add(m.prod(ys,ys),c,n);g=gcd(x>ys?x-ys:ys-x,n);if(g!=1)break;}}if(g>1&&g<n)d=g;else if(g!=1)dead=true;
+   if(lane==0)*pick=UINT32_MAX;cg.sync();if(d)atomicMin(pick,lane);cg.sync();V w=*pick;if(w!=UINT32_MAX){if(lane==w)*value=d;cg.sync();U f=*value;cg.sync();return f;}}
+  if(cg.all(dead)||used>budget)return 0;}}
+__device__ U group_ecm64(U n,U seed,Options o,V* pick,U* value,const CofGroup& cg){
+ U d=0;V which=UINT32_MAX;
+ for(V j=cg.lane;j<o.curves;j+=cg.width){d=ecm(n,6+seed%100000+17*U(j),o.ecm_b1,o.ecm_b2);if(d>1&&d<n&&n%d==0){which=j;break;}}
+ if(!cg.lane)*pick=UINT32_MAX;cg.sync();if(which!=UINT32_MAX)atomicMin(pick,which);cg.sync();V winner=*pick;
+ if(winner!=UINT32_MAX&&which==winner)*value=d;cg.sync();U result=winner==UINT32_MAX?0:*value;cg.sync();return result;
+}
+__device__ W128 coop_ecm128(const WMont128& m,U seed,Options o,const U* powers,V npowers,const U* primes2,V nprimes2,V* pick,W128* value,const CofGroup& cg){
+ W128 d{};V which=UINT32_MAX;
+ for(V j=cg.lane;j<o.curves;j+=cg.width){d=wecm128(m,6+seed%100000+17*U(j),powers,npowers,primes2,nprimes2);if(d>W128(1)&&d<m.n){which=j;break;}}
+ if(cg.lane==0)*pick=UINT32_MAX;cg.sync();if(which!=UINT32_MAX)atomicMin(pick,which);cg.sync();V winner=*pick;
+ if(winner!=UINT32_MAX&&which==winner)*value=d;cg.sync();W128 result=winner==UINT32_MAX?W128():*value;cg.sync();return result;
+}
+__device__ W128 coop_brent128(const WMont128& m,U seed,U budget,V* pick,W128* value,const CofGroup& cg){
+ U sd=seed+2*U(cg.lane),r=1,used=0;W128 c=m.enc(sd+1),y=m.enc(sd+2),x=y,ys=y,q=m.one,g(1);bool dead=false;
+ while(true){x=y;for(U j=0;j<r;j++)y=m.plus(m.prod(y,y),c);used+=r;bool any=false;
+  for(U k=0;k<r;){ys=y;U count=r-k<64?r-k:64;q=m.one;for(U j=0;j<count;j++){y=m.plus(m.prod(y,y),c);q=m.prod(q,x>y?x-y:y-x);}
+   g=dead?W128(1):wgcd128(q,m.n);k+=count;if(cg.any(g!=W128(1))){any=true;break;}}
+  used+=r;r*=2;
+  if(any){W128 d{};if(g==m.n){for(unsigned j=0;j<64;j++){ys=m.plus(m.prod(ys,ys),c);g=wgcd128(x>ys?x-ys:ys-x,m.n);if(g!=W128(1))break;}}
+   if(g>W128(1)&&g<m.n)d=g;else if(g!=W128(1))dead=true;
+   if(cg.lane==0)*pick=UINT32_MAX;cg.sync();if(d!=W128())atomicMin(pick,cg.lane);cg.sync();V winner=*pick;
+   if(winner!=UINT32_MAX){if(cg.lane==winner)*value=d;cg.sync();W128 result=*value;cg.sync();return result;}}
+  if(cg.all(dead)||used>budget)return {};
+ }
+}
+template<int Width>__device__ void wide_split_group(const V* list,const V* count,V L,const V* res,const Candidate* cs,Options o,V stride,V* status,U* factors,const U* powers,V npowers,const U* primes2,V nprimes2,V partial){
+ constexpr int Jobs=32/Width,Stack=Width==32?MAXF:4;V job=blockIdx.x*Jobs+threadIdx.x/Width;if(job>=*count)return;CofGroup cg(Width);V i=list[job],lane=cg.lane;W128 original;cof_load128(res,L,i,original);o=side_options(o,i%2);
+ U seed=U(cs[i/2].pos)+31*(i%2)+1;
+ __shared__ CofState<Stack> shared[Jobs];auto& st=shared[threadIdx.x/Width];
+ auto& stack=st.stack;auto& value=st.value;auto& output=st.output;auto& small_value=st.small_value;
+ auto& modulus=st.modulus;auto& pick=st.pick;auto& top=st.top;auto& nf=st.nf;auto& state=st.state;auto& kind=st.kind;
+ if(!lane){top=1;nf=0;state=0;stack[0]=original;}
+ while(true){cg.sync();if(state||!top)break;W128 x=stack[top-1];
+  if(!lane){kind=x==W128(1)?1:(!x.hi&&prime(x.lo)?2:0);
+   if(!kind&&x.hi&&(x.lo&1)){modulus.init(x);if(x!=original&&wprime128(modulus))kind=3;}
+   if(!kind&&top+nf+1>int(o.k))kind=3;}
+  cg.sync();
+  if(kind==1){if(!lane)--top;continue;}
+  if(kind==2){if(!lane){--top;if(x.lo>o.lp||nf>=int(o.k))state=2;else output[nf++]=x.lo;}continue;}
+  if(kind==3){if(!lane)state=2;continue;}
+  W128 d{};
+  if(!(x.lo&1))d=2;
+  else if(!x.hi){U part=group_brent64(x.lo,seed,o.rho,&pick,&small_value,cg);if(!part)part=group_ecm64(x.lo,seed,o,&pick,&small_value,cg);d=part;}
+  else{d=coop_ecm128(modulus,seed,o,powers,npowers,primes2,nprimes2,&pick,&value,cg);if(d==W128()){U budget=wbudget128(x,o);if(budget)d=coop_brent128(modulus,seed,budget,&pick,&value,cg);}}
+  if(!lane){if(d==W128()){state=partial?3:2;}else if(d<=W128(1)||d>=x||top+1>Stack)state=4;
+   else{W128 rem,quot=wdiv128(x,d,rem);if(rem!=W128())state=4;else{--top;stack[top++]=d;stack[top++]=quot;}}}
+ }
+ if(lane)return;
+ if(state){status[i]=state==4?COF_ARITH_ERROR:(state==3?COF_WIDE_PENDING:UINT32_MAX-1);return;}
+ if(nf>int(stride)){status[i]=COF_ARITH_ERROR;return;}
+ status[i]=V(nf);for(int j=0;j<nf;j++)factors[U(i)*stride+j]=output[j];
+}
+extern "C" __global__ void cof_wide_split(const V* list,const V* count,V L,const V* res,const Candidate* cs,Options o,V stride,V* status,U* factors,const U* powers,V npowers,const U* primes2,V nprimes2,V partial){wide_split_group<32>(list,count,L,res,cs,o,stride,status,factors,powers,npowers,primes2,nprimes2,partial);}
+extern "C" __global__ void cof_wide_split8(const V* list,const V* count,V L,const V* res,const Candidate* cs,Options o,V stride,V* status,U* factors,const U* powers,V npowers,const U* primes2,V nprimes2,V partial){wide_split_group<8>(list,count,L,res,cs,o,stride,status,factors,powers,npowers,primes2,nprimes2,partial);}
+extern "C" __global__ void cof_wide_split4(const V* list,const V* count,V L,const V* res,const Candidate* cs,Options o,V stride,V* status,U* factors,const U* powers,V npowers,const U* primes2,V nprimes2,V partial){wide_split_group<4>(list,count,L,res,cs,o,stride,status,factors,powers,npowers,primes2,nprimes2,partial);}
+// Independent GPU/Boost tests exercise arithmetic at the full 128-bit boundary.
+extern "C" __global__ void w128_arithmetic_probe(V n,const W128* in,W128* out){
+ V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=n)return;
+ W128 modulus=in[3*i],a=in[3*i+1],b=in[3*i+2],ar,br,g,rem;wdiv128(a,modulus,ar);wdiv128(b,modulus,br);WMont128 m(modulus);
+ W128* dst=out+9*U(i);dst[0]=m.dec(m.prod(m.enc(ar),m.enc(br)));dst[1]=m.plus(ar,br);dst[2]=m.minus(ar,br);dst[3]=wgcd128(a,modulus);
+ dst[4]=winv128(ar,modulus,g);dst[5]=g;dst[6]=b==W128()?W128():wdiv128(a,b,rem);dst[7]=b==W128()?a:rem;dst[8]=m.dec(m.enc(a));
+}

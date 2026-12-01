@@ -1,6 +1,8 @@
 """Progress batching must preserve every relation and resume without a mismatch."""
 import argparse
+from datetime import datetime
 import hashlib
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -25,6 +27,11 @@ def run(directory, tiles, frequency=None):
         cmd += ['--log-every', str(frequency)]
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stderr
+    for line in result.stderr.splitlines():
+        match = re.match(r'^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}[+-]\d{2}:\d{2})\] ', line)
+        assert match, line
+        stamp = datetime.fromisoformat(match[1])
+        assert stamp.utcoffset() == stamp.astimezone().utcoffset(), line
     return result
 
 
@@ -44,7 +51,7 @@ with tempfile.TemporaryDirectory() as temp:
     for name, frequency, expected in [('one', 1, 13), ('ten', None, 2), ('off', 0, 0)]:
         directory = temp / name
         result = run(directory, 13, frequency)
-        lines = re.findall(r'^tile=.*$', result.stderr, re.M)
+        lines = re.findall(r'^\[[^\]\n]+\] (tile=.*)$', result.stderr, re.M)
         assert len(lines) == expected, result.stderr
         assert int(re.search(r'progress_lines=(\d+)', result.stderr)[1]) == expected
         assert float(re.search(r'progress_log_seconds=([\d.e+-]+)', result.stderr)[1]) >= 0
@@ -63,7 +70,7 @@ with tempfile.TemporaryDirectory() as temp:
     old = {path.name: (path.read_bytes(), path.stat().st_mtime_ns)
            for path in (temp / 'ten').glob('tile-*.rels')}
     resumed = run(temp / 'ten', 14, 1)
-    lines = re.findall(r'^tile=.*$', resumed.stderr, re.M)
+    lines = re.findall(r'^\[[^\]\n]+\] (tile=.*)$', resumed.stderr, re.M)
     assert len(lines) == 1 and 'tile=13 first_tile=13 batch_tiles=1 ' in lines[0]
     for name, saved in old.items():
         path = temp / 'ten' / name
@@ -80,6 +87,10 @@ with tempfile.TemporaryDirectory() as temp:
     result = subprocess.run(cmd, text=True, capture_output=True, timeout=60)
     assert result.returncode == 0, result.stderr
     assert len(list(directory.glob('tile-*.rels'))) == 2
+    settings = subprocess.run([str(binary), '100160063', '--cpu', '--settings'],
+                              text=True, capture_output=True, timeout=60)
+    assert settings.returncode == 0, settings.stderr
+    assert json.loads(settings.stdout)['width'] > 0
     assert first == (directory / 'tile-0.rels').read_bytes()
     cmd[cmd.index('--tiles') + 1] = '2'
     result = subprocess.run(cmd, text=True, capture_output=True, timeout=60)

@@ -1,10 +1,14 @@
-"""Safety of the CADO handoff: damaged exports must not become verified factors."""
+"""Native import framing, optional certificate audit, and verified CADO factors."""
 import argparse
+from datetime import datetime
 import gzip
 import io
 import json
 import os
 from pathlib import Path
+import re
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -88,6 +92,130 @@ class HandoffTest(unittest.TestCase):
         error = PermissionError(13, 'simulated Windows file lock')
         error.winerror = code
         return error
+
+    def test_finish_kernel_lock_blocks_second_owner_and_releases(self):
+        with finish.FinishLock(self.work):
+            self.assertEqual(json.loads((self.work / 'finish.lock').read_text())['pid'], os.getpid())
+            with self.assertRaisesRegex(RuntimeError, 'another finish process'):
+                finish.FinishLock(self.work).acquire()
+        self.assertFalse((self.work / 'finish.lock').exists())
+        self.assertTrue((self.work / '.finish.guard').exists())
+        with finish.FinishLock(self.work):
+            pass
+
+    def test_finish_kernel_lock_blocks_other_process_and_recovers_hard_exit(self):
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join(map(str, sys.path)))
+        code = ('import sys; from pathlib import Path; from tools.finish import FinishLock; '
+                'lock=FinishLock(Path(sys.argv[1])); lock.acquire(); ')
+        with finish.FinishLock(self.work):
+            child = subprocess.run([sys.executable, '-c', code, str(self.work)],
+                                   env=env, text=True, capture_output=True, timeout=30)
+            self.assertNotEqual(child.returncode, 0)
+            self.assertIn('another finish process', child.stderr)
+        child = subprocess.run([sys.executable, '-c', code + 'import os; os._exit(0)', str(self.work)],
+                               env=env, text=True, capture_output=True, timeout=30)
+        self.assertEqual(child.returncode, 0, child.stderr)
+        self.assertTrue((self.work / 'finish.lock').exists())
+        # os._exit skips cleanup, but the OS released the lock automatically.
+        with finish.FinishLock(self.work):
+            pass
+        self.assertFalse((self.work / 'finish.lock').exists())
+
+    def test_finish_stale_child_and_container_recovery(self):
+        marker = self.work / 'finish.lock'
+        state = dict(version=1, pid=os.getpid(), child_pid=os.getpid(),
+                     container=None, pending_launch=False)
+        marker.write_text(json.dumps(state))
+        with self.assertRaisesRegex(RuntimeError, 'child PID .* still running'):
+            finish.FinishLock(self.work).acquire()
+        self.assertEqual(json.loads(marker.read_text()), state)
+        with patch('tools.finish._pid_alive', return_value=False):
+            with finish.FinishLock(self.work):
+                pass
+        state.update(child_pid=None, container='gnfs-test-orphan')
+        marker.write_text(json.dumps(state))
+        with patch('tools.finish.subprocess.check_output', return_value='gnfs-test-orphan\n'):
+            with self.assertRaisesRegex(RuntimeError, 'container .* still running'):
+                finish.FinishLock(self.work).acquire()
+        self.assertEqual(json.loads(marker.read_text()), state)
+        with patch('tools.finish.subprocess.check_output', side_effect=OSError('Docker unavailable')):
+            with self.assertRaises(OSError):
+                finish.FinishLock(self.work).acquire()
+        with patch('tools.finish.subprocess.check_output', return_value='unrelated-container\n'):
+            with finish.FinishLock(self.work):
+                pass
+        self.assertFalse(marker.exists())
+
+    def test_finish_refuses_legacy_or_uncertain_launch_without_deleting_marker(self):
+        marker = self.work / 'finish.lock'
+        for text in (f'{os.getpid()}\n', '0\n', 'broken json',
+                     json.dumps(dict(version=1, pending_launch=True))):
+            with self.subTest(text=text):
+                marker.write_text(text)
+                with self.assertRaises(RuntimeError):
+                    finish.FinishLock(self.work).acquire()
+                self.assertEqual(marker.read_text(), text)
+        marker.unlink()
+        with finish.FinishLock(self.work):
+            pass
+
+    def test_finish_refuses_unconfirmed_remote_mpi_ranks(self):
+        marker = self.work / 'finish.lock'
+        state = dict(version=1, pid=123, child_pid=None, container=None,
+                     pending_launch=False, remote_hosts='node-a,node-b')
+        marker.write_text(json.dumps(state))
+        with self.assertRaisesRegex(RuntimeError, 'previous MPI ranks may still run'):
+            finish.FinishLock(self.work).acquire()
+        self.assertEqual(json.loads(marker.read_text()), state)
+
+    def test_failed_remote_mpi_preserves_writer_marker(self):
+        cmd = ['docker', 'run', '--name', 'gnfs-test', '-e', 'BWC_MPI=2x1',
+               '-e', 'BWC_HOSTS=a,b', 'image']
+        with finish.FinishLock(self.work) as lock, self.fake_cado('', 2) as popen:
+            popen.return_value.pid = 123
+            with self.assertRaisesRegex(RuntimeError, 'CADO exited 2'):
+                run_cado(cmd, self.work / 'finish.log', 8051, lock)
+            self.assertEqual(lock.state['remote_hosts'], 'a,b')
+            with self.assertRaisesRegex(RuntimeError, 'previous MPI ranks'):
+                lock.popen(['another-writer'])
+        self.assertTrue((self.work / 'finish.lock').exists())
+
+    def test_finish_tracks_child_and_keeps_orphan_container_marker(self):
+        with finish.FinishLock(self.work) as lock:
+            child = lock.popen([sys.executable, '-c', 'pass'])
+            state = json.loads(lock.path.read_text())
+            self.assertEqual(state['child_pid'], child.pid)
+            self.assertFalse(state['pending_launch'])
+            child.wait(timeout=30)
+            lock.child_done()
+            with self.assertRaises(FileNotFoundError):
+                lock.popen([str(self.root / 'missing-executable')])
+            self.assertFalse(lock.state['pending_launch'])
+        with finish.FinishLock(self.work) as lock:
+            lock.state.update(container='gnfs-test-orphan', child_pid=123)
+            finish.atomic_json(lock.path, lock.state)
+            with patch('tools.finish.subprocess.check_output', return_value='gnfs-test-orphan\n'):
+                with self.assertRaisesRegex(RuntimeError, 'still running'):
+                    lock.child_done()
+        self.assertTrue((self.work / 'finish.lock').exists())
+
+    def test_failed_native_collection_releases_child_and_kernel_lock(self):
+        args = argparse.Namespace(gpu_binary='missing-backend', poly_file=self.poly,
+                                  relation_dir=self.rels)
+        for rc in (0, 2):
+            with self.subTest(returncode=rc), finish.FinishLock(self.work) as lock:
+                args.work_lock = lock
+                proc = unittest.mock.Mock(pid=123)
+                proc.wait.return_value = rc
+                proc.poll.return_value = rc
+                with patch('tools.finish.subprocess.Popen', return_value=proc):
+                    if rc:
+                        with self.assertRaises(subprocess.CalledProcessError):
+                            finish.collect(args, self.job, 1)
+                    else:
+                        finish.collect(args, self.job, 1)
+                self.assertIsNone(lock.state['child_pid'])
+        self.assertFalse((self.work / 'finish.lock').exists())
 
     def test_atomic_json_retries_windows_locks_with_closed_unique_temp(self):
         path = self.work / 'state.json'
@@ -178,12 +306,12 @@ class HandoffTest(unittest.TestCase):
                 release()
         self.assertEqual(json.loads(path.read_text()), {'new': True})
 
-    def test_inventory_lock_retry_commits_bundle_once(self):
+    def test_bundle_promotion_lock_retry_commits_once(self):
         original_replace = Path.replace
         attempts = 0
         def locked(source, target):
             nonlocal attempts
-            if target == self.work / 'imports.json':
+            if target.parent == self.work / 'imports' and target.suffix == '.gz':
                 attempts += 1
                 if attempts == 1:
                     raise self.windows_lock_error(5)
@@ -193,7 +321,7 @@ class HandoffTest(unittest.TestCase):
              patch('tools.finish._checked_bundle', wraps=finish._checked_bundle) as checked:
             self.assertEqual(prepare(self.rels, self.work, self.job, threads=1), (2, 1))
         self.assertEqual(checked.call_count, 1)
-        state = json.loads((self.work / 'imports.json').read_text())
+        state = finish.read_inventory(self.work)
         self.assertEqual(len(state['bundles']), 1)
         self.assertEqual(len(state['sources']), 1)
         self.assertEqual(attempts, 2)
@@ -202,29 +330,29 @@ class HandoffTest(unittest.TestCase):
         for tile in range(1, 129):
             (self.rels / f'tile-{tile}.rels').write_text(
                 self.valid.replace('tile 0 ', f'tile {tile} '))
-        original_replace = Path.replace
-        def denied(source, target):
-            if target == self.work / 'imports.json' and target.exists():
-                raise PermissionError(13, 'persistent access denial')
-            return original_replace(source, target)
-        with patch.object(Path, 'replace', denied):
+        original_insert = finish.ImportInventory._insert_sources
+        def denied(inventory, records):
+            original_insert(inventory, records)
+            if inventory.db.execute('SELECT COUNT(*) FROM bundles').fetchone()[0] == 2:
+                raise PermissionError(13, 'failure after inserting rows in the second transaction')
+        with patch.object(finish.ImportInventory, '_insert_sources', denied):
             with self.assertRaises(PermissionError):
                 prepare(self.rels, self.work, self.job, threads=1)
-        state = json.loads((self.work / 'imports.json').read_text())
+        state = finish.read_inventory(self.work)
         self.assertEqual(len(state['sources']), 128)
         self.assertEqual(len(state['bundles']), 1)
         first = self.work / state['bundles'][0]
         saved = first.read_bytes()
         self.assertFalse(list((self.work / 'imports').glob('.verify-*')))
         self.assertEqual(prepare(self.rels, self.work, self.job, threads=1), (258, 1))
-        state = json.loads((self.work / 'imports.json').read_text())
+        state = finish.read_inventory(self.work)
         self.assertEqual(len(state['sources']), 129)
         self.assertEqual(len(state['bundles']), 2)
         self.assertEqual(first.read_bytes(), saved)
 
     def test_full_certificates_and_immutable_incremental_bundles(self):
-        self.assertEqual(prepare(self.rels, self.work, self.job), (2, 1))
-        state = json.loads((self.work / 'imports.json').read_text())
+        self.assertEqual(prepare(self.rels, self.work, self.job, verify_relations=True), (2, 1))
+        state = finish.read_inventory(self.work)
         self.assertEqual(len(state['bundles']), 1)
         bundle = self.work / state['bundles'][0]
         saved_bundle = bundle.read_bytes()
@@ -235,7 +363,7 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual(prepare(self.rels, self.work, self.job), (2, 1))
         (self.rels / 'tile-1.rels').write_text(self.valid.replace('tile 0', 'tile 1'))
         self.assertEqual(prepare(self.rels, self.work, self.job), (4, 1))
-        state = json.loads((self.work / 'imports.json').read_text())
+        state = finish.read_inventory(self.work)
         self.assertEqual(len(state['bundles']), 2)
         self.assertEqual(saved_bundle, bundle.read_bytes())
         self.shard.write_text(self.valid.replace('3,3', '3,5'))
@@ -250,6 +378,87 @@ class HandoffTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'shard changed'):
             prepare(self.rels, self.work, self.job, recheck_imported=True)
 
+    def legacy_inventory(self):
+        out = io.BytesIO()
+        record = checked_shard(self.shard, self.job, out, set())
+        bundle = 'imports/' + 'a' * 64 + '.rels.gz'
+        (self.work / 'imports').mkdir(exist_ok=True)
+        (self.work / bundle).write_bytes(gzip.compress(out.getvalue(), mtime=0))
+        state = dict(manifest=self.job['manifest'], sources={self.shard.name: record}, bundles=[bundle])
+        (self.work / 'imports.json').write_text(json.dumps(state))
+        return state
+
+    def test_legacy_inventory_migrates_once_without_rewriting_or_rechecking(self):
+        old = self.legacy_inventory()
+        legacy = self.work / 'imports.json'
+        saved = legacy.read_bytes()
+        original_open = Path.open
+        def no_old_shard(path, *args, **kwargs):
+            if path == self.shard:
+                raise AssertionError('migrated original reopened')
+            return original_open(path, *args, **kwargs)
+        (self.rels / 'tile-1.rels').write_text(self.valid.replace('tile 0', 'tile 1'))
+        with patch.object(Path, 'open', no_old_shard), \
+             patch('tools.finish.atomic_json', side_effect=AssertionError('full JSON rewritten')):
+            self.assertEqual(prepare(self.rels, self.work, self.job, threads=1), (4, 1))
+        state = finish.read_inventory(self.work)
+        self.assertEqual(state['sources']['tile-0.rels'], old['sources']['tile-0.rels'])
+        self.assertEqual(len(state['sources']), 2)
+        self.assertEqual(state['bundles'][0], old['bundles'][0])
+        self.assertEqual(legacy.read_bytes(), saved)
+        self.assertEqual(finish.next_tile_index(self.work), 2)
+        # The database is now authoritative, even if the legacy backup disappears.
+        legacy.unlink()
+        self.shard.unlink()
+        (self.rels / 'tile-1.rels').unlink()
+        self.assertEqual(prepare(self.rels, self.work, self.job, threads=1), (4, 1))
+
+    def test_interrupted_legacy_migration_rolls_back_and_retries(self):
+        old = self.legacy_inventory()
+        original_insert = finish.ImportInventory._insert_sources
+        def failed(inventory, records):
+            original_insert(inventory, records)
+            raise OSError('migration interrupted before readiness marker')
+        with patch.object(finish.ImportInventory, '_insert_sources', failed):
+            with self.assertRaises(OSError):
+                prepare(self.rels, self.work, self.job, threads=1)
+        self.assertEqual(finish.read_inventory(self.work), old)
+        self.assertEqual(finish.next_tile_index(self.work), 1)
+        self.assertEqual(prepare(self.rels, self.work, self.job, threads=1), (2, 1))
+        self.assertEqual(finish.read_inventory(self.work), old)
+        self.assertEqual(finish.next_tile_index(self.work), 1)
+
+    def test_committed_sqlite_transaction_survives_hard_exit(self):
+        old = self.legacy_inventory()
+        # Migrate, then append in another process that exits without closing the
+        # database. The committed WAL must be recovered without source rechecks.
+        inventory = finish.ImportInventory(self.work, self.job['manifest'])
+        inventory.close()
+        (self.work / 'imports/new.rels.gz').write_bytes((self.work / old['bundles'][0]).read_bytes())
+        record = old['sources']['tile-0.rels']
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join(map(str, sys.path)))
+        code = ('import json,os,sys; from pathlib import Path; '
+                'from tools.finish import ImportInventory; '
+                'i=ImportInventory(Path(sys.argv[1]),sys.argv[2]); '
+                'i.commit_bundle("imports/new.rels.gz", {"tile-1.rels":json.loads(sys.argv[3])}); '
+                'os._exit(0)')
+        child = subprocess.run([sys.executable, '-c', code, str(self.work),
+                                self.job['manifest'], json.dumps(record)], env=env,
+                               text=True, capture_output=True, timeout=30)
+        self.assertEqual(child.returncode, 0, child.stderr)
+        state = finish.read_inventory(self.work)
+        self.assertEqual(len(state['sources']), 2)
+        self.assertEqual(len(state['bundles']), 2)
+        self.assertEqual(finish.next_tile_index(self.work), 2)
+
+    def test_inventory_manifest_mismatch_does_not_import_legacy_rows(self):
+        old = self.legacy_inventory()
+        wrong = dict(self.job, manifest=self.job['manifest'] + ' different')
+        with self.assertRaisesRegex(ValueError, 'different job'):
+            prepare(self.rels, self.work, wrong, threads=1)
+        self.assertEqual(prepare(self.rels, self.work, self.job, threads=1), (2, 1))
+        self.assertEqual(finish.read_inventory(self.work), old)
+
     def test_committed_bundles_allow_removed_original_shards(self):
         prepare(self.rels, self.work, self.job)
         self.shard.unlink()
@@ -259,7 +468,7 @@ class HandoffTest(unittest.TestCase):
             prepare(self.rels, self.work, self.job, recheck_imported=True)
 
     def test_initial_collection_precedes_first_filter_and_honors_tile_budget(self):
-        opts = ['--poly-file', str(self.poly), '--relation-dir', str(self.rels),
+        opts = ['--cado-backend', 'cpu', '--poly-file', str(self.poly), '--relation-dir', str(self.rels),
                 '--work-dir', str(self.work), '--gpu-binary', 'backend', '--threads', '1']
         for limit in (0, 20):
             with self.subTest(limit=limit):
@@ -291,7 +500,7 @@ class HandoffTest(unittest.TestCase):
             collect.assert_not_called()
 
     def test_filter_can_request_more_after_initial_budget(self):
-        opts = ['--poly-file', str(self.poly), '--relation-dir', str(self.rels),
+        opts = ['--cado-backend', 'cpu', '--poly-file', str(self.poly), '--relation-dir', str(self.rels),
                 '--work-dir', str(self.work), '--gpu-binary', 'backend', '--threads', '1',
                 '--tiles-per-round', '7']
         events = []
@@ -323,6 +532,70 @@ class HandoffTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     checked_shard(self.shard, self.job, io.BytesIO(), set())
 
+    def test_default_import_trusts_native_math_and_matches_audited_bundle(self):
+        log = io.StringIO()
+        with patch('tools.finish.prime32', side_effect=AssertionError('redundant prime check')), \
+             patch('sys.stderr', log):
+            self.assertEqual(prepare(self.rels, self.work, self.job, threads=1), (2, 1))
+        self.assertIn('imported raw reports=2 shards=1', log.getvalue())
+        self.assertIn('verification=structure', log.getvalue())
+        audited = self.root / 'audited'
+        audited.mkdir()
+        self.assertEqual(prepare(self.rels, audited, self.job, threads=1,
+                                 verify_relations=True), (2, 1))
+        state = finish.read_inventory(self.work)
+        self.assertEqual(state, finish.read_inventory(audited))
+        for bundle in state['bundles']:
+            self.assertEqual((self.work / bundle).read_bytes(), (audited / bundle).read_bytes())
+        # Structural mode never evaluates polynomial coefficients or coordinate GCDs.
+        with patch('tools.finish.math.gcd', side_effect=AssertionError('redundant gcd')):
+            checked_shard(self.shard, {}, io.BytesIO(), set(), verify_relations=False)
+
+    def test_structural_import_still_rejects_incomplete_and_malformed_files(self):
+        for invalid in (self.valid.replace('Total 2', 'Total 3'),
+                        self.valid.replace('2,1:', '2,0:'),
+                        self.valid.replace('tile 0', 'tile 1'),
+                        self.valid.replace('3,3', '3,,3'),
+                        self.valid.replace('3,3', ',3'),
+                        self.valid.replace('3,3', '3,'),
+                        self.valid.replace('3,3', 'xx'),
+                        self.valid.split('# Total')[0],
+                        self.valid.rstrip('\n'),
+                        self.valid + '2,1:3,3:25\n'):
+            with self.subTest(invalid=invalid):
+                self.shard.write_text(invalid)
+                with self.assertRaises(ValueError):
+                    prepare(self.rels, self.work, self.job, threads=1)
+                self.assertEqual(finish.read_inventory(self.work)['sources'], {})
+
+    def test_cli_audit_flag_reaches_prepare_and_not_native_options(self):
+        with patch('tools.gnfs.native_binary', return_value='backend'), \
+             patch('tools.gnfs.finish.main', return_value=0) as finish_main:
+            self.assertEqual(cli.main(['10763', '--poly-file', str(self.poly),
+                                       '--relation-dir', str(self.rels), '--prepare-only',
+                                       '--verify-relations']), 0)
+            self.assertIn('--verify-relations', finish_main.call_args.args[0])
+            self.assertNotIn('--verify-relations', finish_main.call_args.kwargs['native_options'])
+        for audit in (False, True):
+            with patch('tools.finish.prepare', return_value=(2, 1)) as imported:
+                opts = ['--poly-file', str(self.poly), '--relation-dir', str(self.rels),
+                        '--work-dir', str(self.work), '--prepare-only', '--threads', '1']
+                self.assertEqual(finish.main(opts + (['--verify-relations'] if audit else [])), 0)
+                self.assertEqual(imported.call_args.args[-1], audit)
+
+    def test_default_parallel_import_skips_certificate_math(self):
+        # Deliberately use a composite token with the same product. Default mode
+        # trusts C++ and checks framing; explicit audit must reject external data.
+        for tile in range(129):
+            (self.rels / f'tile-{tile}.rels').write_text(
+                self.valid.replace('tile 0 ', f'tile {tile} ').replace('3,3', '9'))
+        self.assertEqual(prepare(self.rels, self.work, self.job, threads=2), (258, 1))
+        audited = self.root / 'audited'
+        audited.mkdir()
+        with self.assertRaisesRegex(ValueError, 'nonprime factor'):
+            prepare(self.rels, audited, self.job, threads=2, verify_relations=True)
+        self.assertEqual(finish.read_inventory(audited)['sources'], {})
+
     def test_parallel_bundles_match_serial_and_default_uses_all_cpus(self):
         for tile in range(1, 258):
             (self.rels / f'tile-{tile}.rels').write_text(
@@ -335,8 +608,8 @@ class HandoffTest(unittest.TestCase):
              patch('sys.stderr', log):
             self.assertEqual(prepare(self.rels, parallel, self.job), (516, 1))
         self.assertIn('workers=3 requested_threads=3', log.getvalue())
-        inventory = json.loads((self.work / 'imports.json').read_text())
-        self.assertEqual(inventory, json.loads((parallel / 'imports.json').read_text()))
+        inventory = finish.read_inventory(self.work)
+        self.assertEqual(inventory, finish.read_inventory(parallel))
         saved = {name: (parallel / name).read_bytes() for name in inventory['bundles']}
         for name, data in saved.items():
             self.assertEqual(data, (self.work / name).read_bytes())
@@ -352,14 +625,15 @@ class HandoffTest(unittest.TestCase):
         correct = damaged.read_text()
         damaged.write_text(correct.replace('3,3', '9'))
         with self.assertRaisesRegex(ValueError, 'nonprime factor'):
-            prepare(self.rels, self.work, self.job, threads=2)
-        inventory = json.loads((self.work / 'imports.json').read_text())
+            prepare(self.rels, self.work, self.job, threads=2, verify_relations=True)
+        inventory = finish.read_inventory(self.work)
         self.assertEqual(len(inventory['sources']), 128)
         committed = self.work / inventory['bundles'][0]
         saved = committed.read_bytes()
         self.assertFalse(list((self.work / 'imports').glob('.verify-*')))
         damaged.write_text(correct)
-        self.assertEqual(prepare(self.rels, self.work, self.job, threads=2), (258, 1))
+        self.assertEqual(prepare(self.rels, self.work, self.job, threads=2,
+                                 verify_relations=True), (258, 1))
         self.assertEqual(committed.read_bytes(), saved)
 
     def test_mismatched_polynomial(self):
@@ -368,10 +642,77 @@ class HandoffTest(unittest.TestCase):
             read_job(self.rels, self.poly)
 
     def test_prime_boundaries(self):
-        for n in (2, 3, 37, 4294967291):
+        for n in (2, 3, 37, 4294967291, 4294967311, 34359865769, 18446744073709551557):
             self.assertTrue(prime32(n))
-        for n in (0, 1, 9, 3215031751, 4294967295, 4294967311):
+        for n in (0, 1, 9, 3215031751, 4294967295, 341550071728321, 3825123056546413051, 1 << 64):
             self.assertFalse(prime32(n))
+
+    def test_native_large_profile_metadata_resume_and_bounded_bootstrap(self):
+        n = str(10**200 + 3)
+        source = self.root / 'large.poly'
+        source.write_text(self.poly.read_text().replace('10763', n))
+        args, other, base = cli.parse_args([n, '--relation-dir', str(self.rels),
+                                           '--poly-file', str(source), '--sieve-only'])
+        values = {'tasks.lpb0': '38', 'tasks.lpb1': '39',
+                  'tasks.sieve.mfb0': '109', 'tasks.sieve.mfb1': '120'}
+        with patch('tools.gnfs.polyselect.parameters', return_value={'values': values}) as metadata:
+            opts = cli.configure_large(args, other, 'unused', base)
+        metadata.assert_called_once()
+        self.assertEqual(args.relation_dir, self.rels / 'native-large')
+        self.assertEqual(args.poly_file.read_bytes(), source.read_bytes())
+        self.assertEqual({flag: int(opts[opts.index(flag)+1]) for flag in
+                          ('--lpb0','--lpb1','--mfb0','--mfb1','--k')},
+                         {'--lpb0':38,'--lpb1':39,'--mfb0':128,'--mfb1':128,'--k':4})
+        saved = dict(self.job, lp=1<<39, k=4, lpb0=38, lpb1=39, mfb0=109, mfb1=120)
+        args.relation_dir.mkdir()
+        manifest = (f'GNFS031 {n} degree=3 m=5388 Y0=-13 Y1=2 skew_log2=0 '
+                    'coefficients=-5,3,-1,5, ' +
+                    ' '.join(str(saved[k]) for k in finish.FIELDS) + ' raw-v1\n')
+        (args.relation_dir / 'manifest.txt').write_text(manifest)
+        restored = read_job(args.relation_dir, args.poly_file)
+        self.assertEqual(finish.relation_target(restored), 0)
+        again, other, base = cli.parse_args([n, '--relation-dir', str(self.rels), '--prepare-only'])
+        with patch('tools.gnfs.polyselect.parameters', side_effect=AssertionError('repeat metadata query')):
+            resumed = cli.configure_large(again, other, 'unused', base)
+        for field in finish.FIELDS:
+            if field in ('q_min', 'q_max') and not saved[field]:
+                continue
+            if field in ('q', 'all'):
+                continue
+            flag = '--' + field.replace('_','-')
+            self.assertEqual(int(resumed[resumed.index(flag)+1]), saved[field])
+        cargs = argparse.Namespace(work_dir=self.work, image='cado-nfs-local', threads=2,
+                                   gpu_binary=Path('native'), filter_only=False)
+        cmd = cado_command(cargs, restored, 751)
+        for value in ('tasks.lpb0=38','tasks.lpb1=39','tasks.sieve.mfb0=109','tasks.sieve.mfb1=120'):
+            self.assertIn(value,cmd)
+
+    def test_default128_keeps_small_jobs_bounded_and_bulk_collection(self):
+        small = dict(self.job, lp=1<<25, k=2, mfb0=128, mfb1=128)
+        legacy = dict(small, mfb0=0, mfb1=0)
+        self.assertEqual(finish.relation_target(small), finish.relation_target(legacy))
+        self.assertGreater(finish.relation_target(small), 0)
+        self.assertEqual(finish.cofactor_bits(small, 0), 51)
+        args = argparse.Namespace(work_dir=self.work, image='cado-nfs-local', threads=2,
+                                  gpu_binary=Path('native'), filter_only=False)
+        cmd = cado_command(args, small, 751)
+        self.assertIn('tasks.sieve.mfb0=51', cmd)
+        self.assertIn('tasks.sieve.mfb1=51', cmd)
+        wide = dict(small, lp=1<<39, lpb0=38, lpb1=39, k=4)
+        self.assertEqual(finish.cofactor_bits(wide, 0), 128)
+        self.assertEqual(finish.relation_target(wide), 0)
+
+    def test_native_large_explicit_mfb_overrides_default128(self):
+        n = str(10**200+3)
+        source = self.root / 'explicit.poly'
+        source.write_text(self.poly.read_text().replace('10763', n))
+        args, other, base = cli.parse_args([n, '--relation-dir', str(self.rels),
+                                           '--poly-file', str(source), '--sieve-only',
+                                           '--mfb0', '99', '--mfb1', '108'])
+        with patch('tools.gnfs.polyselect.parameters', return_value={'values': {'tasks.lpb0':'35','tasks.lpb1':'36'}}):
+            opts = cli.configure_large(args, other, 'unused', base)
+        self.assertEqual({flag:int(opts[opts.index(flag)+1]) for flag in ('--mfb0','--mfb1','--k')},
+                         {'--mfb0':99,'--mfb1':108,'--k':3})
 
     def test_no_cpu_work_in_gpu_or_filter_only_mode(self):
         args = argparse.Namespace(work_dir=self.work, image='cado-nfs-local', threads=2,
@@ -381,6 +722,64 @@ class HandoffTest(unittest.TestCase):
         for gpu, only in ((Path('gnfs'), False), (None, True)):
             args.gpu_binary, args.filter_only = gpu, only
             self.assertIn('tasks.sieve.qmax=751', cado_command(args, self.job, 751))
+
+    def test_cognition_backend_selects_gpu_programs_and_separate_checkpoints(self):
+        parser = argparse.ArgumentParser()
+        finish.add_cado_options(parser)
+        args = parser.parse_args(['--cado-gpus', '0,2', '--cado-mpi', '2x1',
+                                  '--cado-hosts', 'node-a,node-b'])
+        finish.resolve_cado_options(args, parser)
+        args.work_dir, args.threads = self.work, 4
+        args.gpu_binary, args.filter_only = Path('gnfs'), False
+        cmd = cado_command(args, self.job, 751)
+        self.assertEqual(args.image, 'cado-nfs-cognition')
+        self.assertEqual(cmd[cmd.index('--gpus') + 1], '"device=0,2"')
+        self.assertIn('BWC_MPI=2x1', cmd)
+        self.assertIn('BWC_HOSTS=node-a,node-b', cmd)
+        self.assertIn('tasks.linalg.bwc.execbin=cognition-bwc', cmd)
+        self.assertIn('tasks.workdir=/work/cado-cognition', cmd)
+        self.assertIn('tasks.sieve.import=@/work/relations.list', cmd)
+        self.assertNotIn('tasks.workdir=/work/cado', cmd)
+        args.cado_backend = 'cpu'
+        args.image = 'cado-nfs-local'
+        cpu = cado_command(args, self.job, 751)
+        self.assertNotIn('--gpus', cpu)
+        self.assertIn('tasks.workdir=/work/cado', cpu)
+
+    def test_cognition_options_are_not_forwarded_to_native_siever(self):
+        with patch('tools.gnfs.native_binary', return_value='backend'), \
+             patch('tools.gnfs.finish.main', return_value=0) as main:
+            self.assertEqual(cli.main(['10763', '--poly-file', str(self.poly),
+                                       '--relation-dir', str(self.rels), '--cado-gpus', '0,1']), 0)
+            forwarded = main.call_args.args[0]
+            self.assertEqual(forwarded[forwarded.index('--cado-backend') + 1], 'cognition')
+            self.assertEqual(forwarded[forwarded.index('--cado-gpus') + 1], '0,1')
+            self.assertNotIn('--cado-gpus', main.call_args.kwargs['native_options'])
+        args, _, _ = cli.parse_args(['10763', '--cpu'])
+        self.assertEqual((args.cado_backend, args.image), ('cpu', 'cado-nfs-local'))
+
+    def test_cognition_gpu_and_rank_options_reject_invalid_values(self):
+        for options in (['--cado-gpus', '0,0'], ['--cado-gpus', '0,'],
+                        ['--cado-gpus', '-1'], ['--cado-mpi', '0x2'],
+                        ['--cado-mpi', '2x2'], ['--cado-hosts', 'host;command'],
+                        ['--cado-mpi', '2x1', '--cado-hosts', 'a'],
+                        ['--cado-mpi', '2x1', '--cado-hosts', 'a,a']):
+            with self.subTest(options=options), patch('sys.stderr', io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    cli.parse_args(['10763', *options])
+
+    def test_cognition_lingen_auto_uses_all_selected_gpu_capabilities(self):
+        for devices, requested, expected in (
+                ('GPU 0: Ada, SM 8.9, memory=20000 MiB\n', 'auto', 'cpu'),
+                ('GPU 0: Hopper, SM 9.0, memory=80000 MiB\n', 'auto', 'gpu'),
+                ('GPU 0: Hopper, SM 9.0, memory=80000 MiB\n'
+                 'GPU 1: Ada, SM 8.9, memory=20000 MiB\n', 'auto', 'cpu'),
+                ('GPU 0: Hopper, SM 9.0, memory=80000 MiB\n', 'cpu', 'cpu')):
+            with self.subTest(devices=devices, requested=requested):
+                args, _, _ = cli.parse_args(['10763', '--cado-lingen', requested])
+                with patch('tools.finish.subprocess.check_output', return_value=devices):
+                    finish.probe_cado_gpu(args)
+                self.assertEqual(args.cado_lingen, expected)
 
     def fake_cado(self, output, rc):
         fake = unittest.mock.Mock()
@@ -406,6 +805,21 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual(summary['unique_relations'], 2)
         self.assertEqual(summary['excess'], -3)
         self.assertFalse(summary['product_verified'])
+
+    def test_cado_console_and_saved_log_have_identical_host_timestamps(self):
+        raw = 'Info:Linear Algebra: Starting\n\n83 97\n'
+        console = io.StringIO()
+        logfile = self.work / 'timestamped.log'
+        with self.fake_cado(raw, 0), patch('sys.stderr', console):
+            self.assertEqual(run_cado([], logfile, 8051), ([83, 97], False))
+        saved = logfile.read_text().splitlines()
+        self.assertEqual(console.getvalue().splitlines()[1:], saved)
+        for line in console.getvalue().splitlines():
+            match = re.match(r'^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}[+-]\d{2}:\d{2})\] ', line)
+            self.assertIsNotNone(match, line)
+            stamp = datetime.fromisoformat(match[1])
+            self.assertEqual(stamp.utcoffset(), stamp.astimezone().utcoffset())
+        self.assertEqual([line.split('] ', 1)[1] for line in saved], raw.splitlines())
 
 
 if __name__ == '__main__':
