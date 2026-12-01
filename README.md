@@ -133,6 +133,8 @@ bazel run //:gnfs -- 100160063 --poly-file /absolute/path/job.poly --audit
 
 ## ディスクベースの Relation 収集
 
+ふるい・取り込み・CADO後処理のログには、ホストのローカル日時・ミリ秒・UTCオフセットを付ける。例：`[2026-12-01 09:12:34.567+09:00] Info:Linear Algebra: Starting`。CADOの出力はホストで受信した時刻を使い、端末と `<work-dir>/finish.log` に同じ時刻付きの行を記録する。本文内のETA等は元の表記を保持する。`factor ...` や設定JSONの標準出力、関係式・多項式ファイルは従来の形式を使う。変更は次回起動から適用される。
+
 進捗表示は既定で **10 タイルごと**。`--log-every 1` で毎タイル、`--log-every 0` で進捗行を停止できる。終了時には10個未満の端数も表示する。`batch_tiles`、`first_tile`、`tile` が集計対象を示し、points・候補・verified・区間時間はそのまとまりの合計、q/root と limbs は最後のタイルの値になる。エラー・最終結果・監査用のログは表示頻度によらず出力する。
 
 1行を文字列化してから stderr に1回で書き出す。関係式の保存・rename は引き続きタイルごとに行い、表示頻度は manifest の設定照合には含めないため、既存ジョブでも変更できる。最終の `progress_log_seconds` は進捗行の書式化と書き込みに要した累積経過時間であり、端末の非同期描画時間を表す値ではない。GPU 処理と重なるため backend_seconds に単純加算しない。

@@ -473,3 +473,22 @@ All records match and both SQLite runs leave legacy JSON byte-identical.
 Artifacts: out/inventory-speed/run-bp_xzhy2/results.json, baseline.json, trial dirs;
 out/inventory-speed/benchmark.py and finish_before.py preserve the comparison.
 No whole-import or whole-factorization speedup ratio is inferred from this test.
+
+2026-12-01 JST: timestamped human-readable logs
+Native progress/setup/audit/error/profile messages and Python collection/import/
+polyselect status now carry [YYYY-MM-DD HH:MM:SS.mmm+HH:MM] prefixes using the
+host local clock and explicit UTC offset. Native formatting uses thread-safe
+localtime/gmtime and an offset calculation portable across Windows/Linux CRTs.
+Progress still formats once per emitted batch; no clock work is added per point.
+CADO lines receive one host receipt timestamp reused verbatim in stderr and
+finish.log. Parsing still uses the original raw CADO line, so factors and filter
+counts remain machine-readable. Completion gets a separate timestamped status;
+stdout factor/settings/plan data, relations and polynomial file formats remain.
+Raw polynomial-candidate output files retain their parseable data format.
+PASS: finish_unit 34 cases (11.4 s target), polyselect_unit (5.8 s),
+progress_e2e (4.4 s), finish_e2e (43.2 s). Tests parse timestamps/offsets, compare
+saved and displayed CADO lines including empty lines, preserve original numeric
+factor parsing, verify 1/10/off progress with identical relations and resume,
+check unprefixed JSON settings, and complete GPU -> CADO -> verified factors.
+Local Windows execution; Bazel test uses TZ=UTC, with the same tests in Ubuntu CI.
+Existing production logs were not rewritten. New timestamps apply on next start.

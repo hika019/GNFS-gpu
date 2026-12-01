@@ -105,7 +105,7 @@ def main(argv=None):
     manifest = args.relation_dir / 'manifest.txt'
     snapshot = args.work_dir / 'job.poly'
     batch = args.tiles or 10000
-    print(f'factorization: relations={args.relation_dir} work={args.work_dir}', file=sys.stderr)
+    finish.log_message(f'factorization: relations={args.relation_dir} work={args.work_dir}')
     if not manifest.exists():
         if any(args.relation_dir.glob('tile-*.rels')):
             raise ValueError('relation shards exist but manifest.txt is missing; restore it or use a new directory')
@@ -126,7 +126,7 @@ def main(argv=None):
         if settings is None:
             settings = json.loads(subprocess.check_output([backend, args.n, *other, '--settings'], text=True))
         wanted = finish.relation_target(settings)
-        print(f'initial raw relation target={wanted}; filtering determines sufficiency', file=sys.stderr)
+        finish.log_message(f'initial raw relation target={wanted}; filtering determines sufficiency')
         result = subprocess.run(cmd + ['--sieve-only', '--relation-dir', str(args.relation_dir),
                                        '--tiles', str(args.max_tiles), '--relations-target', str(wanted)])
         if result.returncode or not manifest.exists():
@@ -166,5 +166,5 @@ if __name__ == '__main__':
     try:
         sys.exit(main())
     except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as error:
-        print(f'error: {error}', file=sys.stderr)
+        finish.log_message(f'error: {error}')
         sys.exit(2)

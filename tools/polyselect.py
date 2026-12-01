@@ -9,7 +9,7 @@ import sys
 import time
 import uuid
 
-from .finish import atomic_json
+from .finish import atomic_json, log_message
 
 
 def validate(poly, n):
@@ -99,7 +99,7 @@ def stage(image, work, binary, options, seconds, logfile):
     # an external deadline, and line-buffer completed candidates for recovery.
     command = cado_command(image, work, 'timeout', '--kill-after=5', seconds, 'stdbuf', '-oL', '-eL',
                            '/cado/build/buildkitsandbox/polyselect/' + binary, *options)
-    print(f'polyselect: {binary}, budget={seconds}s, log={logfile}', file=sys.stderr, flush=True)
+    log_message(f'polyselect: {binary}, budget={seconds}s, log={logfile}')
     with logfile.open('w', encoding='utf-8') as log:
         process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
         try:
@@ -209,6 +209,5 @@ def select(n, work, settings, backend, image='cado-nfs-local', threads=1, second
                     size_exit_code=size_rc, root_exit_code=root_rc,
                     wall_seconds=time.monotonic() - began)
     atomic_json(work / 'selection.json', metadata)
-    print(f'polyselect: selected MurphyE={selected["murphy_E"]:.6g}, {len(accepted)} valid candidates',
-          file=sys.stderr, flush=True)
+    log_message(f'polyselect: selected MurphyE={selected["murphy_E"]:.6g}, {len(accepted)} valid candidates')
     return work / selected['file']

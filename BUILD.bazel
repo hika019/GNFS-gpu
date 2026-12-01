@@ -95,7 +95,7 @@ cc_library(
     name = "core",
     copts = CXX17,
     srcs = ["src/cpu.cpp"],
-    hdrs = ["src/core.hpp", "src/wide.hpp", "src/limbs.hpp", "src/filter.hpp", "src/verify_pool.hpp"],
+    hdrs = ["src/core.hpp", "src/wide.hpp", "src/limbs.hpp", "src/filter.hpp", "src/verify_pool.hpp", "src/log.hpp"],
 )
 
 cc_library(

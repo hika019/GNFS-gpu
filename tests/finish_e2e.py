@@ -45,6 +45,10 @@ with tempfile.TemporaryDirectory(prefix='gnfs-handoff-') as temp:
     factors = list(map(int, record['factors']))
     assert sorted(factors) == [1000000007, 1000000009] and math.prod(factors) == n
     assert 'Linear Algebra: Starting' in result.stderr and 'Square Root: finished' in result.stderr
+    logged = (work / 'finish.log').read_text().splitlines()
+    assert logged and all(re.match(r'^\[\d{4}-\d{2}-\d{2} .*?[+-]\d{2}:\d{2}\] ', line)
+                          for line in logged)
+    assert all(line in result.stderr for line in logged)
     target = re.search(r'initial raw relation target=(\d+)', result.stderr)
     assert target and record['imported_raw_reports'] >= int(target[1])
     assert result.stderr.index('sieve-only: new relations=') < result.stderr.index('running CADO')

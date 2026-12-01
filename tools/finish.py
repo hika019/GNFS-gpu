@@ -9,6 +9,7 @@ are used. All paths passed to this tool may be absolute (recommended with Bazel)
 import argparse
 import errno
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 import gzip
 import hashlib
 import json
@@ -32,6 +33,18 @@ _FACTORS = r'(?:[0-9a-f]+(?:,[0-9a-f]+)*)?'
 _RELATION_LINE = re.compile(r'-?\d+,[1-9]\d*:' + _FACTORS + ':' + _FACTORS)
 
 
+def log_message(message, *, file=None):
+    """Timestamp human-readable logs; optionally persist the same console text."""
+    stamp = datetime.now().astimezone().isoformat(sep=' ', timespec='milliseconds')
+    lines = str(message).splitlines() or ['']
+    text = ''.join(f'[{stamp}] {line}\n' for line in lines)
+    if file is not None:
+        file.write(text)
+        file.flush()
+    sys.stderr.write(text)
+    sys.stderr.flush()
+
+
 def _replace_file(source, target, timeout=5.0):
     """Keep atomic replacement; tolerate transient Windows sharing/access errors."""
     deadline, delay = time.monotonic() + timeout, 0.01
@@ -50,9 +63,8 @@ def _replace_file(source, target, timeout=5.0):
             if remaining <= 0:
                 raise
             if not waiting:
-                print(f'waiting for Windows file access: {target} '
-                      f'(error={error.winerror}, retry up to {timeout:g}s)',
-                      file=sys.stderr, flush=True)
+                log_message(f'waiting for Windows file access: {target} '
+                      f'(error={error.winerror}, retry up to {timeout:g}s)')
                 waiting = True
             time.sleep(min(delay, remaining))
             delay = min(delay * 2, 0.25)
@@ -184,7 +196,7 @@ class FinishLock:
                     if container in running.splitlines():
                         raise RuntimeError(f'previous CADO container {container} is still running; '
                                            f'cannot take over {self.path}')
-                print(f'recovered interrupted finish: {self.path}', file=sys.stderr, flush=True)
+                log_message(f'recovered interrupted finish: {self.path}')
             atomic_json(self.path, self.state)
         except BaseException:
             self._unlock()
@@ -412,8 +424,7 @@ class ImportInventory:
                 if state['manifest'] != manifest:
                     raise ValueError('work directory belongs to a different job')
                 if legacy.exists():
-                    print(f'migrating import inventory: shards={len(state["sources"])}',
-                          file=sys.stderr, flush=True)
+                    log_message(f'migrating import inventory: shards={len(state["sources"])}')
                 # The readiness marker commits in the same transaction as all
                 # legacy records. An interrupted migration can be retried whole.
                 with self.db:
@@ -520,15 +531,14 @@ def _prepare(directory, work, job, threads, recheck_imported, verify_relations,
             f'# Total {count} reports [0.00s/r, 0.00r/sq]\n', encoding='ascii')
         inventory.commit_bundle(bundle, records)
         action = 'validated' if verify_relations else 'imported'
-        print(f'{action} raw reports={sum(r["count"] for r in records.values())} '
-              f'shards={len(records)}', file=sys.stderr, flush=True)
+        log_message(f'{action} raw reports={sum(r["count"] for r in records.values())} '
+              f'shards={len(records)}')
 
     batches = [pending[start:start + 128] for start in range(0, len(pending), 128)]
     workers = min(threads, len(batches))
     if batches:
-        print(f'preparing pending_shards={len(pending)} workers={workers} '
-              f'requested_threads={threads} verification={"full" if verify_relations else "structure"}',
-              file=sys.stderr, flush=True)
+        log_message(f'preparing pending_shards={len(pending)} workers={workers} '
+              f'requested_threads={threads} verification={"full" if verify_relations else "structure"}')
         # Workers only write isolated staging files. Only the parent commits
         # complete results and updates the inventory, in source order. On any
         # error/interruption the pool stops before staging cleanup and unlock.
@@ -550,10 +560,9 @@ def _prepare(directory, work, job, threads, recheck_imported, verify_relations,
     (work / 'relations.list').write_text(''.join('/work/' + b + '\n' for b in inventory.paths()),
                                         encoding='utf-8')
     shard_count, total, qnext = inventory.totals()
-    print(f'available raw reports={total} shards={shard_count}; unique count is determined '
-          'by CADO filtering', file=sys.stderr, flush=True)
-    print(f'prepare_seconds={time.monotonic() - began:.6f} verification_workers={workers}',
-          file=sys.stderr, flush=True)
+    log_message(f'available raw reports={total} shards={shard_count}; unique count is determined '
+          'by CADO filtering')
+    log_message(f'prepare_seconds={time.monotonic() - began:.6f} verification_workers={workers}')
     return total, qnext
 
 
@@ -593,7 +602,7 @@ def cado_command(args, job, qnext):
 
 
 def run_cado(cmd, logfile, n, lock=None):
-    print('running CADO filtering / linear algebra / sqrt', file=sys.stderr, flush=True)
+    log_message('running CADO filtering / linear algebra / sqrt')
     factors, needs_more, summary = None, False, {}
     with logfile.open('w', encoding='utf-8') as log:
         options = dict(stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -603,9 +612,9 @@ def run_cado(cmd, logfile, n, lock=None):
                 subprocess.Popen(cmd, **options))
         try:
             for line in proc.stdout:
-                log.write(line)
-                log.flush()
-                print(line, end='', file=sys.stderr, flush=True)
+                # Parse the original line below, while recording exactly the
+                # same host timestamp in the terminal and persisted CADO log.
+                log_message(line, file=log)
                 if ' -- sieving has failed' in line and 'Could not reach target' in line:
                     needs_more = True
                 m = re.search(r'Total number of relations: (\d+)', line)
@@ -757,8 +766,8 @@ def main(argv=None, native_options=()):
         image_id = subprocess.check_output(
             ['docker', 'image', 'inspect', '--format', '{{.Id}}', args.image], text=True).strip()
         wanted = relation_target(job)
-        print(f'initial raw relation target={wanted} available={total}; '
-              'filtering determines sufficiency', file=sys.stderr, flush=True)
+        log_message(f'initial raw relation target={wanted} available={total}; '
+              'filtering determines sufficiency')
         while args.gpu_binary and total < wanted:
             next_tile = next_tile_index(args.work_dir)
             if args.max_tiles and next_tile >= args.max_tiles:
@@ -780,19 +789,20 @@ def main(argv=None, native_options=()):
                     'cado_image_id': image_id, 'imported_raw_reports': total,
                     'manifest_sha256': hashlib.sha256(job['manifest'].encode()).hexdigest(),
                     'wall_seconds': time.monotonic() - started})
+                log_message('factorization completed')
                 print('factor ' + ' '.join(map(str, factors)), flush=True)
                 return 0
             if not needs_more:
                 raise RuntimeError('unexpected CADO state')
             if not args.gpu_binary:
-                print('insufficient relations after filtering; no factors found', file=sys.stderr)
+                log_message('insufficient relations after filtering; no factors found')
                 return 1
             next_tile = next_tile_index(args.work_dir)
             target = next_tile + args.tiles_per_round
             if args.max_tiles:
                 target = min(target, args.max_tiles)
             if target <= next_tile:
-                print('GPU tile budget exhausted; no factors found', file=sys.stderr)
+                log_message('GPU tile budget exhausted; no factors found')
                 return 1
             collect(args, job, target)
             previous = total
@@ -808,5 +818,5 @@ if __name__ == '__main__':
     try:
         sys.exit(main())
     except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as error:
-        print(f'error: {error}', file=sys.stderr)
+        log_message(f'error: {error}')
         sys.exit(2)

@@ -1,10 +1,12 @@
 """Native import framing, optional certificate audit, and verified CADO factors."""
 import argparse
+from datetime import datetime
 import gzip
 import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -657,6 +659,21 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual(summary['unique_relations'], 2)
         self.assertEqual(summary['excess'], -3)
         self.assertFalse(summary['product_verified'])
+
+    def test_cado_console_and_saved_log_have_identical_host_timestamps(self):
+        raw = 'Info:Linear Algebra: Starting\n\n83 97\n'
+        console = io.StringIO()
+        logfile = self.work / 'timestamped.log'
+        with self.fake_cado(raw, 0), patch('sys.stderr', console):
+            self.assertEqual(run_cado([], logfile, 8051), ([83, 97], False))
+        saved = logfile.read_text().splitlines()
+        self.assertEqual(console.getvalue().splitlines()[1:], saved)
+        for line in console.getvalue().splitlines():
+            match = re.match(r'^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}[+-]\d{2}:\d{2})\] ', line)
+            self.assertIsNotNone(match, line)
+            stamp = datetime.fromisoformat(match[1])
+            self.assertEqual(stamp.utcoffset(), stamp.astimezone().utcoffset())
+        self.assertEqual([line.split('] ', 1)[1] for line in saved], raw.splitlines())
 
 
 if __name__ == '__main__':
