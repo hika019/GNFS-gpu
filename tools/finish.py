@@ -260,9 +260,9 @@ def read_job(directory, polynomial):
     manifest = (directory / 'manifest.txt').read_text(encoding='utf-8').strip()
     match = re.fullmatch(r'GNFS0(?:29|31) (\d+) degree=(\d+) m=(\d+) Y0=(-?\d+) '
                          r'Y1=(\d+) skew_log2=(-?\d+) coefficients=([-\d,]+) '
-                         r'([\d ]+) raw-v1', manifest)
+                         r'([\d ]+) raw-v[12]', manifest)
     if not match:
-        raise ValueError('unsupported relation manifest (expected GNFS029 raw-v1)')
+        raise ValueError('unsupported relation manifest (expected GNFS029/GNFS031 raw-v1 or raw-v2)')
     n, degree, _, y0, y1, _, coefficients, settings = match.groups()
     values = list(map(int, settings.split()))
     if len(values) != (len(FIELDS) if manifest.startswith('GNFS031 ') else len(FIELDS)-4):
