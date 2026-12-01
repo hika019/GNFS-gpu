@@ -776,3 +776,132 @@ Heuristic loss found (CPU and GPU, deterministic; asserted in advanced.py), B=10
 Artifacts: out/bench/{s1,s3-rsa129}-{exact,geometric}/bench.{json,csv}, run logs, runbench.sh.
 NOT MEASURED: per-kernel GPU times, PCIe timing (Nsight), filter excess / matrix size / nnz,
   checkpoint/resume overhead, NVRTC cold-cache start, Linux, other GPUs.
+
+MEM-07 / Issue #19: host factor-base and CPU entry memory (2026-12-01, Windows only)
+Base 43ec2b639781da4441f3ae21d154d14fdeda7bd6 + dirty working tree; branch arch/19-fb-host-ram.
+Environment: Windows-11-10.0.26300-SP0, Intel(R) Core(TM) i9-10900KF CPU @ 3.70GHz, 20 threads, 34256621568 B physical RAM;
+  RTX 4090, driver 617.42, Bazel 8.5.0, Bazel-pinned LLVM/Python 3.12.13/NVRTC 13.0.2.
+No commits, pushes, GitHub writes, new CLI flags, diagnostic env vars or dependencies.
+Original checkout binary was run first (parallel FB case). Baseline below uses the
+original factorbase/entries/cache code with ONLY the ordered-hash log added.
+All recorded before/after children use the same copied executable path. Source snapshots
+and exact binaries are in out/mem07/main-{original,before,release}.cpp and gnfs_*-*.exe.
+Early before-6m/before-38m runs through a stale Bazel convenience link are EXCLUDED;
+reported binaries were copied from the resolved `bazel info bazel-bin` output.
+VRChat and ordinary desktop GPU clients remained active (about 22-33% observed GPU use).
+No concurrent agent-started tests/benchmarks during any measurement. Host timings drifted;
+these are observed timings, not evidence of an idle-machine speedup/no-regression.
+CPU: NVRTC unused. GPU reference: GNFS_NVRTC_CACHE=absolute out/mem07/nvrtc-cache,
+one unmeasured warm-up per binary; cached file size/mtime unchanged during measured runs.
+GNFS_PROFILE and GNFS_GEOMETRIC_DEDUP unset. Three fresh-relation-dir runs per scenario.
+Peak RSS here = Windows kernel PeakWorkingSetSize for the child, read by //:bench.
+MB below = 1,000,000 bytes. All values are median [min,max], n=3.
+FB seconds is the existing factor base seconds= field (before hashing); process wall includes hashing.
+
+Scenario / metric                         Before                          After
+CPU one tile, B=6M
+  peak working set MB              47.669 [47.301,47.735]          47.387 [47.346,47.628]
+  factor base seconds              1.146 [1.124,1.157]             1.180 [1.175,1.189]
+  process wall seconds             2.725 [2.725,2.749]             2.758 [2.752,2.832]
+  native sieve wall seconds        1.520 [1.512,1.531]             1.533 [1.498,1.535]
+CPU one tile, B=38M
+  peak working set MB              230.535 [230.441,231.342]       231.408 [231.240,231.547]
+  factor base seconds              6.360 [5.674,7.007]             7.684 [7.258,8.230]
+  process wall seconds             14.711 [14.269,15.460]          18.366 [16.782,20.806]
+  native sieve wall seconds        8.337 [8.231,8.477]             9.954 [8.974,13.338]
+FB only, B=6M
+  peak working set MB              46.821 [46.805,46.907]          27.894 [27.546,28.537]
+  factor base seconds              1.153 [1.116,1.195]             1.591 [1.509,2.539]
+  process wall seconds             1.223 [1.176,1.310]             1.659 [1.581,2.748]
+  native sieve wall seconds        0.009 [0.001,0.009]             0.000 [0.000,0.000]
+FB only, B=38M
+  peak working set MB              205.226 [205.001,205.304]       118.678 [118.530,119.919]
+  factor base seconds              5.778 [5.609,5.872]             7.951 [7.879,8.337]
+  process wall seconds             5.895 [5.722,5.983]             8.095 [8.020,8.478]
+  native sieve wall seconds        0.009 [0.000,0.010]             0.000 [0.000,0.000]
+CPU q>B, B=6M
+  peak working set MB              53.633 [53.535,53.641]          47.219 [46.895,47.604]
+  factor base seconds              1.515 [1.441,1.621]             1.575 [1.542,1.622]
+  process wall seconds             3.391 [3.320,3.513]             3.573 [3.410,3.576]
+  native sieve wall seconds        1.735 [1.707,1.766]             1.795 [1.767,1.832]
+GPU S3, loaded reference
+  peak working set MB              167.862 [167.694,167.977]       167.727 [166.818,168.280]
+  factor base seconds              1.164 [1.153,1.238]             1.210 [1.207,1.285]
+  process wall seconds             3.380 [3.347,3.510]             3.454 [3.422,3.529]
+  native sieve wall seconds        2.101 [2.055,2.162]             2.125 [2.075,2.132]
+
+Auxiliary FB-only runs use q-min=q-max=1000000 (composite), hence zero tiles/entries.
+They isolate setup peak: final FB-only peak falls about 40% (6M) / 42% (38M).
+The requested one-tile CPU runs allocate both Entry sides (32 B/Entry), which dominate
+whole-process peak; that peak is essentially unchanged. q>B peak falls about 12%.
+Choice: retain global stable_sort and free each segment vector with empty-vector swap
+immediately after its insertion. No segment capacity survives into either stable_sort.
+This measured reduction was sufficient without introducing a k-way merge.
+The concatenation has the identical segment index order and identical within-segment
+positions; insertion copies each Root unchanged. Both stable_sort calls and comparator
+are unchanged, hence equal-modulus order is identical. CPU entries traverse fb[1], then
+extra, exactly the old extended concatenation, even with overlapping power moduli.
+GPU extra generation/storage/submission is unchanged. Cache inspection found no leak:
+current-q cache has at most degree roots; clear on q change leaves old entries only
+in bounded live Work objects. Their destruction releases the final shared_ptr.
+
+Ordered FNV-1a (uint64, p/mod/r/projective uint32 little-endian, all roots in order):
+  Input / B / power                    fb_hash0          fb_hash1          before=after
+  degree3 N=100160063 /300k /300k               252b82342eacb3a5  9ebc3def2db5a266  MATCH
+  degree6 N=100160063 /300k /1M                 67e7f903ef317108  38768d9899bf5f3e  MATCH
+  nonmonic cubic N=10763 /300k /1M              6439063742c38d0c  1f3039dc53901892  MATCH
+  degree3 N=1000000016000000063 /1k /100k       3599b1b385b4b309  577f04574175789d  MATCH
+  same N /1k /2M (q^2 extras)                   cdedfb476cc059bd  8875797dc8bd1cc7  MATCH
+  RSA129 degree5 /6000000 /6000000: c701d48fa659f179  fc557f9bf4d70d00  MATCH (all repeats)
+    roots 413312 + 412832; sizeof(Root)=16; theoretical FB bytes
+    6612992 + 6605312 = 13218304.
+  RSA129 degree5 /38000000 /38000000: ff3652e294a53ad8  cc372978464246dc  MATCH (all repeats)
+    roots 2319910 + 2318118; sizeof(Root)=16; theoretical FB bytes
+    37118560 + 37089888 = 74208448.
+tests/advanced.py pins the original parallel-case hashes, alongside its independent
+prime-power count. Additional old/new CPU identity cases compare headers and every
+relation/factor line in order for q-range and fixed-q, including q^2 extras; all match.
+Only the inherently variable runtime footer is excluded there. Benchmark shard checks
+also preserve footer report counts while excluding runtime per relation.
+Nonmonic projective input: Y0=-13,Y1=2,c=[-5,3,-1,5],skew=1 (p=2 rational/p=5 algebraic).
+Identity exact commands and ordered shard SHA-256: out/mem07/identity-{before,after}/summary.json.
+
+S3: 220 tiles; 32460 raw / 32437 distinct in all six runs.
+  distinct-key SHA-256 f18c9a698a58812cd1bd7e943a04c4c740e16f988e7768221267c1af0d279a1d
+  Ordered raw shards/headers/counts also match (runtime footer field excluded).
+  This is a loaded reference; the requested idle-GPU no-regression check is NOT VERIFIED.
+
+Exact benchmark commands (PowerShell; outer wrapper and child suffixes below):
+$N = '114381625757888867669235779976146612010218296721242362562561842935706935245733897830597123563958705058989075147599290026879543541'
+$common = @($N,'--poly-file','polys/rsa129.poly','--lp','268435456','--k','2')
+For each named before/after pair above, copy gnfs_native-before.exe / gnfs_native-after.exe
+to out/mem07/gnfs_native-measured.exe, then run (the manifest stores fully expanded argv):
+  C:/bazel/bazel.exe run //:bench -- --out out/mem07/<scenario-folder> --runs 3 --label '<stage>;CPU;NVRTC-unused' -- out/mem07/gnfs_native-measured.exe @common <suffix>
+  CPU 6M: --B 6000000 --cpu --width 256 --height 32 --q-min 1000000 --q-max 1000100 --tiles 1 --relation-dir {rels}
+  CPU 38M: --B 38000000 --cpu --width 256 --height 32 --q-min 1000000 --q-max 1000100 --tiles 1 --relation-dir {rels}
+  FB-only 6M/38M: same CPU suffix with --q-max 1000000 (both bounds composite).
+  Extra-q: --B 6000000 --cpu --width 256 --height 32 --q-min 6000000 --q-max 6000100 --tiles 1 --relation-dir {rels}
+  S3: --B 6000000 --width 8192 --height 4096 --q-min 1000000 --q-max 1003000 --tiles 0 --relation-dir {rels}
+  S3 label '<stage>;warm-NVRTC;loaded-reference-VRChat'; one warm-up with --tiles 1 before each 3-run set.
+Reproduction harness: out/mem07/measure.py; data in each scenario/bench.{json,csv} and run-*/stderr.log.
+
+Tests (all executed fresh; --local_test_jobs=1, --nocache_test_results):
+  PASS C:/bazel/bazel.exe test //:unit //:wide_unit //:cpu_e2e //:advanced_unit //:advanced_cpu //:finish_unit //:polyselect_unit //:progress_e2e //:nvrtc_smoke //:bench_unit //:msieve_smoke --test_output=errors --local_test_jobs=1 --nocache_test_results
+  PASS C:/bazel/bazel.exe test //:scale_cpu --test_output=errors --local_test_jobs=1 --nocache_test_results
+  PASS C:/bazel/bazel.exe test //:advanced_gpu //:gpu_e2e --test_output=errors --local_test_jobs=1 --nocache_test_results --test_env=GNFS_NVRTC_CACHE=C:\Users\hikar\develop\GNFS-gpu\out\mem07\nvrtc-cache
+Test output: out/mem07/tests-{required,scale,gpu}.log. No Linux tests attempted.
+NOT MEASURED/VERIFIED: idle-GPU performance/no-regression (VRChat remained active),
+  USS/private-memory peak, actual allocator capacity telemetry / stable_sort workspace bytes,
+  per-kernel timing/PCIe profiling, cold NVRTC startup performance, other GPUs, Linux.
+Binary SHA-256:
+  gnfs_native-before.exe cfadd22f54f8a9bdcbf9f1f783463945a8f4e662f3db3b116cbe74c385726884
+  gnfs_native-release.exe a600909e73baad801553d326ec83dcd272645ca666716bef2eee4ad98aa88d18
+  gnfs_native-after.exe 8ac8fcca6e776a7dbbfbdc23377e6bdf7432ca8530774cb0087f94be4d0c9ada
+
+2026-12-01 JST: #19 FB setup time re-check (Claude Code review)
+The setup-time increase above was measured while other CPU/GPU work was running, so it was re-measured.
+Binaries: before = gnfs_cpu built from master 43ec2b6, after = gnfs_cpu from this working tree.
+Command (RSA-129 poly, FB only): <N> --cpu --poly-file polys/rsa129.poly --B 38000000 --lp 268435456 --k 2
+  --width 256 --height 32 --q-min 1000000 --q-max 1000000, alternating before/after, 5 runs each.
+"factor base ... seconds=": before median 5.606 [5.482, 5.814], after median 5.735 [5.190, 5.831].
+The ranges overlap completely; no setup-time regression is shown. Not a controlled idle-machine benchmark.
