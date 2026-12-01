@@ -642,3 +642,77 @@ Actual --prepare-only --verify-relations imports all2 reports/3 native tiles
 in0.047s. The coordinates also match the2 reports in the first saved Cognition
 100-q interval; this is a relation-set observation, not an exhaustive-area or
 timing-equivalence claim. Final git diff --check passes.
+
+2026-12-01 JST: native GPU cofactorization through the full 128-bit boundary
+Added shared two-word host/device Montgomery arithmetic with explicit 129th-bit
+addition and 257th-bit reduction carries. CPU reference capacity is also128bits.
+GPU probable-prime screening, projective ECM and cooperative Brent now handle
+65..128-bit residuals by default. Each published factor still fits uint64 and
+passes deterministic primality and both exact norm-product checks on the host.
+Side-specific MFB bounds are applied before splitting on GPU and CPU; explicit
+MFB128 means <=2^128-1, with no overflow/truncation. Original norms may be wider.
+LPB remains<=63, MFB<=128; existing job defaults109/120 are retained.
+
+Both sides first get a small ECM/Brent search; an unresolved cheap search remains
+pending for the full GPU search. Only proper prime/policy rejection or exhaustion
+of the final bounded search discards a candidate. This remains heuristic relation
+recovery, not an exhaustive factorization guarantee. Published certificates are
+exact. GNFS_GPU_WIDE_COFACTOR=0 is an explicit CPU-reference diagnostic, not an
+automatic fallback for65..128-bit residuals. The old64-bit fallback is retained.
+
+GPU arithmetic:10080 independent Boost comparisons, including full-range random
+odd moduli,2^128-1 and carry-heavy operands. Product/add/subtract, roundtrip,
+division/remainder,GCD and modular inverse agree on host and GPU. Production GPU
+factor kernels recover known four-prime residuals of65,66,79,95,96,97,111,120,
+121,127,128bits with ECM enabled and with ECM disabled (Brent). An intentionally
+empty cheap search preserves pending work. Mersenne127 is rejected as oversized
+prime;129-bit input is explicitly detected instead of truncated. The native
+same-tile regression now uses a genuine128-bit four-prime residual and asserts
+cpu_cofactor_sides=0. Exact Python norm/primality checks and resume still pass.
+
+Actual280-digit benchmark: same saved polynomial, q/root/area, LPB38/39,
+MFB109/120,k4,B38M,16384x8192,3 tiles, RTX4090,20 logical CPUs, warm NVRTC cache.
+One CPU-reference run vs one final GPU run; no concurrent GPU benchmarks.
+                            CPU cofactor        GPU128 final
+Internal wall seconds          28.6822             22.4030
+Host check/save seconds         28.1013              0.007398
+FB setup seconds                7.65139             7.67953
+Reports                         2                  2
+CPU cofactor sides              16025               0
+Final wall ratio1.28x (~22% shorter); excludes FB creation, process startup,
+metadata probe and Bazel. Backend_seconds are sums of overlapping task latencies,
+not total elapsed kernel time. All four old/new reference/initial-GPU/final-GPU
+report sets match exactly; independent Python fully rechecks each certificate.
+Only3 tiles/2 reports: not a full280-digit factorization or proof of an advantage
+over Cognition. Initial GPU trial was23.0861s before adding the cheap-both-sides
+pass. Test results/logs: out/gpu128-{first,tests,factor-tests,cheap-tests}.log,
+out/native-cpu128-reference.log, out/native-gpu128-staged.log,
+out/gpu128-proof.json. Linux and physical multi-GPU execution were not tested.
+
+Final regression PASS9 targets: unit0.6s,wide_unit0.4s,advanced_unit1.0s,
+nvrtc_smoke14.0s,finish_unit12.3s,polyselect_unit8.5s,gpu128_unit0.6s,
+native_wide_e2e8.1s(cached from final-kernel run),cognition_e2e43.8s.
+The end-to-end test uses native GPU collection and Cognition postprocessing to
+recover1000000007*1000000009, with strict import checks. Full log:
+out/gpu128-final-tests.log. Generated device source is reproducible and
+git diff --check passes.
+
+2026-12-01 JST: default residual cap128 for every input size
+Options and fresh public/native jobs now default both MFBs to128. Large-input
+metadata selects LPB only; it no longer overwrites MFB with109/120. Explicit
+MFB options and saved resume profiles retain precedence. The effective bound
+is min(2^mfb-1,side_lp^k). Presieve margins and64-bit classification also honor
+both constraints, so raising the default cap does not inflate small-input work.
+Host worker granularity, Python initial raw targets and CADO handoff use the
+effective width. RSA100/129 retain their two-LP policies and bulk raw target;
+large four-LP profiles retain the bounded-bootstrap/filtering policy.
+
+PASS6 targets: unit0.5s,finish_unit12.3s,polyselect_unit6.9s,gpu128_unit16.1s,
+native_wide_e2e8.0s,cognition_e2e49.4s. Regression checks native default128 for
+100/129/200-digit inputs, explicit overrides, unchanged small-job score margin
+and raw target, effective CADO MFB, old-profile resume, and recovery of a genuine
+128-bit four-prime residual without explicit --mfb flags or CPU cofactor work.
+End-to-end native GPU collection -> CADO -> verified factors still passes.
+These setting checks do not claim full RSA100/129/200 factorization runs.
+Log:out/default128-tests.log. Prior28.68/22.40s benchmark used MFB109/120;
+it is not a performance measurement of the newly enlarged default128 bounds.

@@ -659,8 +659,8 @@ def cado_command(args, job, qnext):
            'tasks.sieve.rels_wanted=1', f'tasks.qmin={qnext}',
            f'tasks.lim0={job["B"]}', f'tasks.lim1={job["B"]}',
            f'tasks.lpb0={job.get("lpb0") or lpb}', f'tasks.lpb1={job.get("lpb1") or lpb}',
-           f'tasks.sieve.mfb0={job.get("mfb0") or lpb * job["k"]}',
-           f'tasks.sieve.mfb1={job.get("mfb1") or lpb * job["k"]}',
+           f'tasks.sieve.mfb0={cofactor_bits(job, 0) if job.get("mfb0") else lpb * job["k"]}',
+           f'tasks.sieve.mfb1={cofactor_bits(job, 1) if job.get("mfb1") else lpb * job["k"]}',
            'tasks.filter.add_ratio=0.10']
     if getattr(args, 'cado_backend', 'cpu') == 'cognition':
         cmd += ['tasks.linalg.bwc.execpath=/usr/local/bin',
@@ -737,9 +737,19 @@ def run_cado(cmd, logfile, n, lock=None):
     raise RuntimeError(f'CADO exited {rc} without verified factors; see {logfile}')
 
 
+def cofactor_bits(job, side):
+    """Effective residual width under both the MFB and factor-count policies."""
+    lp = (1 << job[f'lpb{side}']) if job.get(f'lpb{side}') else job['lp']
+    bound = lp ** job['k']
+    mfb = job.get(f'mfb{side}', 0)
+    if mfb:
+        bound = min(bound, (1 << mfb) - 1)
+    return bound.bit_length()
+
+
 def relation_target(job):
     """Starting raw budget, not a guarantee of enough independent relations."""
-    if max(job.get('mfb0', 0), job.get('mfb1', 0)) > 64:
+    if max(cofactor_bits(job, side) for side in (0, 1)) > 64:
         return 0  # Wide profiles need measured filtering, not an extrapolated 27-billion budget.
     lp = job['lp']
     return math.ceil(0.83 * 0.81 * 2 * lp / math.log(lp))

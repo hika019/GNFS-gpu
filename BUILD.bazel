@@ -45,6 +45,15 @@ py_binary(
 
 alias(name = "finish", actual = ":gnfs")
 
+cc_test(
+    name = "gpu128_unit",
+    srcs = ["tests/gpu128.cpp"],
+    copts = ["-std=c++17", "-UNDEBUG"],
+    deps = [":gpu_kernels", "@boost.multiprecision"],
+    tags = ["manual", "requires-gpu", "no-remote-exec", "no-cache"],
+    timeout = "long",
+)
+
 py_test(
     name = "native_wide_e2e",
     srcs = ["tests/native_wide.py"],
@@ -130,13 +139,13 @@ cc_library(
     name = "core",
     copts = CXX17,
     srcs = ["src/cpu.cpp"],
-    hdrs = ["src/core.hpp", "src/wide.hpp", "src/limbs.hpp", "src/filter.hpp", "src/verify_pool.hpp", "src/cofactor128.hpp", "src/log.hpp"],
+    hdrs = ["src/core.hpp", "src/wide.hpp", "src/limbs.hpp", "src/filter.hpp", "src/verify_pool.hpp", "src/cofactor128.hpp", "src/word128.hpp", "src/log.hpp"],
 )
 
 cc_library(
     name = "gpu_kernels",
     srcs = ["src/gpu.cpp"],
-    hdrs = ["src/driver.hpp", "src/device_source.hpp"],
+    hdrs = ["src/driver.hpp", "src/device_source.hpp", "src/cofactor_device.cuh"],
     copts = CXX17,
     deps = [":core"],
     data = ["@nvrtc13//:runtime"],

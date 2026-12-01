@@ -662,7 +662,7 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual(args.poly_file.read_bytes(), source.read_bytes())
         self.assertEqual({flag: int(opts[opts.index(flag)+1]) for flag in
                           ('--lpb0','--lpb1','--mfb0','--mfb1','--k')},
-                         {'--lpb0':38,'--lpb1':39,'--mfb0':109,'--mfb1':120,'--k':4})
+                         {'--lpb0':38,'--lpb1':39,'--mfb0':128,'--mfb1':128,'--k':4})
         saved = dict(self.job, lp=1<<39, k=4, lpb0=38, lpb1=39, mfb0=109, mfb1=120)
         args.relation_dir.mkdir()
         manifest = (f'GNFS031 {n} degree=3 m=5388 Y0=-13 Y1=2 skew_log2=0 '
@@ -686,6 +686,33 @@ class HandoffTest(unittest.TestCase):
         cmd = cado_command(cargs, restored, 751)
         for value in ('tasks.lpb0=38','tasks.lpb1=39','tasks.sieve.mfb0=109','tasks.sieve.mfb1=120'):
             self.assertIn(value,cmd)
+
+    def test_default128_keeps_small_jobs_bounded_and_bulk_collection(self):
+        small = dict(self.job, lp=1<<25, k=2, mfb0=128, mfb1=128)
+        legacy = dict(small, mfb0=0, mfb1=0)
+        self.assertEqual(finish.relation_target(small), finish.relation_target(legacy))
+        self.assertGreater(finish.relation_target(small), 0)
+        self.assertEqual(finish.cofactor_bits(small, 0), 51)
+        args = argparse.Namespace(work_dir=self.work, image='cado-nfs-local', threads=2,
+                                  gpu_binary=Path('native'), filter_only=False)
+        cmd = cado_command(args, small, 751)
+        self.assertIn('tasks.sieve.mfb0=51', cmd)
+        self.assertIn('tasks.sieve.mfb1=51', cmd)
+        wide = dict(small, lp=1<<39, lpb0=38, lpb1=39, k=4)
+        self.assertEqual(finish.cofactor_bits(wide, 0), 128)
+        self.assertEqual(finish.relation_target(wide), 0)
+
+    def test_native_large_explicit_mfb_overrides_default128(self):
+        n = str(10**200+3)
+        source = self.root / 'explicit.poly'
+        source.write_text(self.poly.read_text().replace('10763', n))
+        args, other, base = cli.parse_args([n, '--relation-dir', str(self.rels),
+                                           '--poly-file', str(source), '--sieve-only',
+                                           '--mfb0', '99', '--mfb1', '108'])
+        with patch('tools.gnfs.polyselect.parameters', return_value={'values': {'tasks.lpb0':'35','tasks.lpb1':'36'}}):
+            opts = cli.configure_large(args, other, 'unused', base)
+        self.assertEqual({flag:int(opts[opts.index(flag)+1]) for flag in ('--mfb0','--mfb1','--k')},
+                         {'--mfb0':99,'--mfb1':108,'--k':3})
 
     def test_no_cpu_work_in_gpu_or_filter_only_mode(self):
         args = argparse.Namespace(work_dir=self.work, image='cado-nfs-local', threads=2,

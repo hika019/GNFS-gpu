@@ -212,7 +212,7 @@ extern "C" __global__ void trial_hits(V nc,V L,const V* norms,int side,const V* 
 extern "C" __global__ void slots_csr(V nc,V stride,const U* cnt,const U* off,const V* slots,V* primes,V* overflow){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc)return;U c=cnt[i];if(c>stride){atomicExch(overflow,1u);return;}for(U z=0;z<c;z++)primes[off[i]+z]=slots[U(i)*stride+z];}
 extern "C" __global__ void wide_strip_csr(V L,V nc,V* residuals,int side,const U* off,const V* primes){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc)return;V* n=residuals+(U(i)*2+side)*L;
  for(U j=off[i];j<off[i+1];j++){V p=primes[j];U m=~U(0)/p;V len=wlen(n,L);while(!brem(n,p,m,len)){bdiv(n,p,m,len);len=wlen(n,len);}}}
-extern "C" __global__ void wide_filter(V nc,V L,const V* res,const V* bound,V* mark){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<nc)mark[i]=wcmp(res+U(i)*2*L,bound,L)<=0&&wcmp(res+(U(i)*2+1)*L,bound,L)<=0;}
+extern "C" __global__ void wide_filter(V nc,V L,const V* res,const V* bound,V* mark){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<nc)mark[i]=wcmp(res+U(i)*2*L,bound,L)<=0&&wcmp(res+(U(i)*2+1)*L,bound+L,L)<=0;}
 extern "C" __global__ void wide_output(V nc,V L,const V* mark,const V* off,const Candidate* cs,const V* res,Candidate* out,V* outres){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc||!mark[i])return;V k=off[i];out[k]=cs[i];wcopy(outres+U(k)*2*L,res+U(i)*2*L,2*L);}
 
 // Keep only the resieve certificates of surviving candidates; CSR order within a row
@@ -227,9 +227,11 @@ extern "C" __global__ void hit_compact(V nc,const V* mark,const V* off,const U* 
 // Status: count of factors, UINT32_MAX (host decides), UINT32_MAX-1 (rejected; set
 // also for a side skipped because the other side was rejected), COF_PENDING (internal).
 #define COF_PENDING (UINT32_MAX-2)
+#define COF_WIDE_PENDING (UINT32_MAX-3)
+#define COF_ARITH_ERROR (UINT32_MAX-5)
 __device__ inline bool cof_load(const V* residuals,V L,V i,U& n){const V* r=residuals+U(i)*L;for(V j=2;j<L;j++)if(r[j])return false;n=r[0];if(L>1)n|=U(r[1])<<32;return true;}
 __device__ inline void cof_store(Side& s,V i,V stride,V* status,U* factors){if(s.status==2){status[i]=UINT32_MAX-1;return;}if(s.status!=1||s.size>stride){status[i]=UINT32_MAX;return;}status[i]=s.size;for(V j=0;j<s.size;j++)factors[U(i)*stride+j]=s.factors[j];}
-extern "C" __global__ void cof_quick(V nc,V L,const V* residuals,Options o,V stride,V* status,U* factors){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=2*nc)return;U n;if(!cof_load(residuals,L,i,n)){status[i]=UINT32_MAX;return;}o=side_options(o,i%2);Side s{};s.rem=n;classify(s,o);if(!s.status){status[i]=COF_PENDING;return;}cof_store(s,i,stride,status,factors);}
+extern "C" __global__ void cof_quick(V nc,V L,const V* residuals,Options o,V stride,V* status,U* factors){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=2*nc)return;U n;if(!cof_load(residuals,L,i,n)){status[i]=COF_WIDE_PENDING;return;}o=side_options(o,i%2);Side s{};s.rem=n;classify(s,o);if(!s.status){status[i]=COF_PENDING;return;}cof_store(s,i,stride,status,factors);}
 // Collect every pending side whose other side was not rejected by cof_quick.
 // List order is atomic order; each job's result depends only on its own seed.
 extern "C" __global__ void cof_select(V jobs,const V* status,V* list,V* count){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=jobs)return;if(status[i]==COF_PENDING&&status[i^1]!=UINT32_MAX-1)list[atomicAdd(count,1u)]=i;}
@@ -269,7 +271,7 @@ extern "C" __global__ void cof_prune_hits(V nc,V* mark,const V* off,const V* sta
 extern "C" __global__ void cof_finish(V n,V* status){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n&&status[i]==COF_PENDING)status[i]=UINT32_MAX-1;}
 extern "C" __global__ void wide_cofactor(V nc,V L,const V* residuals,const Candidate* cs,Options o,V stride,V* status,U* factors){
  V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=2*nc)return;const V* r=residuals+U(i)*L;
- for(V j=2;j<L;j++)if(r[j]){status[i]=UINT32_MAX;return;}
+ for(V j=2;j<L;j++)if(r[j]){status[i]=COF_WIDE_PENDING;return;}
  U n=r[0];if(L>1)n|=U(r[1])<<32;
  o=side_options(o,i%2);Side s{};s.rem=n;classify(s,o);U seed=U(cs[i/2].pos)+31*(i%2)+1;
  if(!s.status)split_stage(s,o,false,seed);if(!s.status)split_stage(s,o,true,seed);

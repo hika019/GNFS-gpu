@@ -218,14 +218,37 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
  Dev<V> m(nc+1),o2(nc+1);m.zero();K(wide_filter,nc,nc,L,res.p,bd.p,m.p);scan<V>(m.p,o2.p,nc+1);V no=o2.get(nc);driver().count("filtered",no);b.rejected=nc-no;if(!no)return b;
  Dev<Candidate> out(no);Dev<V> ores(size_t(no)*2*L);K(wide_output,nc,nc,L,m.p,o2.p,cs.p,res.p,out.p,ores.p);cs.release();res.release();bd.release();
  // Residuals are bounded by lp^k, independent of the original N size. Residuals
- // fitting uint64 run on the GPU; wider sides remain exact CPU fallback.
+ // through 128 bits run on the GPU; the host checks every published certificate.
  b.factor_stride=std::min<V>(o.k,64);Dev<V> statuses(size_t(no)*2);Dev<U> fac(size_t(no)*2*b.factor_stride);fac.zero();
  // Audit mode keeps the unstaged kernel: the host re-checks every GPU rejection.
- if(o.audit)K(wide_cofactor,U(no)*2,no,L,ores.p,out.p,o,b.factor_stride,statuses.p,fac.p);
- else{K(cof_quick,U(no)*2,no,L,ores.p,o,b.factor_stride,statuses.p,fac.p);Dev<V> list(size_t(no)*2),count(1);
+ bool use_wide=env_v("GNFS_GPU_WIDE_COFACTOR",1)!=0;
+ if(o.audit){K(wide_cofactor,U(no)*2,no,L,ores.p,out.p,o,b.factor_stride,statuses.p,fac.p);if(use_wide)K(cof_wide_quick,U(no)*2,no,L,ores.p,statuses.p);}
+ else{K(cof_quick,U(no)*2,no,L,ores.p,o,b.factor_stride,statuses.p,fac.p);if(use_wide)K(cof_wide_quick,U(no)*2,no,L,ores.p,statuses.p);Dev<V> list(size_t(no)*2),count(1);
   count.zero();K(cof_select,U(no)*2,V(no*2),statuses.p,list.p,count.p);V m=count.get(0);driver().count("pending",m);
   if(m)driver().launch("cof_coop",m,coop_threads(m),list.p,count.p,L,ores.p,out.p,o,b.factor_stride,statuses.p,fac.p);
   K(cof_finish,U(no)*2,V(no*2),statuses.p);}
+ if(use_wide){
+  Dev<V> list(no),count(1);
+  // Cheap work on BOTH sides can expose an oversized prime before spending a
+  // full search on its partner. Unresolved cheap searches stay pending; only
+  // proved policy failures or the final bounded search may reject a candidate.
+  for(V pass=0;pass<2;pass++){
+   Options stage=o;V partial=pass==0;
+   if(partial){stage.curves=std::min<V>(o.curves,2);stage.ecm_b1=std::min<V>(o.ecm_b1,100);stage.ecm_b2=0;stage.rho=std::min<V>(o.rho,2048);}
+   std::unique_ptr<Dev<U>> powers,primes2;V npowers=0,nprimes2=0;
+   for(V side=0;side<2;side++){
+    count.zero();K(cof_wide_select,no,no,side,statuses.p,list.p,count.p);V nwide=count.get(0);driver().count(partial?(side?"wide_cheap1":"wide_cheap0"):(side?"wide_pending1":"wide_pending0"),nwide);
+    if(nwide){
+     if(!powers){std::vector<U> p1,p2;for(U p=2;p<=std::max(stage.ecm_b1,stage.ecm_b2);p++)if(prime(p)){
+       if(p<=stage.ecm_b1){U k=p;while(k<=stage.ecm_b1/p)k*=p;p1.push_back(k);}else if(p<=stage.ecm_b2)p2.push_back(p);}
+      npowers=V(p1.size());nprimes2=V(p2.size());powers=std::make_unique<Dev<U>>(p1.size());primes2=std::make_unique<Dev<U>>(p2.size());
+      if(npowers)powers->upload(p1.data());if(nprimes2)primes2->upload(p2.data());}
+     driver().launch("cof_wide_split",nwide,32,list.p,count.p,L,ores.p,out.p,stage,b.factor_stride,statuses.p,fac.p,powers->p,npowers,primes2->p,nprimes2,partial);
+    }
+    K(cof_wide_skip,U(no)*2,V(no*2),statuses.p);
+   }
+  }
+ }else K(cof_wide_cpu,U(no)*2,V(no*2),statuses.p);
  // Certificates are needed only when both cofactor sides can survive. Keep all
  // candidates/statuses for diagnostics; audit mode retains every certificate.
  if(!o.audit)K(cof_prune_hits,nc,nc,m.p,o2.p,statuses.p);

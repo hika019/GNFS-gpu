@@ -129,7 +129,7 @@ def configure_large(args, options, backend, base):
         bounds = {}
         for side in (0, 1):
             for flag, key, default in ((f'--lpb{side}', f'tasks.lpb{side}', 39),
-                                        (f'--mfb{side}', f'tasks.sieve.mfb{side}', 120)):
+                                        (f'--mfb{side}', None, 128)):
                 if flag not in options:
                     value = int(values.get(key, default))
                     options += [flag, str(value)]

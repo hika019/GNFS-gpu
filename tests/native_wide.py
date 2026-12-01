@@ -2,6 +2,7 @@
 import argparse
 import json
 import math
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -32,17 +33,22 @@ def prime(n):
 def next_prime(n):
     while not prime(n):n+=1
     return n
+for digits in (100,129,200):
+    settings=subprocess.run([binary(a.cpu),str(10**(digits-1)+3),'--settings'],capture_output=True,text=True,check=True)
+    values=json.loads(settings.stdout)
+    assert (values['mfb0'],values['mfb1'])==(128,128)
+    assert values['k']==(2 if digits<=150 else 4)
 settings=subprocess.run([binary(a.cpu),str(10**200+3),'--settings','--lpb0','35','--lpb1','36',
                          '--mfb0','99','--mfb1','108','--k','3'],capture_output=True,text=True,check=True)
 assert json.loads(settings.stdout)['lp']==1<<36
 with tempfile.TemporaryDirectory(prefix='native-wide-') as temp:
     root=Path(temp);n=10763
-    small=[next_prime((1<<27)+offset) for offset in (1,1000,2000)]
+    small=[next_prime((1<<31)+offset) for offset in (1,1000,2000)]
     residue=(-9*pow(math.prod(small),-1,n))%n
-    q=(1<<36)+((residue-(1<<36))%n)
+    q=(1<<34)+((residue-(1<<34))%n)
     while not prime(q):q+=n
     expected=sorted([*small,q]);cofactor=math.prod(expected)
-    assert 110<cofactor.bit_length()<=120 and max(expected).bit_length()>32
+    assert cofactor.bit_length()==128 and max(expected).bit_length()>32
     poly=root/'test.poly'
     poly.write_text(f'n: {n}\nY0: {cofactor-4}\nY1: 2\nc0: -5\nc1: 3\nc2: -1\nc3: 5\n')
     common=[str(n),'--poly-file',str(poly),'--B','100','--width','8','--height','1',
@@ -51,10 +57,12 @@ with tempfile.TemporaryDirectory(prefix='native-wide-') as temp:
     for name,path,cpu in (('cpu',a.cpu,True),('gpu',a.gpu,False)):
         directory=root/name
         cmd=[binary(path),*common,'--relation-dir',str(directory),
-             '--lpb0','39','--lpb1','39','--mfb0','120','--mfb1','120','--k','4']
+             '--lpb0','39','--lpb1','39','--k','4']
         if cpu:cmd+=['--cpu']
         result=subprocess.run(cmd,capture_output=True,text=True,timeout=180)
         print(result.stderr);assert result.returncode==0,result.stderr
+        if not cpu:
+            assert re.search(r'cpu_cofactor_sides=0\b',result.stderr), result.stderr
         shard=directory/'tile-0.rels';before=shard.read_bytes(),shard.stat().st_mtime_ns
         rows=[s for s in shard.read_text().splitlines() if not s.startswith('#')]
         assert target in rows,(target,rows)

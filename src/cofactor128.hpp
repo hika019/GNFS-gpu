@@ -8,16 +8,16 @@ namespace gnfs {
 using C128=boost::multiprecision::uint128_t;
 using C256=boost::multiprecision::uint256_t;
 inline C128 cgcd(C128 a,C128 b){while(b){C128 t=a%b;a=b;b=t;}return a;}
-// Restrict n to 120 bits: t + m*n fits uint256 without a lost carry.
+// Full 128-bit odd moduli; preserve the 257th bit of Montgomery reduction.
 // No division is performed by the inner Montgomery multiply.
 struct Mont128 {
  C128 n,neg_inv,one,r2;
  explicit Mont128(C128 value):n(value){
-  if(n<3||!(n&1)||n>=(C128(1)<<120))throw std::invalid_argument("Mont128 requires an odd 3..120-bit modulus");
+  if(n<3||!(n&1))throw std::invalid_argument("Mont128 requires an odd 3..128-bit modulus");
   C128 x=1;for(int i=0;i<7;i++)x*=C128(2)-n*x;neg_inv=C128(0)-x;
   one=C128((C256(1)<<128)%n);r2=C128(C256(one)*one%n);
  }
- C128 reduce(C256 t)const{C128 m=C128(t)*neg_inv;C128 u=C128((t+C256(m)*n)>>128);return u>=n?u-n:u;}
+ C128 reduce(C256 t)const{C128 m=C128(t)*neg_inv;C256 sum=t+C256(m)*n;bool carry=sum<t;C128 u=C128(sum>>128);return carry||u>=n?u-n:u;}
  C128 prod(C128 a,C128 b)const{
 #if defined(__SIZEOF_INT128__)
   // Two-word CIOS reduction: eight native 64x64 products, with explicit carries.
@@ -26,14 +26,14 @@ struct Mont128 {
   for(unsigned i=0;i<2;i++){U carry=0;for(unsigned j=0;j<2;j++){D x=D(av[i])*bv[j]+t[i+j]+carry;t[i+j]=U(x);carry=U(x>>64);}t[i+2]=carry;}
   for(unsigned i=0;i<2;i++){U m=t[i]*U(neg_inv),carry=0;for(unsigned j=0;j<2;j++){D x=D(m)*nv[j]+t[i+j]+carry;t[i+j]=U(x);carry=U(x>>64);}
    for(unsigned j=i+2;carry&&j<5;j++){D x=D(t[j])+carry;t[j]=U(x);carry=U(x>>64);}}
-  C128 r=(C128(t[3])<<64)|t[2];return r>=n?r-n:r;
+  C128 r=(C128(t[3])<<64)|t[2];return t[4]||r>=n?r-n:r;
 #else
   return reduce(C256(a)*b);
 #endif
  }
  C128 enc(C128 a)const{return prod(a%n,r2);}
  C128 dec(C128 a)const{return prod(a,1);}
- C128 plus(C128 a,C128 b)const{C128 r=a+b;return r>=n?r-n:r;}
+ C128 plus(C128 a,C128 b)const{C128 r=a+b;return r<a||r>=n?r-n:r;}
  C128 minus(C128 a,C128 b)const{return a>=b?a-b:n-(b-a);}
  C128 pow(C128 a,C128 e)const{C128 r=one;while(e){if(e&1)r=prod(r,a);e>>=1;if(e)a=prod(a,a);}return r;}
 };

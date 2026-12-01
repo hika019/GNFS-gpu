@@ -107,7 +107,7 @@ class PolynomialTest(unittest.TestCase):
             root = Path(temp)
             selected = root / 'best.poly'
             selected.write_text(PAIR)
-            settings = dict(degree=5, width=8192, height=4096, q_min=250000, lp=268435456)
+            settings = dict(degree=5, width=8192, height=4096, q_min=250000, lp=268435456, k=2, mfb0=128, mfb1=128)
             with patch('tools.gnfs.native_binary', return_value='backend'), \
                  patch('tools.gnfs.subprocess.check_output', return_value=json.dumps(settings)) as query, \
                  patch('tools.gnfs.polyselect.select', return_value=selected) as select, \
@@ -129,7 +129,7 @@ class PolynomialTest(unittest.TestCase):
         n = str((1 << 256) + 17)
         with tempfile.TemporaryDirectory() as temp, \
              patch('tools.gnfs.native_binary', return_value='backend'), \
-             patch('tools.gnfs.subprocess.check_output', return_value=json.dumps({'lp': 268435456})), \
+             patch('tools.gnfs.subprocess.check_output', return_value=json.dumps({'lp': 268435456, 'k':2, 'mfb0':128, 'mfb1':128})), \
              patch('tools.gnfs.polyselect.select') as select, \
              patch('tools.gnfs.subprocess.run') as run:
             run.return_value.returncode = 7

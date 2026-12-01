@@ -2,7 +2,9 @@ from pathlib import Path
 p=Path(__file__).resolve().parents[1]/'src'
 core=(p/'core.hpp').read_text(); core=core[core.index('using U='):core.index('struct Batch')]
 wide=(p/'limbs.hpp').read_text().replace('#pragma once','').replace('namespace gnfs {','',1).rsplit('}',1)[0]
-wide+='\nstruct WideSpec { V limbs, degree; };\n'+(p/'wide_device.cuh').read_text()
+words=(p/'word128.hpp').read_text().replace('#pragma once','').replace('#include "core.hpp"','').replace('namespace gnfs {','',1).rsplit('}',1)[0]
+wide=words+wide
+wide+='\nstruct WideSpec { V limbs, degree; };\n'+(p/'wide_device.cuh').read_text()+'\n'+(p/'cofactor_device.cuh').read_text()
 source='''typedef unsigned long long uint64_t;
 typedef long long int64_t;
 typedef unsigned int uint32_t;
