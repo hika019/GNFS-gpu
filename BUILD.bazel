@@ -45,6 +45,19 @@ py_binary(
 
 alias(name = "finish", actual = ":gnfs")
 
+py_test(
+    name = "native_wide_e2e",
+    srcs = ["tests/native_wide.py"],
+    main = "tests/native_wide.py",
+    args = ["$(rlocationpath :gnfs_cpu)", "$(rlocationpath :gnfs_native)"],
+    deps = ["@rules_python//python/runfiles"],
+    data = [":gnfs_cpu", ":gnfs_native"],
+    tags = ["manual", "requires-gpu", "no-remote-exec", "no-cache"],
+    size = "large",
+    timeout = "long",
+    python_version = "3.12",
+)
+
 py_binary(
     name = "cado_matrix",
     srcs = ["//tools:cognition_matrix.py"],
@@ -117,7 +130,7 @@ cc_library(
     name = "core",
     copts = CXX17,
     srcs = ["src/cpu.cpp"],
-    hdrs = ["src/core.hpp", "src/wide.hpp", "src/limbs.hpp", "src/filter.hpp", "src/verify_pool.hpp", "src/log.hpp"],
+    hdrs = ["src/core.hpp", "src/wide.hpp", "src/limbs.hpp", "src/filter.hpp", "src/verify_pool.hpp", "src/cofactor128.hpp", "src/log.hpp"],
 )
 
 cc_library(

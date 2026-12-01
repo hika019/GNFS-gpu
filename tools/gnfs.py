@@ -10,6 +10,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import tempfile
 
 from python.runfiles import runfiles
 from tools import finish, polyselect
@@ -21,6 +22,24 @@ def native_binary():
     if not resolved or not Path(resolved).is_file():
         raise FileNotFoundError('native GNFS runfile missing; run bazel run //:gnfs')
     return str(Path(resolved).resolve())
+
+
+def save_job_polynomial(source, snapshot):
+    """Publish the exact input before native collection can create a manifest."""
+    data = source.read_bytes()
+    if snapshot.exists():
+        if snapshot.read_bytes() != data:
+            raise ValueError('polynomial differs from the existing work directory')
+        return snapshot
+    fd, name = tempfile.mkstemp(prefix='.job.poly.', suffix='.tmp', dir=snapshot.parent)
+    tmp = Path(name)
+    try:
+        with os.fdopen(fd, 'wb') as out:
+            out.write(data)
+        finish._replace_file(tmp, snapshot)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return snapshot
 
 
 def parse_args(argv):
@@ -71,9 +90,65 @@ def parse_args(argv):
     return args, other, base
 
 
+def configure_large(args, options, backend, base):
+    """Native tiles with wider bounds, one metadata probe and one native process."""
+    n = int(args.n)
+    if len(str(n)) <= 150 or args.plan or args.native or n % 2 == 0 or math.isqrt(n) ** 2 == n:
+        return options
+    original = args.relation_dir or base / 'out' / ('gnfs-' + hashlib.sha256(args.n.encode()).hexdigest()[:12]) / 'relations'
+    parent = args.work_dir or original.with_name(original.name + '.work')
+    if original.name == 'native-large':
+        args.relation_dir = original
+        args.work_dir = args.work_dir or original.parent.with_name(original.parent.name + '.work') / 'native-large'
+    else:
+        args.relation_dir, args.work_dir = original / 'native-large', parent / 'native-large'
+    args.work_dir.mkdir(parents=True, exist_ok=True)
+    snapshot = args.work_dir / 'job.poly'
+    if args.poly_file is None:
+        if snapshot.is_file():
+            args.poly_file = snapshot
+        elif (parent / 'job.poly').is_file():
+            args.poly_file = parent / 'job.poly'
+    options = list(options)
+    # Existing manifests already contain the selected bounds. Do not query an
+    # image or select another polynomial just to resume/prepare an existing job.
+    manifest = args.relation_dir / 'manifest.txt'
+    if manifest.exists() and snapshot.is_file():
+        job = finish.read_job(args.relation_dir, snapshot)
+        for field in finish.FIELDS:
+            flag = '--' + field.replace('_', '-')
+            value = job[field]
+            if flag in options or (field == 'q' and not value and job['q_min']) or (field in ('q_min','q_max') and not value):
+                continue
+            if field == 'all':
+                if value: options.append(flag)
+            else:
+                options += [flag, str(value)]
+    if not manifest.exists() and '--lp' not in options:
+        values = polyselect.parameters(n, args.image)['values']
+        bounds = {}
+        for side in (0, 1):
+            for flag, key, default in ((f'--lpb{side}', f'tasks.lpb{side}', 39),
+                                        (f'--mfb{side}', f'tasks.sieve.mfb{side}', 120)):
+                if flag not in options:
+                    value = int(values.get(key, default))
+                    options += [flag, str(value)]
+                bounds[flag] = int(options[options.index(flag)+1])
+        if '--k' not in options:
+            options += ['--k', str(max(math.ceil(bounds[f'--mfb{s}']/bounds[f'--lpb{s}']) for s in (0,1)))]
+    if args.poly_file is None and args.sieve_only:
+        settings = json.loads(subprocess.check_output([backend, args.n, *options, '--settings'], text=True))
+        args.poly_file = polyselect.select(n, args.work_dir / 'polyselect', settings, backend,
+                                          image=args.image, threads=args.threads, seconds=args.poly_seconds)
+    if args.poly_file is not None:
+        args.poly_file = save_job_polynomial(args.poly_file, snapshot)
+    return options
+
+
 def main(argv=None):
     args, other, base = parse_args(sys.argv[1:] if argv is None else argv)
     backend = native_binary()
+    other = configure_large(args, other, backend, base)
     cmd = [backend, args.n, *other, '--log-every', str(args.log_every)]
     if args.poly_file:
         cmd += ['--poly-file', str(args.poly_file)]
@@ -105,7 +180,7 @@ def main(argv=None):
         args.work_dir = args.relation_dir.with_name(args.relation_dir.name + '.work')
     manifest = args.relation_dir / 'manifest.txt'
     snapshot = args.work_dir / 'job.poly'
-    batch = args.tiles or 10000
+    batch = args.tiles or (256 if len(str(n)) > 150 else 10000)
     finish.log_message(f'factorization: relations={args.relation_dir} work={args.work_dir}')
     if not manifest.exists():
         if any(args.relation_dir.glob('tile-*.rels')):
@@ -114,6 +189,7 @@ def main(argv=None):
             raise ValueError('no relation manifest; run without --filter-only/--prepare-only to collect first')
         args.work_dir.mkdir(parents=True, exist_ok=True)
         settings = None
+        generated_polynomial = False
         if args.poly_file is None:
             if n.bit_length() > 200 and '--poly' not in other:
                 settings = json.loads(subprocess.check_output([backend, args.n, *other, '--settings'], text=True))
@@ -124,12 +200,21 @@ def main(argv=None):
             else:
                 args.poly_file = args.write_poly or snapshot
                 cmd += ['--write-poly', str(args.poly_file)]
+                generated_polynomial = True
+        if not generated_polynomial:
+            args.poly_file = save_job_polynomial(args.poly_file, snapshot)
+            cmd[cmd.index('--poly-file')+1] = str(args.poly_file)
         if settings is None:
             settings = json.loads(subprocess.check_output([backend, args.n, *other, '--settings'], text=True))
         wanted = finish.relation_target(settings)
-        finish.log_message(f'initial raw relation target={wanted}; filtering determines sufficiency')
+        initial_tiles = args.max_tiles
+        if len(str(n)) > 150:
+            initial_tiles = min(args.max_tiles, batch) if args.max_tiles else batch
+            finish.log_message(f'large-input bootstrap: at most {initial_tiles} native tiles; relation target uncalibrated')
+        else:
+            finish.log_message(f'initial raw relation target={wanted}; filtering determines sufficiency')
         result = subprocess.run(cmd + ['--sieve-only', '--relation-dir', str(args.relation_dir),
-                                       '--tiles', str(args.max_tiles), '--relations-target', str(wanted)])
+                                       '--tiles', str(initial_tiles), '--relations-target', str(wanted)])
         if result.returncode or not manifest.exists():
             # Native pre-processing may already have printed verified factors.
             return result.returncode
@@ -143,10 +228,12 @@ def main(argv=None):
     # Validate explicit sieve overrides against the persisted job, and carry
     # audit options into every subsequent collection round.
     native_options = other + ['--log-every', str(args.log_every)] + (['--cpu'] if args.cpu else [])
-    if other:
-        check = argparse.Namespace(gpu_binary=backend, poly_file=args.poly_file,
-                                   relation_dir=args.relation_dir, native_options=native_options)
-        finish.collect(check, job, 1)
+    for field in finish.FIELDS:
+        flag = '--' + field.replace('_', '-')
+        if flag in other:
+            value = 1 if field == 'all' else int(other[other.index(flag)+1])
+            if job[field] != value:
+                raise ValueError(f'{flag} differs from the saved native tile profile')
     opts = ['--poly-file', str(args.poly_file), '--relation-dir', str(args.relation_dir),
             '--work-dir', str(args.work_dir), '--threads', str(args.threads), '--image', args.image,
             '--cado-backend', args.cado_backend, '--cado-gpus', args.cado_gpus, '--cado-mpi', args.cado_mpi,

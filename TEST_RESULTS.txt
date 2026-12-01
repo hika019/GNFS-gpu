@@ -576,3 +576,69 @@ PASS: polyselect_unit9 cases (5.9s target), finish_unit (11.9s), cognition_e2e
 (41.8s), now including a real parameter JSON probe before the GPU factorization.
 The unit regression simulates banner output from the default entrypoint.
 Artifacts: out/json-banner-tests.log, out/bazel-query-recovery-isolated.log.
+
+2026-12-01 JST: native tile large-input branch (base8e413ed)
+Branch: codex/native-tiles-large-input. master84881ff retains the Cognition-only
+implementation. Working tree was clean before branching; no user edits discarded.
+Backported uint64 LP, certificates, GPU factor buffers and exact primality checks.
+Options ABI is64 bytes, with side-specific LPB/MFB. GNFS031 persists the four
+bounds; GNFS029 small-job fixtures still load with zero/default side overrides.
+Native FB/special-q remain uint32. LPB<=63, MFB<=120, and factor counts<=MAXF.
+No Cognition glas subprocess/container is used for native collection. A single
+native process retains FB/GPU setup across each multi-tile collection round.
+CADO metadata selection and later postprocessing still use Docker.
+
+Wide residuals use fixed128-bit Montgomery arithmetic, ECM and Brent on persistent
+host workers. Native64x64-word CIOS multiply uses LLVM/GCC unsigned__int128 when
+available, with a Boost implementation as fallback. Inner CIOS multiply does not
+divide. Random10k cases plus carry-heavy boundary moduli agree with independent
+Boost big-integer modular arithmetic; inversion/encoding and known factorizations
+also pass. Residuals exceeding the native120-bit capacity are explicitly refused.
+Deterministic uint64 primality and both exact norm products gate every export.
+Wide probable-prime filtering and bounded ECM/Brent can miss admissible reports;
+the tests establish certificate soundness, not exhaustive relation recovery.
+
+Synthetic same-tile test: a118-bit rational residual with four known primes,
+including a37-bit prime. Old31-bit/62-bit policy drops the target; new120-bit/
+39-bit/k4 policy recovers it on CPU and GPU. Independent Python verifies primitive
+coordinates, primality, both products and unchanged published files on resume.
+
+Actual user's280-digit N/928bits, unchanged saved degree6 polynomial SHA256
+15603b25ff76eda6d76f3a110613bf2e75335c13bba32d26befd1f7ab60c8008:
+  B38M,16384x8192, qmin10M, lpb38/39, mfb109/120, k4, ECM8 curves/B1=2000.
+  First3 native tiles: q10000019, roots6237353/6570632/9473282; reports1/0/1.
+  Maximum published prime39bits. Exact report sets and manifests are identical
+  between the initial wide prototype and optimized CIOS/adaptive-budget version.
+  Host prototype seconds70.7897/71.9303/71.4629 ->9.8198/7.84317/8.09545.
+  Optimized3-tile internal wall26.9893s; host25.7584s. This excludes FB setup
+  (8.16848s), process startup and Bazel. Backend time includes initialization/
+  queueing and is not a pure GPU-kernel metric. CPU wide cofactoring dominates.
+  The initial8-tile slow diagnostic was intentionally stopped after3 commits.
+  No280-digit factorization or speed advantage over Cognition is established.
+
+Frontend: new data in <relation-dir>/native-large; matching polynomial snapshots
+are reused, bounds restored on resume and passed unchanged to CADO. Parameter
+metadata is probed for a new profile, not each tile or ordinary resume. Wide
+initial relation budgets are uncalibrated: first collect at most256 tiles (or
+--tiles, capped by --max-tiles), then ask filtering; replenish by the same batch.
+This avoids extrapolating LP2^39 to an untested27-billion initial collection goal.
+Small-input0.83-scaled budgets remain. Mathematical import checks now accept
+uint64 primes and GNFS031 side bounds reach CADO lpb/mfb settings.
+
+PASS final8 targets: unit0.6s, wide_unit, advanced_unit, nvrtc_smoke8.1s,
+finish_unit13.3s, polyselect_unit7.4s, native_wide_e2e19.4s,
+cognition_e2e52.4s. The latter uses native GPU collection -> CADO filtering ->
+GPU Krylov/Mksol -> square root, verifies1000000007*1000000009, and exercises
+Windows parallel structural/full imports. Linux-host and physical multi-GPU
+tests were not performed. Existing GNU/LLVM platform selections are retained.
+Artifacts: out/native-wide-final-tests.log, out/native-large-fast.log,
+out/native-large-actual.log, out/native-large-proof.json,
+out/native-large-import.log.
+Additional GPU side-bound regression passes (native_wide_e2e23.6s): a36-bit
+prime allowed by side1's39-bit limit is correctly rejected on side0's31-bit
+limit. A large-input --settings probe with explicit LPB35/36 reports common
+LP2^36, proving the large-job fallback2^39 does not override narrower settings.
+Actual --prepare-only --verify-relations imports all2 reports/3 native tiles
+in0.047s. The coordinates also match the2 reports in the first saved Cognition
+100-q interval; this is a relation-set observation, not an exhaustive-area or
+timing-equivalence claim. Final git diff --check passes.

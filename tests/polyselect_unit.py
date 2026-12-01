@@ -106,6 +106,7 @@ class PolynomialTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             selected = root / 'best.poly'
+            selected.write_text(PAIR)
             settings = dict(degree=5, width=8192, height=4096, q_min=250000, lp=268435456)
             with patch('tools.gnfs.native_binary', return_value='backend'), \
                  patch('tools.gnfs.subprocess.check_output', return_value=json.dumps(settings)) as query, \
@@ -118,7 +119,7 @@ class PolynomialTest(unittest.TestCase):
                 self.assertEqual(select.call_args.args[2], settings)
                 self.assertEqual(select.call_args.kwargs['seconds'], 45)
                 command = run.call_args.args[0]
-                self.assertEqual(command[command.index('--poly-file') + 1], str(selected))
+                self.assertEqual(command[command.index('--poly-file') + 1], str(root / 'rels.work/job.poly'))
                 self.assertEqual(command[command.index('--tiles') + 1], '0')
                 self.assertEqual(int(command[command.index('--relations-target') + 1]),
                                  gnfs.finish.relation_target(settings))
@@ -132,6 +133,7 @@ class PolynomialTest(unittest.TestCase):
              patch('tools.gnfs.polyselect.select') as select, \
              patch('tools.gnfs.subprocess.run') as run:
             run.return_value.returncode = 7
+            (Path(temp) / 'given.poly').write_text(PAIR)
             self.assertEqual(gnfs.main([n, '--poly-file', str(Path(temp) / 'given.poly'),
                                        '--relation-dir', str(Path(temp) / 'rels')]), 7)
             select.assert_not_called()

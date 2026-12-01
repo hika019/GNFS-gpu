@@ -228,8 +228,8 @@ extern "C" __global__ void hit_compact(V nc,const V* mark,const V* off,const U* 
 // also for a side skipped because the other side was rejected), COF_PENDING (internal).
 #define COF_PENDING (UINT32_MAX-2)
 __device__ inline bool cof_load(const V* residuals,V L,V i,U& n){const V* r=residuals+U(i)*L;for(V j=2;j<L;j++)if(r[j])return false;n=r[0];if(L>1)n|=U(r[1])<<32;return true;}
-__device__ inline void cof_store(Side& s,V i,V stride,V* status,V* factors){if(s.status==2){status[i]=UINT32_MAX-1;return;}if(s.status!=1||s.size>stride){status[i]=UINT32_MAX;return;}status[i]=s.size;for(V j=0;j<s.size;j++)factors[U(i)*stride+j]=V(s.factors[j]);}
-extern "C" __global__ void cof_quick(V nc,V L,const V* residuals,Options o,V stride,V* status,V* factors){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=2*nc)return;U n;if(!cof_load(residuals,L,i,n)){status[i]=UINT32_MAX;return;}Side s{};s.rem=n;classify(s,o);if(!s.status){status[i]=COF_PENDING;return;}cof_store(s,i,stride,status,factors);}
+__device__ inline void cof_store(Side& s,V i,V stride,V* status,U* factors){if(s.status==2){status[i]=UINT32_MAX-1;return;}if(s.status!=1||s.size>stride){status[i]=UINT32_MAX;return;}status[i]=s.size;for(V j=0;j<s.size;j++)factors[U(i)*stride+j]=s.factors[j];}
+extern "C" __global__ void cof_quick(V nc,V L,const V* residuals,Options o,V stride,V* status,U* factors){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=2*nc)return;U n;if(!cof_load(residuals,L,i,n)){status[i]=UINT32_MAX;return;}o=side_options(o,i%2);Side s{};s.rem=n;classify(s,o);if(!s.status){status[i]=COF_PENDING;return;}cof_store(s,i,stride,status,factors);}
 // Collect every pending side whose other side was not rejected by cof_quick.
 // List order is atomic order; each job's result depends only on its own seed.
 extern "C" __global__ void cof_select(V jobs,const V* status,V* list,V* count){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=jobs)return;if(status[i]==COF_PENDING&&status[i^1]!=UINT32_MAX-1)list[atomicAdd(count,1u)]=i;}
@@ -252,8 +252,8 @@ __device__ U coop_brent(U n,U seed,U budget,V* pick,U* value){
 __device__ U coop_ecm(U n,U seed,Options o,V* pick,U* value){V lane=threadIdx.x;U d=ecm(n,6+seed%100000+17*U(lane),o.ecm_b1,o.ecm_b2);if(d<=1||d>=n||n%d)d=0;
  if(lane==0)*pick=UINT32_MAX;__syncthreads();if(d)atomicMin(pick,lane);__syncthreads();V w=*pick;if(w!=UINT32_MAX&&lane==w)*value=d;__syncthreads();U f=w==UINT32_MAX?0:*value;__syncthreads();return f;}
 // Same factor tree as split_stage, driven block-uniformly from shared memory.
-extern "C" __global__ void cof_coop(const V* list,const V* count,V L,const V* residuals,const Candidate* cs,Options o,V stride,V* status,V* factors){
- if(blockIdx.x>=*count)return;V lane=threadIdx.x,i=list[blockIdx.x];U n;cof_load(residuals,L,i,n);Side s{};s.rem=n;U seed=U(cs[i/2].pos)+31*(i%2)+1;
+extern "C" __global__ void cof_coop(const V* list,const V* count,V L,const V* residuals,const Candidate* cs,Options o,V stride,V* status,U* factors){
+ if(blockIdx.x>=*count)return;V lane=threadIdx.x,i=list[blockIdx.x];U n;cof_load(residuals,L,i,n);o=side_options(o,i%2);Side s{};s.rem=n;U seed=U(cs[i/2].pos)+31*(i%2)+1;
  // cof_select supplies only composites already classified as pending. Subsequent
  // factor-tree primality tests run once per block, not once per Brent walker.
  __shared__ U st[MAXF],ou[MAXF],value;__shared__ V pick;__shared__ int top,cnt,state,kind;
@@ -267,12 +267,12 @@ extern "C" __global__ void cof_coop(const V* list,const V* count,V L,const V* re
 // Clear only definitive cofactor rejects, preserving UINT32_MAX CPU fallbacks.
 extern "C" __global__ void cof_prune_hits(V nc,V* mark,const V* off,const V* status){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc||!mark[i])return;V k=off[i];if(status[2*k]==UINT32_MAX-1||status[2*k+1]==UINT32_MAX-1)mark[i]=0;}
 extern "C" __global__ void cof_finish(V n,V* status){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n&&status[i]==COF_PENDING)status[i]=UINT32_MAX-1;}
-extern "C" __global__ void wide_cofactor(V nc,V L,const V* residuals,const Candidate* cs,Options o,V stride,V* status,V* factors){
+extern "C" __global__ void wide_cofactor(V nc,V L,const V* residuals,const Candidate* cs,Options o,V stride,V* status,U* factors){
  V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=2*nc)return;const V* r=residuals+U(i)*L;
  for(V j=2;j<L;j++)if(r[j]){status[i]=UINT32_MAX;return;}
  U n=r[0];if(L>1)n|=U(r[1])<<32;
- Side s{};s.rem=n;classify(s,o);U seed=U(cs[i/2].pos)+31*(i%2)+1;
+ o=side_options(o,i%2);Side s{};s.rem=n;classify(s,o);U seed=U(cs[i/2].pos)+31*(i%2)+1;
  if(!s.status)split_stage(s,o,false,seed);if(!s.status)split_stage(s,o,true,seed);
  if(s.status==2){status[i]=UINT32_MAX-1;return;}if(s.status!=1||s.size>stride){status[i]=UINT32_MAX;return;}
- status[i]=s.size;for(V j=0;j<s.size;j++)factors[U(i)*stride+j]=V(s.factors[j]);
+ status[i]=s.size;for(V j=0;j<s.size;j++)factors[U(i)*stride+j]=s.factors[j];
 }

@@ -642,10 +642,50 @@ class HandoffTest(unittest.TestCase):
             read_job(self.rels, self.poly)
 
     def test_prime_boundaries(self):
-        for n in (2, 3, 37, 4294967291):
+        for n in (2, 3, 37, 4294967291, 4294967311, 34359865769, 18446744073709551557):
             self.assertTrue(prime32(n))
-        for n in (0, 1, 9, 3215031751, 4294967295, 4294967311):
+        for n in (0, 1, 9, 3215031751, 4294967295, 341550071728321, 3825123056546413051, 1 << 64):
             self.assertFalse(prime32(n))
+
+    def test_native_large_profile_metadata_resume_and_bounded_bootstrap(self):
+        n = str(10**200 + 3)
+        source = self.root / 'large.poly'
+        source.write_text(self.poly.read_text().replace('10763', n))
+        args, other, base = cli.parse_args([n, '--relation-dir', str(self.rels),
+                                           '--poly-file', str(source), '--sieve-only'])
+        values = {'tasks.lpb0': '38', 'tasks.lpb1': '39',
+                  'tasks.sieve.mfb0': '109', 'tasks.sieve.mfb1': '120'}
+        with patch('tools.gnfs.polyselect.parameters', return_value={'values': values}) as metadata:
+            opts = cli.configure_large(args, other, 'unused', base)
+        metadata.assert_called_once()
+        self.assertEqual(args.relation_dir, self.rels / 'native-large')
+        self.assertEqual(args.poly_file.read_bytes(), source.read_bytes())
+        self.assertEqual({flag: int(opts[opts.index(flag)+1]) for flag in
+                          ('--lpb0','--lpb1','--mfb0','--mfb1','--k')},
+                         {'--lpb0':38,'--lpb1':39,'--mfb0':109,'--mfb1':120,'--k':4})
+        saved = dict(self.job, lp=1<<39, k=4, lpb0=38, lpb1=39, mfb0=109, mfb1=120)
+        args.relation_dir.mkdir()
+        manifest = (f'GNFS031 {n} degree=3 m=5388 Y0=-13 Y1=2 skew_log2=0 '
+                    'coefficients=-5,3,-1,5, ' +
+                    ' '.join(str(saved[k]) for k in finish.FIELDS) + ' raw-v1\n')
+        (args.relation_dir / 'manifest.txt').write_text(manifest)
+        restored = read_job(args.relation_dir, args.poly_file)
+        self.assertEqual(finish.relation_target(restored), 0)
+        again, other, base = cli.parse_args([n, '--relation-dir', str(self.rels), '--prepare-only'])
+        with patch('tools.gnfs.polyselect.parameters', side_effect=AssertionError('repeat metadata query')):
+            resumed = cli.configure_large(again, other, 'unused', base)
+        for field in finish.FIELDS:
+            if field in ('q_min', 'q_max') and not saved[field]:
+                continue
+            if field in ('q', 'all'):
+                continue
+            flag = '--' + field.replace('_','-')
+            self.assertEqual(int(resumed[resumed.index(flag)+1]), saved[field])
+        cargs = argparse.Namespace(work_dir=self.work, image='cado-nfs-local', threads=2,
+                                   gpu_binary=Path('native'), filter_only=False)
+        cmd = cado_command(cargs, restored, 751)
+        for value in ('tasks.lpb0=38','tasks.lpb1=39','tasks.sieve.mfb0=109','tasks.sieve.mfb1=120'):
+            self.assertIn(value,cmd)
 
     def test_no_cpu_work_in_gpu_or_filter_only_mode(self):
         args = argparse.Namespace(work_dir=self.work, image='cado-nfs-local', threads=2,

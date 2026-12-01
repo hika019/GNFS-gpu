@@ -29,7 +29,7 @@ import uuid
 
 
 FIELDS = ('B lp k width height power q q_min q_max q_tiles chars slack all '
-          'rho curves ecm_b1 ecm_b2').split()
+          'rho curves ecm_b1 ecm_b2 lpb0 lpb1 mfb0 mfb1').split()
 _FACTORS = r'(?:[0-9a-f]+(?:,[0-9a-f]+)*)?'
 _RELATION_LINE = re.compile(r'-?\d+,[1-9]\d*:' + _FACTORS + ':' + _FACTORS)
 
@@ -258,16 +258,16 @@ class FinishLock:
 
 def read_job(directory, polynomial):
     manifest = (directory / 'manifest.txt').read_text(encoding='utf-8').strip()
-    match = re.fullmatch(r'GNFS029 (\d+) degree=(\d+) m=(\d+) Y0=(-?\d+) '
+    match = re.fullmatch(r'GNFS0(?:29|31) (\d+) degree=(\d+) m=(\d+) Y0=(-?\d+) '
                          r'Y1=(\d+) skew_log2=(-?\d+) coefficients=([-\d,]+) '
                          r'([\d ]+) raw-v1', manifest)
     if not match:
         raise ValueError('unsupported relation manifest (expected GNFS029 raw-v1)')
     n, degree, _, y0, y1, _, coefficients, settings = match.groups()
     values = list(map(int, settings.split()))
-    if len(values) != len(FIELDS):
+    if len(values) != (len(FIELDS) if manifest.startswith('GNFS031 ') else len(FIELDS)-4):
         raise ValueError('invalid manifest settings')
-    job = dict(zip(FIELDS, values))
+    job = dict(zip(FIELDS, values + [0] * (len(FIELDS)-len(values))))
     job.update(n=int(n), degree=int(degree), y0=int(y0), y1=int(y1),
                coefficients=list(map(int, coefficients.rstrip(',').split(','))),
                manifest=manifest)
@@ -288,7 +288,7 @@ def read_job(directory, polynomial):
 
 
 def prime32(n):
-    if not 2 <= n <= 0xffffffff:
+    if not 2 <= n <= 0xffffffffffffffff:
         return False
     for p in (2, 3, 5, 7, 11):
         if n % p == 0:
@@ -297,8 +297,10 @@ def prime32(n):
     while d % 2 == 0:
         d //= 2
         s += 1
-    # Deterministic for the uint32 factors exported by this project.
-    for a in (2, 3, 5, 7, 11):
+    # Deterministic over the full uint64 certificate range.
+    for a in (2, 325, 9375, 28178, 450775, 9780504, 1795265022):
+        if a % n == 0:
+            continue
         x = pow(a, d, n)
         if x in (1, n - 1):
             continue
@@ -656,9 +658,9 @@ def cado_command(args, job, qnext):
            'tasks.sieve.import=@/work/relations.list',
            'tasks.sieve.rels_wanted=1', f'tasks.qmin={qnext}',
            f'tasks.lim0={job["B"]}', f'tasks.lim1={job["B"]}',
-           f'tasks.lpb0={lpb}', f'tasks.lpb1={lpb}',
-           f'tasks.sieve.mfb0={lpb * job["k"]}',
-           f'tasks.sieve.mfb1={lpb * job["k"]}',
+           f'tasks.lpb0={job.get("lpb0") or lpb}', f'tasks.lpb1={job.get("lpb1") or lpb}',
+           f'tasks.sieve.mfb0={job.get("mfb0") or lpb * job["k"]}',
+           f'tasks.sieve.mfb1={job.get("mfb1") or lpb * job["k"]}',
            'tasks.filter.add_ratio=0.10']
     if getattr(args, 'cado_backend', 'cpu') == 'cognition':
         cmd += ['tasks.linalg.bwc.execpath=/usr/local/bin',
@@ -737,6 +739,8 @@ def run_cado(cmd, logfile, n, lock=None):
 
 def relation_target(job):
     """Starting raw budget, not a guarantee of enough independent relations."""
+    if max(job.get('mfb0', 0), job.get('mfb1', 0)) > 64:
+        return 0  # Wide profiles need measured filtering, not an extrapolated 27-billion budget.
     lp = job['lp']
     return math.ceil(0.83 * 0.81 * 2 * lp / math.log(lp))
 
@@ -845,8 +849,10 @@ def main(argv=None, native_options=()):
         if args.prepare_only:
             return 0
         wanted = relation_target(job)
-        log_message(f'initial raw relation target={wanted} available={total}; '
-              'filtering determines sufficiency')
+        if wanted:
+            log_message(f'initial raw relation target={wanted} available={total}; filtering determines sufficiency')
+        else:
+            log_message(f'wide-input raw relation target=uncalibrated available={total}; filtering current sample')
         while args.gpu_binary and total < wanted:
             next_tile = next_tile_index(args.work_dir)
             if args.max_tiles and next_tile >= args.max_tiles:

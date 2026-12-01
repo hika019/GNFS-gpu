@@ -40,6 +40,18 @@ with tempfile.TemporaryDirectory() as temp:
         print(f'nonmonic degree {len(c)-1}: {count} exact raw relations + resume OK')
         run(n,*opts,'--tiles',3,'--height',17,rc=2)
     # Exercise sparse congruence path: step > 8*w and >= w*h/2, h>=64.
+    # Force a >32-bit rational prime while preserving the common root modulo N.
+    # The GPU audit also checks the unstaged certificate kernel's uint64 output.
+    large_prime = 34359865769
+    assert isprime(large_prime)
+    wide_poly = temp / 'wide-prime.poly'
+    wide_poly.write_text(f'n: 10763\nY0: {large_prime-4}\nY1: 2\nc0: -5\nc1: 3\nc2: -1\nc3: 5\n')
+    wide_rels = temp / 'wide-prime'
+    run(10763, '--poly-file', wide_poly, '--B', 100, '--lp', 1 << 40, '--rho', 1000,
+        '--width', 8, '--height', 2, '--tiles', 1, '--all', '--sieve-only', '--relation-dir', wide_rels)
+    line = next(s for s in (wide_rels / 'tile-0.rels').read_text().splitlines() if s.startswith('2,1:'))
+    assert line == f'2,1:{large_prime:x}:25', line
+    print('uint64 large-prime certificate survives CPU/GPU verification and raw export')
     # GPU mode uses --audit to compare the sparse kernel with the exhaustive CPU rows.
     out=temp/'sparse';r=run(100160063,'--B',10000,'--lp',20000,'--width',32,'--height',128,'--tiles',2,'--all','--sieve-only','--relation-dir',out)
     assert len(list(out.glob('tile-*.rels')))==2

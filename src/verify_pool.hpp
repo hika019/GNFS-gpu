@@ -38,9 +38,9 @@ public:
   {std::lock_guard<std::mutex> lock(mutex_);stop_=true;}ready_.notify_all();
   for(auto& t:workers_)t.join();
  }
- template<class Task>void run(size_t count,Task task){
+ template<class Task>void run(size_t count,Task task,size_t per_worker=64){
   if(!count)return;
-  size_t active=std::min<size_t>(std::max(1u,std::thread::hardware_concurrency()),count/64+1);
+  size_t active=std::min<size_t>(std::max(1u,std::thread::hardware_concurrency()),(count-1)/std::max<size_t>(1,per_worker)+1);
   if(active==1){for(size_t x=0;x<count;x++)task(x);return;}
   std::unique_lock<std::mutex> lock(mutex_);
   // Grow only as needed. New workers cannot see task_ until the lock is released.
