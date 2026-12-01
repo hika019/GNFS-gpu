@@ -18,35 +18,28 @@ def binary(path):
 
 
 p = argparse.ArgumentParser()
-p.add_argument('cpu')
 p.add_argument('gpu')
 p.add_argument('--cado-backend', choices=('cpu', 'cognition'), default='cpu')
-p.add_argument('--sieve-backend', choices=('native', 'cognition'), default='native')
 a = p.parse_args()
 n = 1000000016000000063
-# Exercise the fresh-job parameter probe even though the factorization fixture
-# supplies its own polynomial. CUDA image entrypoints must not corrupt its JSON.
+# Exercise the fresh-job parameter probe before the public CLI generates its
+# polynomial and collects through Cognition. CUDA image entrypoints must not corrupt its JSON.
 metadata = polyselect.parameters(n, 'cado-nfs-cognition' if a.cado_backend == 'cognition' else 'cado-nfs-local')
 assert metadata['file'].startswith('/cado/parameters/factor/params.c') and metadata['values']
 with tempfile.TemporaryDirectory(prefix='gnfs-handoff-') as temp:
     root = Path(temp)
-    poly, rels, work = root / 'test.poly', root / 'rels', root / 'rels.work'
-    subprocess.run([str(binary(a.cpu)), str(n), '--cpu', '--B', '3000', '--lp', '60000',
-                    '--width', '512', '--height', '256', '--q-min', '3001', '--q-max', '3200',
-                    '--plan', '--write-poly', str(poly)],
-                   check=True, timeout=120)
+    rels, work = root / 'rels', root / 'rels.work'
     # One public command: no --work-dir, --gpu-binary, --sieve-only or second stage.
-    result = subprocess.run([str(binary(a.gpu)), str(n), '--poly-file', str(poly),
+    result = subprocess.run([str(binary(a.gpu)), str(n), *(['--cpu'] if a.cado_backend == 'cpu' else []),
                              '--relation-dir', str(rels), '--threads', '4',
                              '--cado-backend', a.cado_backend,
-                             '--sieve-backend', a.sieve_backend, '--sieve-qrange', '20',
-                             '--B', '3000', '--lp', '65536' if a.sieve_backend == 'cognition' else '60000',
-                             '--width', '4096' if a.sieve_backend == 'cognition' else '512',
-                             '--height', '2048' if a.sieve_backend == 'cognition' else '256',
+                             '--sieve-qrange', '20',
+                             '--B', '3000', '--lp', '65536',
+                             '--width', '4096',
+                             '--height', '2048',
                              '--q-min', '3001', '--q-max', '3200', '--tiles', '3', '--max-tiles', '60'],
                             text=True, capture_output=True, timeout=300)
-    if a.sieve_backend == 'cognition':
-        work = work / 'cognition'
+    work = work / 'cognition'
     print(result.stderr)
     print(result.stdout)
     if result.returncode:
@@ -75,10 +68,10 @@ with tempfile.TemporaryDirectory(prefix='gnfs-handoff-') as temp:
     assert all(line in result.stderr for line in logged)
     target = re.search(r'initial raw relation target=(\d+)', result.stderr)
     assert target and record['imported_raw_reports'] >= int(target[1])
-    collection_log = 'cognition tile=' if a.sieve_backend == 'cognition' else 'sieve-only: new relations='
+    collection_log = 'cognition tile='
     assert result.stderr.index(collection_log) < result.stderr.index('running CADO')
     state = read_inventory(work)
-    assert len(state['sources']) > (0 if a.sieve_backend == 'cognition' else 3)
+    assert len(state['sources']) > 0
     summary = json.loads((work / 'filtering.json').read_text())
     assert summary['product_verified'] and summary['excess'] > 0
     # Exercise real Windows spawn from the public Bazel zip, with enough shards
@@ -87,10 +80,13 @@ with tempfile.TemporaryDirectory(prefix='gnfs-handoff-') as temp:
     fixture.mkdir()
     fixture_poly = root / 'parallel.poly'
     fixture_poly.write_text('n: 10763\nY0: -13\nY1: 2\nc0: -5\nc1: 3\nc2: -1\nc3: 5\n')
-    (fixture / 'manifest.txt').write_text(
-        'GNFS029 10763 degree=3 m=5388 Y0=-13 Y1=2 skew_log2=0 '
-        'coefficients=-5,3,-1,5, '
-        '100 300 2 64 16 4096 0 0 0 1 16 0 0 1000 4 100 0 raw-v1\n')
+    from tools.finish import FIELDS
+    fixture_job = dict.fromkeys(FIELDS, 0)
+    fixture_job.update(n=10763, degree=3, y0=-13, y1=2, coefficients=[-5,3,-1,5],
+        collector='cognition', B=100, lim0=100, lim1=100, lp=1<<39, lpb0=38, lpb1=39,
+        mfb0=109, mfb1=120, I=12, width=4096, height=2048, q_min=101, q_max=1001,
+        qrange=100, sieve_image='cado-nfs-cognition', ncurves0=20, ncurves1=20)
+    (fixture / 'manifest.txt').write_text('GNFS030 ' + json.dumps(fixture_job))
     for tile in range(258):
         (fixture / f'tile-{tile}.rels').write_text(
             f'# GNFS-GPU tile {tile} q=0 root=0 a0=1 b0=0 a1=0 b1=1 lo=-32 j0=1 w=64 h=16\n'

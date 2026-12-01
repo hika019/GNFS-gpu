@@ -650,3 +650,41 @@ boundaries/pseudoprimes, GNFS030 and side LP bounds, publication failure, cursor
 recovery, fresh empty-job bootstrap, auto routing and supported GPU geometry.
 Certificate checking streams to a discard sink instead of copying entire shards
 into memory. Final git diff --check passes.
+
+2026-12-01 JST: a single production Cognition collection pipeline
+Removed decimal-size routing, --sieve-backend, hidden --native and --gpu-binary
+bypasses. //:gnfs and //:finish now share Cognition collection for ordinary runs,
+sieve-only, resume, initial bulk collection and filtering-driven replenishment.
+--cpu changes hardware inside the same Cognition collector. CADO postprocessing
+always uses --server with qmax=qmin and never starts a separate CPU las collector.
+Removed the native subprocess collector and old bootstrap/cache-recovery path.
+The CPU planning helper is used only for parameters, seed generation and exact
+polynomial validation. Planning output is captured; --plan prints the actual
+Cognition profile, including the I12 minimum for small implicit geometries.
+Trivial even/square arithmetic still returns factors before GNFS is needed.
+
+Production Bazel deps(//:gnfs): gnfs_cpu is present; gnfs_native, gpu_kernels and
+nvrtc13 are absent. Native kernel test targets remain development diagnostics,
+with their binaries excluded from production collection. Removed //:cpu alias;
+the CPU command is //:gnfs -- N --cpu. large_sieve_e2e aliases cognition_e2e so it
+cannot silently test a different algorithm.
+
+PASS GPU public CLI cognition_e2e63.7s and CPU public CLI finish_e2e63.1s.
+Both omit --poly-file, generate a seed using the CPU planning helper, collect
+through Cognition, fully validate certificates before publication, import/filter,
+finish LA/sqrt, and verify factors1000000007*1000000009. The CPU test does not
+pass a GPU device into its collector container. GPU test checks CUDA Krylov/Mksol.
+Both also verify parallel structural/full imports from GNFS030 fixture manifests.
+PASS final finish_unit47 cases (13.0s) and polyselect_unit10 cases (7.4s): sizes,
+hardware/modes all share one collector; removed bypass flags are rejected; empty
+job bootstrap, incremental import, cursor recovery, verification and bounds pass.
+
+Actual280-digit dataset resumes with the same command: next interval3 commits
+q=[10000300,10000400),0 reports; cursor advances to4, previous6 reports retained.
+A single empty interval is not a claim of sustained zero yield. No full280-digit
+factorization or RSA100/129 throughput comparison is established by these tests.
+Small10763 --plan confirms collector=cognition, I12, lpb17/17, mfb18/18.
+Actual Linux-host and physical multi-GPU testing remain outside this validation.
+Artifacts: out/cognition-only-final.log, out/cognition-only-cpu.log,
+out/cognition-only-unit-final.log, out/cognition-only-resume.log,
+out/cognition-only-deps.log, out/cognition-only-plan-clean.log.

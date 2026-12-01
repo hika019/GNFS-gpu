@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
 """Finish GNFS-GPU raw shards with CADO filtering, block Wiedemann and sqrt.
 
-Uses tools/cado-gpu/Dockerfile by default, or tools/cado/Dockerfile with
---cado-backend cpu. With --gpu-binary, collect
-additional GPU tiles only when CADO filtering actually needs more relations.
-Without it, CADO's CPU siever supplies any missing relations. No known factors
+Uses Cognition for all relation collection, on GPU or CPU. CADO performs
+filtering, linear algebra and square root; it never starts another siever. No known factors
 are used. All paths passed to this tool may be absolute (recommended with Bazel).
 """
 import argparse
@@ -672,8 +670,7 @@ def probe_cado_gpu(args):
 
 
 def cado_command(args, job, qnext):
-    # Match the actual symmetric export bounds, rather than silently using c130's
-    # different side-1 parameters. CADO can still append compatible relations.
+    # Match the actual side-specific export bounds throughout postprocessing.
     lpb = (job['lp'] - 1).bit_length()
     cmd = ['docker', 'run', '--rm', '--name', 'gnfs-finish-' + uuid.uuid4().hex[:12],
            '--hostname', 'buildkitsandbox', *cado_gpu_options(args),
@@ -682,8 +679,7 @@ def cado_command(args, job, qnext):
            '-t', str(args.threads)]
     if len(str(job['n'])) < 30:
         cmd += ['--parameters', '/cado/parameters/factor/params.c30']
-    if args.gpu_binary or args.filter_only:
-        cmd += ['--server']
+    cmd += ['--server']
     cmd += [str(job['n']),
            'tasks.workdir=/work/' + ('cado-cognition' if getattr(args, 'cado_backend', 'cpu') == 'cognition' else 'cado'),
            'tasks.name=gnfs',
@@ -698,15 +694,9 @@ def cado_command(args, job, qnext):
     if getattr(args, 'cado_backend', 'cpu') == 'cognition':
         cmd += ['tasks.linalg.bwc.execpath=/usr/local/bin',
                 'tasks.linalg.bwc.execbin=cognition-bwc']
-    if args.gpu_binary or args.filter_only:
-        # No CPU sieve jobs: CADO attempts filtering on available reports, then
-        # requests more if necessary. qmax=qmin makes that request return failure.
-        cmd += [f'tasks.sieve.qmax={qnext}']
-    else:
-        # Explicit parameter files (including the small-input c30 fallback) do
-        # not automatically start local clients. Never leave CPU mode waiting
-        # forever on a work queue without any workers.
-        cmd += ['slaves.hostnames=localhost']
+    # Cognition is the sole collector, including in CPU mode. CADO only filters
+    # and finishes these reports; it never launches its own CPU las work queue.
+    cmd += [f'tasks.sieve.qmax={qnext}']
     return cmd
 
 
@@ -792,44 +782,13 @@ def next_tile_index(work):
 
 
 def collect(args, job, target, relation_count=0):
-    cmd = [str(args.gpu_binary), str(job['n']), '--poly-file', str(args.poly_file),
-           '--relation-dir', str(args.relation_dir), '--sieve-only', '--tiles', str(target)]
-    if relation_count:
-        cmd += ['--relations-target', str(relation_count)]
-    for key in FIELDS:
-        value = job[key]
-        if key == 'all':
-            if value:
-                cmd.append('--all')
-        elif key == 'q':
-            if value or not job['q_min']:
-                cmd += ['--q', str(value)]
-        elif key in ('q_min', 'q_max'):
-            if value:
-                cmd += ['--' + key.replace('_', '-'), str(value)]
-        else:
-            cmd += ['--' + key.replace('_', '-'), str(value)]
-    cmd += list(getattr(args, 'native_options', ()))
-    lock = getattr(args, 'work_lock', None)
-    if lock is None:
-        subprocess.run(cmd, check=True)
-        return
-    proc = lock.popen(cmd)
-    try:
-        rc = proc.wait()
-        if rc:
-            raise subprocess.CalledProcessError(rc, cmd)
-    except BaseException:
-        if proc.poll() is None:
-            proc.terminate()
-        proc.wait()
-        raise
-    finally:
-        if proc.poll() is not None:
-            lock.child_done()
+    if job.get('collector') != 'cognition':
+        raise ValueError('only Cognition collection is supported; start a new Cognition dataset')
+    from tools.large_sieve import collect as cognition_collect
+    return cognition_collect(args, job, target, relation_count)
 
 
-def main(argv=None, native_options=(), collector=None):
+def main(argv=None, collector=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--poly-file', type=Path, required=True)
     p.add_argument('--relation-dir', type=Path, required=True)
@@ -837,9 +796,9 @@ def main(argv=None, native_options=(), collector=None):
     add_cado_options(p)
     p.add_argument('--threads', type=int, default=os.cpu_count() or 1,
                    help='Python import workers and CADO threads; default: all logical CPUs')
-    p.add_argument('--gpu-binary', type=Path,
-                   help='continue GPU collection when filtering needs more reports')
-    p.add_argument('--tiles-per-round', type=int, default=10000)
+    p.add_argument('--cpu', action='store_true', help='use the Cognition CPU siever')
+    p.add_argument('--log-every', type=int, default=10)
+    p.add_argument('--tiles-per-round', type=int, default=10)
     p.add_argument('--max-tiles', type=int, default=0, help='0 = unlimited GPU tile budget')
     p.add_argument('--filter-only', action='store_true', help='do not collect missing reports')
     p.add_argument('--prepare-only', action='store_true')
@@ -849,13 +808,10 @@ def main(argv=None, native_options=(), collector=None):
                    help='fully recheck certificates of newly imported relations (for external data/audit)')
     args = p.parse_args(argv)
     resolve_cado_options(args, p)
-    args.native_options = list(native_options)
     collect_relations = collector or collect
-    if args.threads < 1 or args.tiles_per_round < 1 or args.max_tiles < 0:
+    if args.threads < 1 or args.tiles_per_round < 1 or args.max_tiles < 0 or args.log_every < 0:
         p.error('threads and tiles-per-round must be positive; max-tiles must be >=0')
-    if args.filter_only and args.gpu_binary:
-        p.error('--filter-only and --gpu-binary are mutually exclusive')
-    for key in ('poly_file', 'relation_dir', 'work_dir', 'gpu_binary'):
+    for key in ('poly_file', 'relation_dir', 'work_dir'):
         value = getattr(args, key)
         if value is not None:
             setattr(args, key, value.resolve())
@@ -876,7 +832,7 @@ def main(argv=None, native_options=(), collector=None):
                 ['docker', 'image', 'inspect', '--format', '{{.Id}}', args.image], text=True).strip()
             if args.cado_backend == 'cognition':
                 probe_cado_gpu(args)
-        if collector and not any(args.relation_dir.glob('tile-*.rels')) and not (args.prepare_only or args.filter_only):
+        if not any(args.relation_dir.glob('tile-*.rels')) and not (args.prepare_only or args.filter_only):
             ImportInventory(args.work_dir, job['manifest']).close()
             total, qnext = 0, job['q_min']
         else:
@@ -887,11 +843,11 @@ def main(argv=None, native_options=(), collector=None):
         wanted = relation_target(job)
         log_message(f'initial raw relation target={wanted} available={total}; '
               'filtering determines sufficiency')
-        while args.gpu_binary and total < wanted:
+        while not args.filter_only and total < wanted:
             next_tile = next_tile_index(args.work_dir)
             if args.max_tiles and next_tile >= args.max_tiles:
                 break
-            # Native collection stops on actual accepted reports, not an extrapolated yield.
+            # Collection stops on actual accepted reports, not an extrapolated yield.
             collect_relations(args, job, args.max_tiles, relation_count=wanted - total)
             previous = total
             total, qnext = prepare(args.relation_dir, args.work_dir, job, args.threads,
@@ -917,7 +873,7 @@ def main(argv=None, native_options=(), collector=None):
                 return 0
             if not needs_more:
                 raise RuntimeError('unexpected CADO state')
-            if not args.gpu_binary:
+            if args.filter_only:
                 log_message('insufficient relations after filtering; no factors found')
                 return 1
             next_tile = next_tile_index(args.work_dir)

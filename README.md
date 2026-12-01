@@ -1,8 +1,10 @@
 # GNFS CUDA / NVRTC
 
-実験的な GPU GNFS。入口は `//:gnfs` に統一。通常実行は因子取得まで進み、小規模入力はネイティブ、大きな入力と `--relation-dir` を指定したジョブは GPU 収集と CADO-NFS の filter・Block Wiedemann・平方根を使う。`--sieve-only` を明示した場合だけ関係式の保存で止まる。`//:finish` は `//:gnfs` と同じ引数・同じ動作の互換名。小規模入力で GPU 追加収集を含む完走を実証したが、RSA-129 の再計算による完走は未実証。
+実験的な GPU GNFS。入口は `//:gnfs` に統一。通常実行は因子取得まで進み、全サイズ共通でCognitionによる収集とCADO-NFSのfilter・Block Wiedemann・平方根を使う。桁数による経路選択、ネイティブ収集へのフォールバック、CADOによる別のCPUふるい起動は行わない。`--sieve-only` を明示した場合だけ関係式の保存で止まる。`//:finish` は `//:gnfs` と同じ引数・同じ動作の互換名。小規模入力で GPU 追加収集を含む完走を実証したが、RSA-129 の再計算による完走は未実証。
 
-## 性能と収率
+## 過去のネイティブカーネルの性能と収率
+
+この節の数値は開発用ネイティブ実装の記録であり、現行Cognition経路の測定値ではない。
 
 RTX 4090 / Windows 11 / 20 スレッドでの実測。比較相手は同一マシン上の Docker 内 CADO-NFS `las`（git master, 20 スレッド）。
 
@@ -25,9 +27,17 @@ bazel build //:gnfs
 bazel test //:gpu_e2e //:scale_gpu //:advanced_gpu --test_output=all
 ```
 
-`scale_cpu` と `scale_gpu` は同じソースから `.pyc` を生成するため、同一の `bazel test` 呼び出しには含めない。
+本番CLIの検証は次を実行する。同じCognition収集をGPUとCPUで試し、素因数の積まで確認する。
 
-CPU のみで実行する場合は `bazel run //:gnfs -- 100160063 --cpu`。GPU は `bazel run //:gnfs -- 100160063`。GPU はデバイスの Compute Capability を実行時に検出する。`--config=ada` 等は互換用の別名。
+```sh
+bazel test //:finish_unit //:polyselect_unit --test_output=errors
+bazel test //:cognition_e2e --test_output=errors
+bazel test //:finish_e2e --test_output=errors
+```
+
+上記より前に記載した `gpu_e2e` / `scale_*` / `advanced_*` は開発用ネイティブカーネルの検証であり、本番CLIの収集には使わない。同じソースのCPU/GPUテストは別のBazel呼び出しで実行する。旧 `//:cpu` 別名は削除した。
+
+収集には全サイズで `cado-nfs-cognition` イメージが必要。CPU のみで実行する場合は `bazel run //:gnfs -- 100160063 --cpu`。GPU は `bazel run //:gnfs -- 100160063`。GPU はデバイスの Compute Capability を実行時に検出する。`--config=ada` 等は互換用の別名。
 
 `.bazelignore` で `out`・`rels`・`rels.work` を再帰的なターゲット探索から除外する。生成物や検証用Bazel出力内の別リポジトリをプロジェクトのパッケージとして探索しないための設定。VS CodeのBazel拡張による問い合わせとビルドの競合は、ワークスペース設定 `bazel.commandLine.queriesShareServer: false` で分離できる。生成ディレクトリは `files.watcherExclude` でも除外する。
 
@@ -42,15 +52,15 @@ bazel run //:gnfs -- 11438162575788886766923577997614661201021829672124236256256
 
 ### 保存済み Relation から因子まで進める
 
-CADOで選択済みの多項式と明示した入力多項式は、初回収集を始める前に `job.poly` へ原子的に保存する。初回収集の途中で中断しても同じコマンドで再開できる。旧版で `job.poly` が欠けた場合は、`polyselect/selection.json` の選択済み候補をN・SHA-256・関係式manifestと照合して復元する。候補が失われている、変更されている、別ジョブのものである場合は復元を止める。復元時に多項式探索はやり直さない。
+CADOで選択済みの多項式と明示した入力多項式は、初回収集を始める前に `job.poly` へ原子的に保存する。初回収集の途中で中断しても同じコマンドで再開できる。古い収集データを新経路へ変換・再利用する互換処理は行わない。保存済み多項式がない場合は `--poly-file` で指定する。
 
-大規模な後処理には Docker と NVIDIA GPU を渡せる実行環境が必要。既定は後述の `tools/cado-gpu/Dockerfile` から構築する `cado-nfs-cognition`。CPU後処理を選ぶ場合は従来の `cado-nfs-local` を構築し、`--cado-backend cpu` を指定する。新規収集と再開は同じコマンドを使う。`--work-dir` と `--gpu-binary` の指定は不要。新規・再開とも、最初の filtering 前に関係式の目安まで収集し、その後の不足分も GPU で追加する。Windows の例:
+大規模な後処理には Docker と NVIDIA GPU を渡せる実行環境が必要。既定は後述の `tools/cado-gpu/Dockerfile` から構築する `cado-nfs-cognition`。CPU後処理を選ぶ場合は従来の `cado-nfs-local` を構築し、`--cado-backend cpu` を指定する。新規収集と再開は同じコマンドを使う。`--work-dir` の指定は不要。新規・再開とも、最初の filtering 前に関係式の目安まで収集し、その後の不足分も GPU で追加する。Windows の例:
 
 ```powershell
 bazel run //:gnfs -- 114381625757888867669235779976146612010218296721242362562561842935706935245733897830597123563958705058989075147599290026879543541 --poly-file C:/Users/hikar/develop/GNFS-gpu/polys/rsa129.poly --relation-dir C:/Users/hikar/develop/GNFS-gpu/rels --tiles 2000
 ```
 
-再開時の収集パラメータは `manifest.txt` から復元し、指定した N・多項式と照合する。通常モードではまず `ceil(0.83 × 0.81 × 2 × lp / ln(lp))` 件の raw reports を目安にまとめて収集し、その後 filtering を試す。この目安は十分な独立関係式があることを保証しない。初回の停止はタイルの収率予測ではなく実際の保存件数で決める。`--tiles` は filtering 後に不足した場合の1回の追加タイル数（既定 10000）。`--tiles 0` も無制限の完走モードとして扱う。全体の探索上限を設けたい場合は `--max-tiles`（既存分を含む、既定 0 = 無制限）を使う。`--sieve-only` モードでは従来どおり `--tiles` は累計のタイル上限で、0 は無制限。任意の保存件数で止める場合は `--relations-target N` を指定する（今回の実行で新しく保存した raw reports を数え、タイル完了単位で停止する。GPU のパイプラインでは同時処理数（`--gpu-inflight`）分の処理が先行する）。目安まで集めた後の不足判定は CADO filtering で行うため、固定の 3000 万件を必要数とはしない。保存前にC++が全証明書（座標の primitive 条件、両ノルムの素因子積、uint64 素因子の素数性）を厳密検証する。Pythonの取り込みは形式・ヘッダ・末尾件数を確認し、128シャードずつ不変のgzipバンドルにまとめる。取り込み済みの元シャードは通常の再開では開かず、確定済み gzip バンドルを再利用する。Windowsの一時的なファイルロックによる更新失敗（WinError 5/32/33）は最大5秒再試行する。更新が失敗しても直前の取り込み履歴を保持し、同じコマンドで未確定分から再開できる。`--recheck-imported` を指定した場合だけ元シャードの SHA-256 を再確認する。新規シャードの数学的な再検証は既定で省き、外部データ・監査用の `--verify-relations` 指定時だけ行う。全 Relation を RAM に保持しない。
+再開時の収集パラメータは `manifest.txt` から復元し、指定した N・多項式と照合する。通常モードではまず `ceil(0.83 × 0.81 × 2 × lp / ln(lp))` 件の raw reports を目安にまとめて収集し、その後 filtering を試す。この目安は十分な独立関係式があることを保証しない。初回の停止はタイルの収率予測ではなく実際の保存件数で決める。`--tiles` は filtering 後に不足した場合の1回の追加タイル数（既定10区間）。`--tiles 0` も無制限の完走モードとして扱う。全体の探索上限を設けたい場合は `--max-tiles`（既存分を含む、既定 0 = 無制限）を使う。`--sieve-only` モードでは従来どおり `--tiles` は累計のタイル上限で、0 は無制限。任意の保存件数で止める場合は `--relations-target N` を指定する（今回の実行で新しく保存した raw reports を数え、タイル完了単位で停止する。停止はspecial-q区間の完了単位で判定する）。目安まで集めた後の不足判定は CADO filtering で行うため、固定の 3000 万件を必要数とはしない。保存前にPythonが全証明書（座標の primitive 条件、両ノルムの素因子積、uint64 素因子の素数性）を厳密検証する。Pythonの取り込みは形式・ヘッダ・末尾件数を確認し、128シャードずつ不変のgzipバンドルにまとめる。取り込み済みの元シャードは通常の再開では開かず、確定済み gzip バンドルを再利用する。Windowsの一時的なファイルロックによる更新失敗（WinError 5/32/33）は最大5秒再試行する。更新が失敗しても直前の取り込み履歴を保持し、同じコマンドで未確定分から再開できる。`--recheck-imported` を指定した場合だけ元シャードの SHA-256 を再確認する。新規シャードの数学的な再検証は既定で省き、外部データ・監査用の `--verify-relations` 指定時だけ行う。全 Relation を RAM に保持しない。
 
 後処理の保存先は既定で `<relation-dir>.work`（例: `rels.work`）。必要な場合だけ `--work-dir` で変更する。`--relation-dir` 自体も、大きな入力では省略時に `out/gnfs-<入力のハッシュ>/relations` を選ぶ。`--cpu` は初回収集と不足分の補完を CPU で行う。`--filter-only` は既存データの後処理だけを試し、足りなければ exit 1。`--prepare-only` は検証と取込ファイルの準備だけを行う。最終因子がすべて非自明で積が N に一致した場合だけ `factor ...` と `factors.json` を出力する。`filtering.json` に一意な件数、purge 後の行・ideal 数と excess、`finish.log` に直近の CADO ログを保存する。中断後は同じコマンドで再開する。仕上げ処理の二重起動はOSのロックで防ぐ。`.finish.guard` は終了後も残すため、削除しない。診断用の `finish.lock` は通常終了時に削除する。強制終了で残った新形式の記録は、次回起動で子プロセス・CADOコンテナが終了済みと確認できれば自動復旧する。生存中の子プロセス、稼働中コンテナ、起動途中で状態が不明な場合は復旧を止める。旧形式のPIDだけのロックは、関連プロセス・コンテナの停止確認後に一度だけ手動削除する。同じ work-dir / relation-dir の同時利用は非対応。
 
@@ -102,7 +112,7 @@ bazel run //:cado_matrix -- --work-dir /absolute/path/rels.work --output-dir /ab
 
 2026-11-30 の検証では、60 bit 入力の 6694 raw reports では不足と判定され、GPU 10 タイルの追加後、26970 raw / 26879 unique reports から `1000000007 * 1000000009` を取得。RSA-129 の保存済み 371734 raw reports は 368592 unique、121650 free relations を加えた purge 後は 7 行 / 1325 ideals / excess -1318 であり、まだ不足していた。この値から完走に必要な raw 件数は推定できない。
 
-## 速度と収率の調整（2026-11-30）
+## 過去のネイティブ実装: 速度と収率の調整（2026-11-30）
 
 因子基底は素数区間ごとに並列生成し、結合後の根の順序を維持する。GPU は法が 64 以下の小さい合同式を warp 全体で加算する。候補判定の倍精度ノルム評価は homogeneous Horner に変更した。厳密なノルム判定・因子証明書の検査は従来どおり行う。
 
@@ -155,15 +165,15 @@ N は十進任意精度整数。`--degree` は 3 以上。200 bit 以下の既�
 CADO-NFS の classic `n:`, `Y0:`, `Y1:`, `c0:` ... `cd:`, `skew:` ファイルを読み込める。`--poly-file` で指定し、共通根の合同式と primitive polynomial を検証する。`poly0`/`poly1` 形式は未対応。スキューは最も近い 2 の冪へ丸め、special-q 格子の Gauss reduction に利用する。`--write-poly` で内部選択多項式を同形式で保存する。ファイル指定には絶対パスを推奨（Bazel run の作業ディレクトリ対策）。`polys/rsa129.poly` は CADO polyselect（params.c130 既定値, 801 s）の出力。
 
 ```sh
-bazel run //:gnfs -- 100160063 --plan --write-poly /absolute/path/job.poly
-bazel run //:gnfs -- 100160063 --poly-file /absolute/path/job.poly --audit
+bazel run //:gnfs_native -- 100160063 --plan --write-poly /absolute/path/job.poly
+bazel run //:gnfs_native -- 100160063 --poly-file /absolute/path/job.poly --audit
 ```
 
 非モニック f の leading coefficient を C として、平方根処理は β=Cα、H(T)=C^(d-1) f(T/C) のモニックモデルを使う。合理側 g=Y1 a+Y0 b に対し、依存集合の個数を偶数にする列を追加し、平方根に (C/Y1)^(count/2) mod N の補正を適用する。偶数次数を含む有限体 Tonelli–Shanks と p-adic lifting の後で、厳密な平方および平方合同・GCD を検証する。
 
 ネイティブの平方根は inert prime witness が得られる多項式に限定される。leading coefficient と交わる代数側 norm または b、分岐素数に関する関係式は保守的に除外する。一般の素イデアル分解を実装したわけではない。raw export はこの内部制限を適用せず、両ノルムの完全な因数分解を証明書として出力する。
 
-## ふるいの構成
+## 開発用ネイティブカーネルの構成
 
 - **格子**: special-q ごとにスキュー付き Gauss reduction した基底で、i∈[−w/2, w/2)、j∈[1, h] の点を走査する。(a,b) と (−a,−b) は同一 Relation なので b<0 の点も扱い、検証時に b>0 へ正規化する。
 - **因子基底**: 根を法（素数冪）順に並べて GPU に常駐させ、タイルごとの Entry（格子への引き戻し）は GPU で生成する。CPU 参照と同じ関数を使う。
@@ -174,7 +184,7 @@ bazel run //:gnfs -- 100160063 --poly-file /absolute/path/job.poly --audit
 - **パイプライン**: 複数のタイルをそれぞれ別の non-blocking CUDA stream で同時に処理する（`--gpu-inflight`、既定6枚。`GNFS_PROFILE` 指定時は常に1枚。RSA-129 規模のタイルは1枚あたり約 0.4 GB のデバイスメモリを使う）。1タイル内の同期・転送の待ちを他のタイルのカーネルで埋める。デバイスメモリは stream ごとの stream 順序プールで再利用する。CPU は最も古いタイルから順に Relation を多スレッドで厳密に検証・保存する（ノルムと素因子の積、素数性）ため、出力は同時処理数によらない。進捗・終了時の `backend_seconds` は各タイルの所要時間の合計で、同時処理分が重なるため実経過時間より大きくなる。
 - **filtering / LA**: degree-1 singleton purge と degree-2 merge を反復し、履歴を XOR DAG に保持して依存関係を元の Relation ID に戻す。残った行列は疎 Gaussian elimination。大きな入力では Relation が 10% 増えるまで再実行しない。
 
-## ディスクベースの Relation 収集
+## 開発用ネイティブカーネルのRelation収集
 
 ふるい・取り込み・CADO後処理のログには、ホストのローカル日時・ミリ秒・UTCオフセットを付ける。例：`[2026-12-01 09:12:34.567+09:00] Info:Linear Algebra: Starting`。CADOの出力はホストで受信した時刻を使い、端末と `<work-dir>/finish.log` に同じ時刻付きの行を記録する。本文内のETA等は元の表記を保持する。`factor ...` や設定JSONの標準出力、関係式・多項式ファイルは従来の形式を使う。変更は次回起動から適用される。
 
@@ -221,12 +231,14 @@ docker run --rm --hostname buildkitsandbox -v "$PWD/polys:/w" cado-nfs-local bas
   /cado/build/buildkitsandbox/sieve/makefb -poly rsa129.poly -side 1 -lim 6000000 -maxbits 13 -out rsa129.roots1.gz -t 20 && \
   /cado/build/buildkitsandbox/sieve/las -poly rsa129.poly -fb1 rsa129.roots1.gz -lim0 6000000 -lim1 6000000 \
   -lpb0 28 -lpb1 28 -mfb0 56 -mfb1 56 -ncurves0 11 -ncurves1 13 -I 13 -q0 1000000 -q1 1003000 -t 20 -out las.txt"
-bazel run //:gnfs -- <RSA-129> --poly-file $PWD/polys/rsa129.poly --B 6000000 --lp 268435456 \
+bazel run //:gnfs_native -- <RSA-129> --poly-file $PWD/polys/rsa129.poly --B 6000000 --lp 268435456 \
   --width 8192 --height 4096 --q-min 1000000 --q-max 1003000 --tiles 0 --sieve-only --relation-dir $PWD/rels
 python tools/cado_compare.py --poly polys/rsa129.poly --ours rels --cado polys/las.txt --B 6000000 --lp 268435456
 ```
 
-## 主要引数
+## 開発用ネイティブカーネルの主要引数
+
+以下は `//:gnfs_native` / `//:gnfs_cpu` の検証用オプション。本番の `//:gnfs` / `//:finish` はCognition収集だけを実行し、受理する引数は `bazel run //:gnfs_native -- --help` に表示する。
 
 |引数|意味|
 |---|---|
@@ -246,11 +258,11 @@ python tools/cado_compare.py --poly polys/rsa129.poly --ours rels --cado polys/l
 
 `--small`, `--batch` は互換のため受理するが、現在のふるいでは使わない。
 
-## 150桁超の関係式収集と64bit証明書
+## 全サイズ共通のCognition収集と64bit証明書
 
-`--sieve-backend auto`（既定）は150桁を超える入力で、同じ固定コミットのCognition GPUふるい `cognition-glas` を使う。従来はネイティブの固定 `lp=2^31` と補因子処理が大入力に合わず、280桁の実行で2,730タイル、採用0件だった。新経路はCADOの桁数別パラメータからside別の `lpb/mfb/ncurves` を取得する。今回の280桁では `lpb=38/39, mfb=109/120`。スコア計算はGPU、補因子分解はCognitionの適応経路（CPUのCADO faculを含む）で行い、保存前にPythonで座標・両ノルムの素因子積・uint64素因子の素数性を独立に確認する。
+入力の桁数にかかわらず、同じ固定コミットのCognition GPUふるい `cognition-glas` を使う。`--sieve-backend`、隠しオプション `--native`、`--gpu-binary` は削除した。通常・ふるいのみ・再開・追加収集は同じ収集関数を通る。従来はネイティブの固定 `lp=2^31` と補因子処理が大入力に合わず、280桁の実行で2,730タイル、採用0件だった。新経路はCADOの桁数別パラメータからside別の `lpb/mfb/ncurves` を取得する。今回の280桁では `lpb=38/39, mfb=109/120`。スコア計算はGPU、補因子分解はCognitionの適応経路（CPUのCADO faculを含む）で行い、保存前にPythonで座標・両ノルムの素因子積・uint64素因子の素数性を独立に確認する。
 
-因子基底とタイルはメモリ使用量を抑えるため従来の自動設定を維持する（今回 `lim=38M/38M, I=14`）。これはCADO c270の全設定をそのまま採用したものではなく、この規模での完走・最適性能を保証する設定でもない。実際の値はログと `profile.json` に残す。`--sieve-backend cognition` で小入力にも選べ、`--sieve-backend native` で従来経路を選べる。`--cpu` は収集のGPU使用を止める。
+因子基底とタイルはメモリ使用量を抑えるため従来の自動設定を維持する（今回 `lim=38M/38M, I=14`）。これはCADO c270の全設定をそのまま採用したものではなく、この規模での完走・最適性能を保証する設定でもない。実際の値はログと `profile.json` に残す。小入力も同じ経路を使う。`--cpu` は収集のGPU使用を止める。
 
 旧データを保持するため、新経路は指定した関係式ディレクトリの `cognition/` と作業ディレクトリの `cognition/` に保存する。多項式は既存の検証済みスナップショットを再利用し、旧シャードとは混ぜない。新しいmanifestは `GNFS030`、従来の `GNFS029` も読み込める。公開済みシャードとspecial-qカーソルを原子的に保存し、途中停止後も確定済み区間を再計算しない。
 
@@ -258,7 +270,7 @@ python tools/cado_compare.py --poly polys/rsa129.poly --ours rels --cado polys/l
 
 CognitionのGPUふるいは `I=12..17` に対応する。小入力で明示選択した場合、幅・高さが未指定なら最低4096×2048へ調整する。明示した幅・高さが対応範囲外の場合は、収集開始前にエラーにする。
 
-ネイティブ経路も `--lp`、GPU/CPU証明書、raw出力をuint64へ拡張した。64bit以内の補因子はGPUで処理し、それを超える残余は従来のCPU処理になる。大入力には上記Cognition経路を使う。イメージを以前ビルド済みでも、GPUふるいを含む現行Dockerfileで一度再ビルドする。
+開発用ネイティブカーネルの `--lp`、GPU/CPU証明書、raw出力もuint64へ拡張済みだが、本番CLIの収集には使わない。本番のBazel実行データから旧GPU収集バイナリを外し、CPUヘルパーは多項式生成・設定確認・既約性検証だけに使う。`--plan` もCognitionの実際のプロファイルを出力する。イメージを以前ビルド済みでも、GPUふるいを含む現行Dockerfileで一度再ビルドする。
 
 ```sh
 docker build --build-arg CUDA_ARCH=89 --build-arg JOBS=8 -t cado-nfs-cognition tools/cado-gpu
@@ -291,7 +303,7 @@ Adaでは共有メモリclusterを使わない経路をビルドし、`GLAS_FILL
 
 `TEST_RESULTS.txt`, `test_logs/` を参照。
 
-## 初回収集とホスト検証の改善（2026-11-30）
+## 過去のネイティブ実装: 初回収集とホスト検証の改善（2026-11-30）
 
 初回は目安の件数までまとめて収集する。既定の lp では RSA100 が2,603,620件、RSA-129が18,597,283件（従来の目安の0.83倍）。これは raw reports の開始目安であり、必要総数の確定値ではない。既に目安以上あるジョブや `--filter-only` は追加収集せず後処理へ進む。`--max-tiles` があれば常にその上限を優先する。
 
@@ -309,7 +321,7 @@ RTX 4090 / Windows / 20論理CPU、同じ RSA100 多項式、B=650000、lp=2^25�
 
 取り込み済み60,000シャード／3,448,209 raw reportsの再開準備は、元シャードの再確認ありで7.156秒、既定の省略時は0.461秒（各2回の中央値）。新規シャードの形式確認は省略しない。数学的な再検証は現在 `--verify-relations` 指定時だけ行う。測定ログは `out/host-speed/`、検証範囲は `TEST_RESULTS.txt` に記録する。
 
-## Cognition の GPU ふるい設計の取り込み（2026-11-30）
+## 過去のネイティブ実装: Cognition の GPU ふるい設計の取り込み（2026-11-30）
 
 [Cognition の公開実装](https://github.com/cognition-research/cado-nfs-public/blob/b5ca9c4fd3e331edc8978f93830f8de1e8dda70c/gpu-siever/src/sieve_core_gpu.cu) を参考に、代数側を先に判定し、その生存点だけ有理側の疎な当たりを書き出す方式を独自実装した。各行のスコア加算から候補判定まで共有メモリ上で完結させ、全点のスコアをグローバルメモリへ書き戻す処理を省く。32-bit のスコア精度を維持し、8192×4096 のタイルでは従来のスコア配列2枚・計256 MiBを確保しない。別途バケット等を使うため、これは総VRAM使用量の削減値ではない。
 

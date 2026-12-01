@@ -1,4 +1,4 @@
-"""64-bit large-prime collection through Cognition, retaining the finish pipeline."""
+"""The single Cognition relation-collection pipeline for every input size."""
 import copy
 import hashlib
 import json
@@ -108,7 +108,7 @@ def collect(args, job, target, relation_count=0):
         state['next_tile'] += 1
     finish.atomic_json(cursor_file, state)
     began, initial = time.monotonic(), state['reports']
-    cpu = '--cpu' in getattr(args, 'native_options', ())
+    cpu = getattr(args, 'cpu', False)
     gpu_args = copy.copy(args)
     gpu_args.cado_backend = 'cognition'
     gpu_args.cado_hosts = None
@@ -149,15 +149,19 @@ def collect(args, job, target, relation_count=0):
         state.update(next_tile=tile + 1, reports=state['reports'] + count)
         finish.atomic_json(cursor_file, state)
         elapsed = time.monotonic() - began
-        finish.log_message(f'cognition tile={tile} q={q0}:{q1} verified={count} '
-                           f'total={state["reports"]} rels_per_sec={(state["reports"]-initial)/max(elapsed,1e-9):.3f}')
+        log_every = getattr(args, 'log_every', 10)
+        done = ((target and state['next_tile'] >= target) or
+                (relation_count and state['reports'] - initial >= relation_count))
+        if log_every and (state['next_tile'] == 1 or state['next_tile'] % log_every == 0 or done):
+            finish.log_message(f'cognition tile={tile} q={q0}:{q1} verified={count} '
+                               f'total={state["reports"]} rels_per_sec={(state["reports"]-initial)/max(elapsed,1e-9):.3f}')
 
 
 def main(args, options, backend, base):
     allowed = {'--B', '--lp', '--k', '--width', '--height', '--q', '--q-min', '--q-max', '--degree'}
     for index in range(0, len(options), 2):
         if options[index] not in allowed or index + 1 == len(options):
-            raise ValueError(f'option {options[index]} is native-only; use --sieve-backend native')
+            raise ValueError(f'unsupported Cognition option: {options[index]}')
     overrides = dict(zip(options[::2], map(int, options[1::2])))
     # Keep old native shards/checkpoints intact. Profiles with different LP/MFB
     # bounds must never silently reuse their imports or tile numbering.
@@ -175,9 +179,11 @@ def main(args, options, backend, base):
     image = args.image if args.cado_backend == 'cognition' else 'cado-nfs-cognition'
     n = int(args.n)
     manifest = directory / 'manifest.txt'
-    from tools.gnfs import recover_job_polynomial, save_job_polynomial
+    from tools.gnfs import save_job_polynomial
     with finish.FinishLock(work):
         if manifest.exists():
+            if args.poly_file:
+                save_job_polynomial(args.poly_file, work / 'job.poly')
             job = finish.read_job(directory, work / 'job.poly')
             if job['n'] != n:
                 raise ValueError('N does not match the Cognition relation manifest')
@@ -201,15 +207,20 @@ def main(args, options, backend, base):
             polynomial = args.poly_file
             if polynomial is None and (parent_work / 'job.poly').is_file():
                 polynomial = parent_work / 'job.poly'
-            if polynomial is None and (original / 'manifest.txt').is_file():
-                polynomial = recover_job_polynomial(original, parent_work, n)
             settings = json.loads(subprocess.check_output([backend, args.n, *options, '--settings'], text=True))
+            if '--width' not in options and '--height' not in options and settings['width'] < 4096:
+                settings.update(width=4096, height=2048)
             metadata = polyselect.parameters(n, image)
+            if polynomial is None and n.bit_length() <= 200:
+                polynomial = work / 'seed.poly'
+                subprocess.run([backend, args.n, *options, '--cpu', '--plan', '--write-poly', str(polynomial)],
+                               check=True, capture_output=True, text=True)
             if polynomial is None:
                 selection_settings = dict(settings, lp=1 << max(int(metadata['values'].get(f'tasks.lpb{s}', 31)) for s in (0, 1)))
                 polynomial = polyselect.select(n, parent_work / 'polyselect', selection_settings, backend,
                                                image=image, threads=args.threads, seconds=args.poly_seconds)
-            subprocess.run([backend, args.n, *options, '--poly-file', str(polynomial), '--plan'], check=True)
+            subprocess.run([backend, args.n, *options, '--cpu', '--poly-file', str(polynomial), '--plan'],
+                           check=True, capture_output=True, text=True)
             snapshot = save_job_polynomial(polynomial, work / 'job.poly')
             job = profile(n, snapshot, settings, metadata, options, args.sieve_qrange or 1000, image)
             text = 'GNFS030 ' + json.dumps(job, sort_keys=True, separators=(',', ':'))
@@ -223,28 +234,31 @@ def main(args, options, backend, base):
     finish.log_message(f'Cognition collection: relations={directory} work={work} '
                        f'lim={job["lim0"]}/{job["lim1"]} lpb={job["lpb0"]}/{job["lpb1"]} '
                        f'mfb={job["mfb0"]}/{job["mfb1"]} I={job["I"]}')
+    if args.plan:
+        print(json.dumps({k: v for k, v in job.items() if k != 'manifest'}, sort_keys=True))
+        return 0
     if args.sieve_only:
         args.work_dir, args.relation_dir = work, directory
-        args.native_options = ['--cpu'] if args.cpu else []
         with finish.FinishLock(work) as lock:
             args.work_lock = lock
-            collect(args, job, args.tiles or 0)
+            collect(args, job, args.tiles or 0, args.relations_target)
         return 0
     opts = ['--poly-file', str(work / 'job.poly'), '--relation-dir', str(directory),
             '--work-dir', str(work), '--threads', str(args.threads), '--image', args.image,
             '--cado-backend', args.cado_backend, '--cado-gpus', args.cado_gpus,
             '--cado-lingen', args.cado_lingen, '--cado-mpi', args.cado_mpi,
-            '--tiles-per-round', str(args.tiles or 10), '--max-tiles', str(args.max_tiles)]
+            '--tiles-per-round', str(args.tiles or 10), '--max-tiles', str(args.max_tiles),
+            '--log-every', str(args.log_every)]
+    if args.cpu:
+        opts += ['--cpu']
     if args.cado_hosts:
         opts += ['--cado-hosts', args.cado_hosts]
     if args.prepare_only:
         opts += ['--prepare-only']
     elif args.filter_only:
         opts += ['--filter-only']
-    else:
-        opts += ['--gpu-binary', backend]
     if args.verify_relations:
         opts += ['--verify-relations']
     if args.recheck_imported:
         opts += ['--recheck-imported']
-    return finish.main(opts, native_options=['--cpu'] if args.cpu else [], collector=collect)
+    return finish.main(opts)

@@ -40,24 +40,13 @@ py_binary(
     srcs = ["//tools:gnfs.py", "//tools:large_sieve.py"],
     main = "//tools:gnfs.py",
     deps = [":finish_lib", ":polyselect_lib", "@rules_python//python/runfiles"],
-    data = [":gnfs_native", "//tools:cado-gpu/collect-run.py"],
+    data = [":gnfs_cpu", "//tools:cado-gpu/collect-run.py"],
     python_version = "3.12",
 )
 
 alias(name = "finish", actual = ":gnfs")
 
-py_test(
-    name = "large_sieve_e2e",
-    srcs = ["tests/finish_e2e.py"],
-    main = "tests/finish_e2e.py",
-    deps = [":finish_lib", ":polyselect_lib", "@rules_python//python/runfiles"],
-    args = ["$(rlocationpath :gnfs_cpu)", "$(rlocationpath :gnfs)", "--cado-backend", "cognition", "--sieve-backend", "cognition"],
-    data = [":gnfs_cpu", ":gnfs"],
-    tags = ["manual", "requires-gpu", "requires-docker", "no-remote-exec", "no-cache"],
-    size = "large",
-    timeout = "long",
-    python_version = "3.12",
-)
+alias(name = "large_sieve_e2e", actual = ":cognition_e2e")
 
 py_binary(
     name = "cado_matrix",
@@ -73,8 +62,8 @@ py_test(
     srcs = ["tests/finish_e2e.py"],
     main = "tests/finish_e2e.py",
     deps = [":finish_lib", ":polyselect_lib", "@rules_python//python/runfiles"],
-    args = ["$(rlocationpath :gnfs_cpu)", "$(rlocationpath :gnfs)", "--cado-backend", "cognition"],
-    data = [":gnfs_cpu", ":gnfs"],
+    args = ["$(rlocationpath :gnfs)", "--cado-backend", "cognition"],
+    data = [":gnfs"],
     tags = ["manual", "requires-gpu", "requires-docker", "no-remote-exec", "no-cache"],
     size = "large",
     timeout = "long",
@@ -112,8 +101,8 @@ py_test(
     srcs = ["tests/finish_e2e.py"],
     main = "tests/finish_e2e.py",
     deps = [":finish_lib", ":polyselect_lib", "@rules_python//python/runfiles"],
-    args = ["$(rlocationpath :gnfs_cpu)", "$(rlocationpath :gnfs)"],
-    data = [":gnfs_cpu", ":gnfs"],
+    args = ["$(rlocationpath :gnfs)"],
+    data = [":gnfs"],
     tags = ["manual", "requires-gpu", "requires-docker", "no-remote-exec", "no-cache"],
     size = "large",
     timeout = "long",
@@ -161,7 +150,8 @@ cc_binary(
     deps = [":core", "@boost.multiprecision"],
 )
 
-alias(name = "cpu", actual = ":gnfs_cpu")
+# gnfs_cpu is a polynomial-planning helper and native-kernel test binary.
+# The public CPU command is //:gnfs -- --cpu and uses Cognition collection.
 
 cc_test(
     name = "unit",
@@ -200,8 +190,8 @@ py_test(
     srcs = ["tests/run.py"],
     main = "tests/run.py",
     deps = ["@rules_python//python/runfiles"],
-    args = ["$(rlocationpath :gnfs)"],
-    data = [":gnfs"],
+    args = ["$(rlocationpath :gnfs_native)"],
+    data = [":gnfs_native"],
     tags = ["manual", "requires-gpu", "no-remote-exec", "no-cache"],
     size = "large",
     timeout = "long",
@@ -243,8 +233,8 @@ py_test(
     srcs = ["tests/scale.py"],
     main = "tests/scale.py",
     deps = ["@rules_python//python/runfiles"],
-    args = ["$(rlocationpath :gnfs)", "--gpu"],
-    data = [":gnfs"],
+    args = ["$(rlocationpath :gnfs_native)", "--gpu"],
+    data = [":gnfs_native"],
     tags = ["manual", "requires-gpu", "no-remote-exec", "no-cache"],
     size = "large",
     timeout = "long",
@@ -275,8 +265,8 @@ py_test(
     srcs = ["tests/advanced.py"],
     main = "tests/advanced.py",
     deps = ["@rules_python//python/runfiles"],
-    args = ["$(rlocationpath :gnfs)"],
-    data = [":gnfs"],
+    args = ["$(rlocationpath :gnfs_native)"],
+    data = [":gnfs_native"],
     size = "large",
     timeout = "long",
     tags = ["manual", "requires-gpu", "no-remote-exec", "no-cache"],

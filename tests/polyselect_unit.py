@@ -105,108 +105,56 @@ class PolynomialTest(unittest.TestCase):
             self.assertIn('no inert prime witness',
                           (selected.parent / 'candidate-0.check.log').read_text())
 
-    def test_large_fresh_job_selects_before_gpu_bootstrap(self):
-        n = str((1 << 256) + 17)
+    def test_fresh_job_selection_precedes_cognition_collection(self):
+        from tools import large_sieve
+        n = 10763
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            selected = root / 'best.poly'
-            selected.write_text(PAIR)
-            settings = dict(degree=5, width=8192, height=4096, q_min=250000, lp=268435456)
-            with patch('tools.gnfs.native_binary', return_value='backend'), \
-                 patch('tools.gnfs.subprocess.check_output', return_value=json.dumps(settings)) as query, \
-                 patch('tools.gnfs.polyselect.select', return_value=selected) as select, \
-                 patch('tools.gnfs.subprocess.run') as run:
-                run.return_value.returncode = 7  # stop after observing bootstrap
-                self.assertEqual(gnfs.main([n, '--relation-dir', str(root / 'rels'),
-                                           '--poly-seconds', '45', '--threads', '2', '--tiles', '13']), 7)
-                self.assertEqual(query.call_args.args[0], ['backend', n, '--settings'])
-                self.assertEqual(select.call_args.args[2], settings)
-                self.assertEqual(select.call_args.kwargs['seconds'], 45)
-                command = run.call_args.args[0]
-                snapshot = root / 'rels.work/job.poly'
-                self.assertEqual(command[command.index('--poly-file') + 1], str(snapshot))
-                self.assertEqual(snapshot.read_bytes(), selected.read_bytes())
-                self.assertEqual(command[command.index('--tiles') + 1], '0')
-                self.assertEqual(int(command[command.index('--relations-target') + 1]),
-                                 gnfs.finish.relation_target(settings))
-                self.assertIn('--sieve-only', command)
+            source = root / 'selected.poly'
+            source.write_text(PAIR)
+            settings = dict(degree=3, B=100, width=4096, height=2048,
+                            q=0, q_min=101, q_max=1001, lp=256, k=2)
+            args, options, base = gnfs.parse_args([str(n), '--relation-dir', str(root / 'rels'),
+                                                 '--poly-seconds', '45', '--threads', '2'])
+            with patch('tools.large_sieve.subprocess.check_output', return_value=json.dumps(settings)), \
+                 patch('tools.large_sieve.subprocess.run'), \
+                 patch('tools.large_sieve.polyselect.parameters', return_value={'file': 'params.c30', 'values': {}}), \
+                 patch('tools.large_sieve.finish.main', return_value=7) as finish:
+                # Small inputs generate only a seed with the native planning helper.
+                args.poly_file = source
+                self.assertEqual(large_sieve.main(args, options, 'backend', base), 7)
+            snapshot = root / 'rels.work/cognition/job.poly'
+            self.assertEqual(snapshot.read_bytes(), source.read_bytes())
+            manifest = root / 'rels/cognition/manifest.txt'
+            self.assertTrue(manifest.read_text().startswith('GNFS030 '))
+            self.assertNotIn('--gpu-binary', finish.call_args.args[0])
 
-    def test_explicit_polynomial_skips_search(self):
-        n = str((1 << 256) + 17)
+    def test_explicit_polynomial_is_forwarded_to_cognition(self):
         with tempfile.TemporaryDirectory() as temp, \
-             patch('tools.gnfs.native_binary', return_value='backend'), \
-             patch('tools.gnfs.subprocess.check_output', return_value=json.dumps({'lp': 268435456})), \
-             patch('tools.gnfs.polyselect.select') as select, \
-             patch('tools.gnfs.subprocess.run') as run:
-            run.return_value.returncode = 7
+             patch('tools.gnfs.planning_binary', return_value='backend'), \
+             patch('tools.large_sieve.main', return_value=7) as collect:
             given = Path(temp) / 'given.poly'
             given.write_text(PAIR)
-            self.assertEqual(gnfs.main([n, '--poly-file', str(given),
-                                       '--relation-dir', str(Path(temp) / 'rels')]), 7)
-            select.assert_not_called()
+            self.assertEqual(gnfs.main(['10763', '--poly-file', str(given)]), 7)
+            self.assertEqual(collect.call_args.args[0].poly_file, given.resolve())
 
-    def test_interrupted_initial_collection_already_has_polynomial_snapshot(self):
+    def test_atomic_polynomial_snapshot_rejects_changed_input(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            given = root / 'given.poly'
-            given.write_text(PAIR)
-
-            def interrupted(command, **kwargs):
-                snapshot = root / 'rels.work/job.poly'
-                self.assertEqual(snapshot.read_bytes(), given.read_bytes())
-                self.assertEqual(command[command.index('--poly-file') + 1], str(snapshot))
-                raise KeyboardInterrupt
-
-            with patch('tools.gnfs.native_binary', return_value='backend'), \
-                 patch('tools.gnfs.subprocess.check_output', return_value=json.dumps({'lp': 300})), \
-                 patch('tools.gnfs.subprocess.run', side_effect=interrupted):
-                with self.assertRaises(KeyboardInterrupt):
-                    gnfs.main(['10763', '--poly-file', str(given), '--relation-dir', str(root / 'rels')])
-            self.assertEqual(list((root / 'rels.work').glob('*.tmp')), [])
+            source, snapshot = root / 'given.poly', root / 'job.poly'
+            source.write_text(PAIR)
+            gnfs.save_job_polynomial(source, snapshot)
+            self.assertEqual(snapshot.read_bytes(), source.read_bytes())
+            self.assertEqual(list(root.glob('*.tmp')), [])
+            source.write_text(PAIR.replace('c0: -5', 'c0: -4'))
             with self.assertRaisesRegex(ValueError, 'differs'):
-                given.write_text(PAIR.replace('c0: -5', 'c0: -4'))
-                gnfs.save_job_polynomial(given, root / 'rels.work/job.poly')
+                gnfs.save_job_polynomial(source, snapshot)
 
-    def test_legacy_interrupted_job_restores_only_matching_cached_polynomial(self):
-        for damage in (None, 'hash', 'manifest', 'n', 'path'):
-            with self.subTest(damage=damage), tempfile.TemporaryDirectory() as temp:
-                root = Path(temp)
-                rels, work = root / 'rels', root / 'rels.work'
-                cache = work / 'polyselect'
-                rels.mkdir()
-                cache.mkdir(parents=True)
-                (rels / 'manifest.txt').write_text(MANIFEST)
-                selected = cache / 'candidate-0.poly'
-                selected.write_text(PAIR)
-                saved = dict(n='10763', selected=selected.name,
-                             selected_sha256=hashlib.sha256(selected.read_bytes()).hexdigest())
-                if damage == 'hash':
-                    selected.write_text(PAIR + '# changed\n')
-                elif damage == 'manifest':
-                    (rels / 'manifest.txt').write_text(MANIFEST.replace('-5,3,-1,5,', '-4,3,-1,5,'))
-                elif damage == 'n':
-                    saved['n'] = '10765'
-                elif damage == 'path':
-                    saved['selected'] = '../elsewhere.poly'
-                (cache / 'selection.json').write_text(json.dumps(saved))
-                if damage:
-                    with self.assertRaises(ValueError):
-                        gnfs.recover_job_polynomial(rels, work, 10763)
-                    self.assertFalse((work / 'job.poly').exists())
-                else:
-                    with patch('tools.gnfs.native_binary', return_value='backend'), \
-                         patch('tools.gnfs.polyselect.select') as select, \
-                         patch('tools.gnfs.finish.main', return_value=0) as finish:
-                        self.assertEqual(gnfs.main(['10763', '--relation-dir', str(rels), '--prepare-only']), 0)
-                    select.assert_not_called()
-                    self.assertIn(str(work / 'job.poly'), finish.call_args.args[0])
-                    self.assertEqual((work / 'job.poly').read_bytes(), selected.read_bytes())
-
-    def test_native_poly_option_is_forwarded_without_abbreviation(self):
-        args, other, _ = gnfs.parse_args(['10763', '--poly', '-5,3,-1,13', '--sieve-only',
-                                         '--relation-dir', 'out/test-poly-forward'])
+    def test_sieve_parameters_are_parsed_strictly(self):
+        args, options, _ = gnfs.parse_args(['10763', '--B', '100', '--lp', '256',
+                                          '--q-min', '101', '--sieve-only'])
+        self.assertEqual(options, ['--B', '100', '--lp', '256', '--q-min', '101'])
         self.assertIsNone(args.poly_file)
-        self.assertEqual(other, ['--poly', '-5,3,-1,13'])
 
 
 if __name__ == '__main__':

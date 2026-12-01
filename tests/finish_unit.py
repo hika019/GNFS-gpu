@@ -22,32 +22,25 @@ from tools import large_sieve
 
 
 class HandoffTest(unittest.TestCase):
-    def test_unified_sieve_only_preserves_native_budget(self):
-        with patch('tools.gnfs.native_binary', return_value='backend'), \
-             patch('tools.gnfs.subprocess.run') as run:
-            run.return_value.returncode = 0
-            self.assertEqual(cli.main(['10763', '--poly-file', str(self.poly),
-                                       '--relation-dir', str(self.rels), '--sieve-only',
-                                       '--tiles', '2000', '--log-every', '1']), 0)
-            command = run.call_args.args[0]
-            self.assertIn('--sieve-only', command)
-            self.assertEqual(command[command.index('--tiles') + 1], '2000')
-            self.assertEqual(command[command.index('--log-every') + 1], '1')
+    def test_public_modes_and_sizes_share_one_collector(self):
+        for n in ('10763', str(10 ** 100 + 3), str(10 ** 200 + 3)):
+            for mode in ([], ['--sieve-only'], ['--prepare-only'], ['--filter-only'], ['--cpu'], ['--plan']):
+                with self.subTest(n=n, mode=mode), patch('tools.gnfs.planning_binary', return_value='backend'), \
+                     patch('tools.large_sieve.main', return_value=0) as collect, \
+                     patch('tools.gnfs.subprocess.run') as native:
+                    self.assertEqual(cli.main([n, '--tiles', '20', *mode]), 0)
+                    args = collect.call_args.args[0]
+                    self.assertEqual(args.tiles, 20)
+                    self.assertEqual(args.cpu, '--cpu' in mode)
+                    native.assert_not_called()
 
-    def test_unified_factorization_defaults_workdir_and_gpu(self):
-        with patch('tools.gnfs.native_binary', return_value='backend'), \
-             patch('tools.gnfs.finish.main', return_value=0) as finish_main:
-            self.assertEqual(cli.main(['10763', '--poly-file', str(self.poly),
-                                       '--relation-dir', str(self.rels), '--tiles', '2000']), 0)
-            command = finish_main.call_args.args[0]
-            self.assertEqual(command[command.index('--work-dir') + 1], str(self.root / 'rels.work'))
-            self.assertEqual(command[command.index('--gpu-binary') + 1], 'backend')
-            self.assertEqual(command[command.index('--tiles-per-round') + 1], '2000')
-            native = finish_main.call_args.kwargs['native_options']
-            self.assertEqual(native[native.index('--log-every') + 1], '10')
-        with patch('tools.gnfs.native_binary', return_value='backend'):
-            with self.assertRaisesRegex(ValueError, 'N does not match'):
-                cli.main(['10765', '--poly-file', str(self.poly), '--relation-dir', str(self.rels)])
+    def test_removed_backends_and_hidden_bypass_are_rejected(self):
+        for options in (['--sieve-backend', 'native'], ['--sieve-backend', 'auto'],
+                        ['--sieve-backend', 'cognition'], ['--native'], ['--gpu-binary', 'other'],
+                        ['--audit'], ['--poly', '-5,3,-1,13']):
+            with self.subTest(options=options), patch('sys.stderr', io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    cli.parse_args(['10763', *options])
 
     def test_quality_counts_use_parity_prime_ideals_and_unique_coordinates(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -200,23 +193,14 @@ class HandoffTest(unittest.TestCase):
                     lock.child_done()
         self.assertTrue((self.work / 'finish.lock').exists())
 
-    def test_failed_native_collection_releases_child_and_kernel_lock(self):
-        args = argparse.Namespace(gpu_binary='missing-backend', poly_file=self.poly,
-                                  relation_dir=self.rels)
-        for rc in (0, 2):
-            with self.subTest(returncode=rc), finish.FinishLock(self.work) as lock:
-                args.work_lock = lock
-                proc = unittest.mock.Mock(pid=123)
-                proc.wait.return_value = rc
-                proc.poll.return_value = rc
-                with patch('tools.finish.subprocess.Popen', return_value=proc):
-                    if rc:
-                        with self.assertRaises(subprocess.CalledProcessError):
-                            finish.collect(args, self.job, 1)
-                    else:
-                        finish.collect(args, self.job, 1)
-                self.assertIsNone(lock.state['child_pid'])
-        self.assertFalse((self.work / 'finish.lock').exists())
+    def test_collection_dispatch_has_no_native_fallback(self):
+        args = argparse.Namespace()
+        with self.assertRaisesRegex(ValueError, 'only Cognition'):
+            finish.collect(args, self.job, 1)
+        job = self.cognition_job()
+        with patch('tools.large_sieve.collect') as collect:
+            finish.collect(args, job, 10, relation_count=3)
+            collect.assert_called_once_with(args, job, 10, 3)
 
     def test_atomic_json_retries_windows_locks_with_closed_unique_temp(self):
         path = self.work / 'state.json'
@@ -470,7 +454,7 @@ class HandoffTest(unittest.TestCase):
 
     def test_initial_collection_precedes_first_filter_and_honors_tile_budget(self):
         opts = ['--cado-backend', 'cpu', '--poly-file', str(self.poly), '--relation-dir', str(self.rels),
-                '--work-dir', str(self.work), '--gpu-binary', 'backend', '--threads', '1']
+                '--work-dir', str(self.work), '--threads', '1']
         for limit in (0, 20):
             with self.subTest(limit=limit):
                 events = []
@@ -497,12 +481,12 @@ class HandoffTest(unittest.TestCase):
              patch('tools.finish.collect') as collect, \
              patch('tools.finish.run_cado', return_value=(None, True)), \
              patch('tools.finish.subprocess.check_output', return_value='image-id'):
-            self.assertEqual(finish.main(opts[:-4] + ['--filter-only']), 1)
+            self.assertEqual(finish.main(opts + ['--filter-only']), 1)
             collect.assert_not_called()
 
     def test_filter_can_request_more_after_initial_budget(self):
         opts = ['--cado-backend', 'cpu', '--poly-file', str(self.poly), '--relation-dir', str(self.rels),
-                '--work-dir', str(self.work), '--gpu-binary', 'backend', '--threads', '1',
+                '--work-dir', str(self.work), '--threads', '1',
                 '--tiles-per-round', '7']
         events = []
         def collected(args, job, target, relation_count=0):
@@ -569,14 +553,12 @@ class HandoffTest(unittest.TestCase):
                     prepare(self.rels, self.work, self.job, threads=1)
                 self.assertEqual(finish.read_inventory(self.work)['sources'], {})
 
-    def test_cli_audit_flag_reaches_prepare_and_not_native_options(self):
-        with patch('tools.gnfs.native_binary', return_value='backend'), \
-             patch('tools.gnfs.finish.main', return_value=0) as finish_main:
-            self.assertEqual(cli.main(['10763', '--poly-file', str(self.poly),
-                                       '--relation-dir', str(self.rels), '--prepare-only',
-                                       '--verify-relations']), 0)
-            self.assertIn('--verify-relations', finish_main.call_args.args[0])
-            self.assertNotIn('--verify-relations', finish_main.call_args.kwargs['native_options'])
+    def test_cli_audit_flag_reaches_the_single_pipeline(self):
+        with patch('tools.gnfs.planning_binary', return_value='backend'), \
+             patch('tools.large_sieve.main', return_value=0) as pipeline:
+            self.assertEqual(cli.main(['10763', '--prepare-only', '--verify-relations']), 0)
+            self.assertTrue(pipeline.call_args.args[0].verify_relations)
+            self.assertEqual(pipeline.call_args.args[1], [])
         for audit in (False, True):
             with patch('tools.finish.prepare', return_value=(2, 1)) as imported:
                 opts = ['--poly-file', str(self.poly), '--relation-dir', str(self.rels),
@@ -707,7 +689,7 @@ class HandoffTest(unittest.TestCase):
 
     def test_cognition_cursor_recovers_published_shard_without_resieving(self):
         args = argparse.Namespace(work_dir=self.work, relation_dir=self.rels,
-                                  native_options=[], threads=1)
+                                  cpu=False, threads=1)
         before = self.shard.read_bytes(), self.shard.stat().st_mtime_ns
         with patch('tools.large_sieve._run', side_effect=AssertionError('resieved committed tile')):
             large_sieve.collect(args, self.cognition_job(), 1)
@@ -722,7 +704,7 @@ class HandoffTest(unittest.TestCase):
             self.assertEqual(relation_count, 2)
             self.shard.write_text(self.valid)
         opts = ['--poly-file', str(self.poly), '--relation-dir', str(self.rels),
-                '--work-dir', str(self.work), '--gpu-binary', 'backend', '--threads', '1',
+                '--work-dir', str(self.work), '--threads', '1',
                 '--cado-backend', 'cpu']
         with patch('tools.finish.subprocess.check_output', return_value='image-id'), \
              patch('tools.finish.relation_target', return_value=2), \
@@ -733,7 +715,7 @@ class HandoffTest(unittest.TestCase):
     def test_cognition_rejects_bad_certificate_before_publication(self):
         self.shard.unlink()
         args = argparse.Namespace(work_dir=self.work, relation_dir=self.rels,
-                                  native_options=['--cpu'], threads=1)
+                                  cpu=True, threads=1)
         def bad_kernel(command, unused):
             output = Path(command[command.index('--output') + 1]).name
             (self.work / output).write_text('2,1:9:25\n')
@@ -744,28 +726,20 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual(json.loads((self.work / 'sieve-cursor.json').read_text()),
                          dict(next_tile=0, reports=0))
 
-    def test_large_inputs_route_to_cognition_unless_native_requested(self):
-        n = str(10 ** 200 + 3)
-        with patch('tools.gnfs.native_binary', return_value='backend'), \
-             patch('tools.large_sieve.main', return_value=0) as collector, \
-             patch('tools.gnfs.subprocess.run') as native:
-            native.return_value.returncode = 0
-            self.assertEqual(cli.main([n, '--sieve-only', '--relation-dir', str(self.rels)]), 0)
-            self.assertEqual(collector.call_count, 1)
-            native.assert_not_called()
-            self.assertEqual(cli.main([n, '--sieve-backend', 'native', '--sieve-only',
-                                       '--relation-dir', str(self.rels)]), 0)
-            self.assertEqual(collector.call_count, 1)
-            native.assert_called_once()
+    def test_trivial_inputs_do_not_require_a_backend(self):
+        with patch('tools.gnfs.planning_binary', side_effect=AssertionError('unnecessary backend')):
+            self.assertEqual(cli.main(['100']), 0)
+            self.assertEqual(cli.main(['10201']), 0)
 
-    def test_no_cpu_work_in_gpu_or_filter_only_mode(self):
-        args = argparse.Namespace(work_dir=self.work, image='cado-nfs-local', threads=2,
-                                  gpu_binary=None, filter_only=False)
-        self.assertNotIn('tasks.sieve.qmax=751', cado_command(args, self.job, 751))
-        self.assertIn('slaves.hostnames=localhost', cado_command(args, self.job, 751))
-        for gpu, only in ((Path('gnfs'), False), (None, True)):
-            args.gpu_binary, args.filter_only = gpu, only
-            self.assertIn('tasks.sieve.qmax=751', cado_command(args, self.job, 751))
+    def test_cado_never_starts_another_siever(self):
+        for backend in ('cpu', 'cognition'):
+            args = argparse.Namespace(work_dir=self.work, image='cado-nfs-local', threads=2,
+                                      cado_backend=backend, cado_gpus='all', cado_mpi='1x1',
+                                      cado_hosts=None, cado_lingen='cpu')
+            cmd = cado_command(args, self.job, 751)
+            self.assertIn('--server', cmd)
+            self.assertIn('tasks.sieve.qmax=751', cmd)
+            self.assertNotIn('slaves.hostnames=localhost', cmd)
 
     def test_cognition_backend_selects_gpu_programs_and_separate_checkpoints(self):
         parser = argparse.ArgumentParser()
@@ -790,15 +764,13 @@ class HandoffTest(unittest.TestCase):
         self.assertNotIn('--gpus', cpu)
         self.assertIn('tasks.workdir=/work/cado', cpu)
 
-    def test_cognition_options_are_not_forwarded_to_native_siever(self):
-        with patch('tools.gnfs.native_binary', return_value='backend'), \
-             patch('tools.gnfs.finish.main', return_value=0) as main:
-            self.assertEqual(cli.main(['10763', '--poly-file', str(self.poly),
-                                       '--relation-dir', str(self.rels), '--cado-gpus', '0,1']), 0)
-            forwarded = main.call_args.args[0]
-            self.assertEqual(forwarded[forwarded.index('--cado-backend') + 1], 'cognition')
-            self.assertEqual(forwarded[forwarded.index('--cado-gpus') + 1], '0,1')
-            self.assertNotIn('--cado-gpus', main.call_args.kwargs['native_options'])
+    def test_hardware_options_reach_cognition_pipeline(self):
+        with patch('tools.gnfs.planning_binary', return_value='backend'), \
+             patch('tools.large_sieve.main', return_value=0) as main:
+            self.assertEqual(cli.main(['10763', '--cado-gpus', '0,1']), 0)
+            args = main.call_args.args[0]
+            self.assertEqual((args.cado_backend, args.cado_gpus), ('cognition', '0,1'))
+            self.assertEqual(main.call_args.args[1], [])
         args, _, _ = cli.parse_args(['10763', '--cpu'])
         self.assertEqual((args.cado_backend, args.image), ('cpu', 'cado-nfs-local'))
 
