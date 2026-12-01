@@ -776,3 +776,94 @@ Heuristic loss found (CPU and GPU, deterministic; asserted in advanced.py), B=10
 Artifacts: out/bench/{s1,s3-rsa129}-{exact,geometric}/bench.{json,csv}, run logs, runbench.sh.
 NOT MEASURED: per-kernel GPU times, PCIe timing (Nsight), filter excess / matrix size / nnz,
   checkpoint/resume overhead, NVRTC cold-cache start, Linux, other GPUs.
+
+Issue #32 M1: native Msieve postprocessing (2026-12-01, Windows only)
+Environment: Windows 11 10.0.26300; Intel Core i9-10900KF, 20 logical CPUs;
+  RTX 4090, driver 617.42 (nvidia-smi: 23028 MiB); Bazel 8.5.0;
+  Bazel hermetic Python 3.12.13; fetched Msieve SVN r1136, CPU postprocessing.
+Commit: 43ec2b639781da4441f3ae21d154d14fdeda7bd6 dirty.
+  Session began at 27fb81abae21db5efd3bf8361353ebba8e90d7dc. An external
+  `pull origin master` fast-forwarded HEAD during measurement; the two trees
+  are identical (`git diff 27fb81a..43ec2b6` is empty). This task made no commits,
+  pushes or GitHub writes. All implementation changes remain uncommitted.
+
+Commands and results (C:\Users\hikar\develop\GNFS-gpu):
+  C:\bazel\bazel.exe test //:unit //:wide_unit //:cpu_e2e //:advanced_unit //:advanced_cpu //:finish_unit //:polyselect_unit //:progress_e2e //:nvrtc_smoke //:bench_unit //:msieve_smoke //:msieve_e2e --test_output=errors
+    PASS: 12/12, final invocation 79.051 s (8 cached, 4 executed).
+    All eight cached targets also executed and passed earlier in this session.
+    finish_unit: 54 tests, unittest 11.822 s / Bazel test 19.0 s.
+    msieve_e2e: Bazel test 32.4 s; public factorization + two resume calls
+      20.359 s, excluding its polynomial-plan call and test launcher setup.
+    msieve_smoke: 9.1 s. polyselect_unit: 7.7 s.
+  C:\bazel\bazel.exe test //:scale_cpu
+    PASS: 1/1, test 5.2 s, Bazel wall 20.181 s.
+  git diff --check
+    PASS (Git emitted only CRLF conversion notices).
+
+Intermediate failing invocations, subsequently corrected and rerun:
+  C:\bazel\bazel.exe test //:finish_unit //:polyselect_unit --test_output=errors
+    FAIL: old CADO-default assumptions: "'13' != '0'", "Expected 'parameters'
+    to have been called once. Called 0 times.", and a mocked prepare-only call
+    without an Msieve runfile. CADO-specific tests now explicitly select CADO;
+    new tests separately check the Msieve default and Docker-free selection.
+  C:\bazel\bazel.exe test //:finish_unit //:polyselect_unit //:msieve_e2e --test_output=errors
+    FAIL, then FAIL on a second invocation: "Msieve runfile missing" (root
+    repository mapping must use source_repo=''), then "Msieve filter produced
+    no job.dat.cyc" (pre-NFS rho had factored the small input). Fixed resolution
+    and used Msieve's existing -z to execute the supplied NFS job directly.
+  The first full 12-target command above: 10 PASS / 2 FAIL:
+    msieve_smoke: "AssertionError: [1000000009]";
+    msieve_e2e: "Msieve returned no product-verified factors".
+    With -z, sqrt may list only its discovered divisor. The wrapper now obtains
+    the complementary divisor by exact division, then independently checks
+    every factor is nontrivial and their product equals N. It also parses the
+    timestamped logs correctly. Unit tests cover both cases and rejected products.
+
+GPU manual commands (PowerShell spelling; expanded absolute argv in measurement.json):
+  $r = 'C:/Users/hikar/develop/GNFS-gpu/out/msieve-m1-gpu-20261201'
+  C:\bazel\bazel.exe run //:gnfs -- 1000000016000000063 --cpu --plan --write-poly "$r/job.poly" --B 3000 --lp 60000 --width 256 --height 128 --q-min 1000 --q-max 1400
+    PASS, setup-only wall 17.105181 s.
+  C:\bazel\bazel.exe run //:gnfs -- 1000000016000000063 --poly-file "$r/job.poly" --relation-dir "$r/rels" --B 3000 --lp 60000 --width 256 --height 128 --q-min 1000 --q-max 1400 --tiles 3 --max-tiles 43 --threads 2
+    PASS, exit 0. Command wall 40.940994 s including Bazel and Python launcher.
+    This command has GPU collection (no --cpu); no Docker / WSL subprocess.
+    Native CPU verification of all exported certificates remains enabled.
+    One run; no GNFS_* environment overrides. Cache temperature was not controlled.
+
+GPU phase measurement (seconds, peak working set in MiB):
+  collection             28.132908       286.96
+  import                  0.134787       not isolated
+  exact dedup / publish   0.383120       not isolated
+  Msieve filter, 4 runs    0.644469        22.30 (max child peak)
+  Msieve LA               0.141936         6.67
+  Msieve sqrt             0.074719         6.30
+  Controller observed lifetime peak at dedup snapshots: 34.99 MiB.
+  Working sets use K32GetProcessMemoryInfo, not aggregate concurrent RSS.
+  Collection includes native startup, FB construction and any NVRTC work.
+  Dedup includes SQLite import, ordered export and checkpoint identity checks.
+  factors.json wall_seconds=2.625 covers finish only, excluding initial collection;
+  it is not the whole-command wall above. No medians or speedup claims.
+
+GPU summary: backend=msieve, product_verified=true, N=1000000016000000063,
+  factors=1000000007 * 1000000009 (computed from sqrt output and exact division).
+  12 tiles, 3 needs_more_relations rounds, raw=12153, distinct=12043,
+  duplicates=110, free=992, Msieve duplicates after exact dedup=0.
+  Initial matrix: 5673 rows x 6652 cols, weight/nnz=135645, cols-rows=979.
+  Reduced matrix: 2036 rows x 2236 cols, weight/nnz=45720, excess=200.
+CPU E2E independently checked its shards against the recorded exact counts:
+  raw=12153, distinct=12043, duplicates=110, 3 insufficient rounds, exit 0.
+  PATH was an empty directory, so Docker could not be invoked. --prepare-only
+  and --filter-only resumed without rerunning filter or LA; sqrt verified again.
+Unit coverage also includes hard process exit inside an uncommitted dedup import,
+  full-width key collisions, uint64 b, line/range rejection including duplicates,
+  deterministic ordered export, checkpoint framing and mocked -ncr dispatch,
+  changed-input invalidation, and failed sqrt dependencies followed by success.
+
+Artifacts: out/msieve-m1-gpu-20261201/{measurement.json,plan.json,gpu.json,plan.log,gpu.log},
+  rels.work/{filtering.json,factors.json,imports.sqlite3,msieve.sqlite3,msieve/}.
+  CPU test logs: Bazel output-base testlogs/{finish_unit,msieve_smoke,msieve_e2e,...}.
+NOT MEASURED / NOT VERIFIED: Linux (out of scope), CADO Docker/manual tests,
+  actual interrupted large-LA -ncr recovery (only framing/dispatch unit-tested),
+  actual Msieve postprocessing with >32-bit primes or large b, c130 comparison,
+  isolated import/dedup RSS, concurrent process-tree peak RSS, per-kernel GPU
+  timing, PCIe timing, full-pipeline VRAM peaks, controlled cold/warm cache runs,
+  repeat-run distributions, and large-input complete factorization.

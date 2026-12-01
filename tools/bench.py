@@ -174,6 +174,19 @@ class Counters(ctypes.Structure):
                 ('pagefile', ctypes.c_size_t), ('peak_pagefile', ctypes.c_size_t)]
 
 
+def peak_rss(process=None):
+    """Windows lifetime peak working set; None when this API is unavailable."""
+    if sys.platform != 'win32':
+        return None
+    if process is not None and not isinstance(getattr(process, '_handle', None), int):
+        return None
+    handle = ctypes.c_void_p(int(process._handle)) if process is not None else ctypes.c_void_p(-1)
+    counters = Counters()
+    counters.cb = ctypes.sizeof(Counters)
+    ok = ctypes.windll.kernel32.K32GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb)
+    return counters.peak_working_set if ok else None
+
+
 def execute(command, stdout, stderr):
     """Run to completion; return (exit code, wall seconds, child peak RSS bytes or None)."""
     start = time.perf_counter()

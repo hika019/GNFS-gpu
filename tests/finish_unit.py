@@ -7,6 +7,8 @@ import json
 import os
 from pathlib import Path
 import re
+import sqlite3
+import struct
 import subprocess
 import sys
 import tempfile
@@ -18,6 +20,7 @@ from tools.finish import (cado_command, checked_shard, prepare, prime32,
 from tools.tune import relation_stats
 from tools import gnfs as cli
 from tools import finish
+from tools import msieve
 
 
 class HandoffTest(unittest.TestCase):
@@ -579,7 +582,8 @@ class HandoffTest(unittest.TestCase):
         for audit in (False, True):
             with patch('tools.finish.prepare', return_value=(2, 1)) as imported:
                 opts = ['--poly-file', str(self.poly), '--relation-dir', str(self.rels),
-                        '--work-dir', str(self.work), '--prepare-only', '--threads', '1']
+                        '--work-dir', str(self.work), '--prepare-only', '--threads', '1',
+                        '--cado-backend', 'cpu']
                 self.assertEqual(finish.main(opts + (['--verify-relations'] if audit else [])), 0)
                 self.assertEqual(imported.call_args.args[-1], audit)
 
@@ -664,7 +668,7 @@ class HandoffTest(unittest.TestCase):
         source = self.root / 'large.poly'
         source.write_text(self.poly.read_text().replace('10763', n))
         args, other, base = cli.parse_args([n, '--relation-dir', str(self.rels),
-                                           '--poly-file', str(source), '--sieve-only'])
+                                           '--poly-file', str(source), '--sieve-only', '--cado-backend', 'cpu'])
         values = {'tasks.lpb0': '38', 'tasks.lpb1': '39',
                   'tasks.sieve.mfb0': '109', 'tasks.sieve.mfb1': '120'}
         with patch('tools.gnfs.polyselect.parameters', return_value={'values': values}) as metadata:
@@ -720,7 +724,7 @@ class HandoffTest(unittest.TestCase):
         source.write_text(self.poly.read_text().replace('10763', n))
         args, other, base = cli.parse_args([n, '--relation-dir', str(self.rels),
                                            '--poly-file', str(source), '--sieve-only',
-                                           '--mfb0', '99', '--mfb1', '108'])
+                                           '--mfb0', '99', '--mfb1', '108', '--cado-backend', 'cpu'])
         with patch('tools.gnfs.polyselect.parameters', return_value={'values': {'tasks.lpb0':'35','tasks.lpb1':'36'}}):
             opts = cli.configure_large(args, other, 'unused', base)
         self.assertEqual({flag:int(opts[opts.index(flag)+1]) for flag in ('--mfb0','--mfb1','--k')},
@@ -832,6 +836,218 @@ class HandoffTest(unittest.TestCase):
             stamp = datetime.fromisoformat(match[1])
             self.assertEqual(stamp.utcoffset(), stamp.astimezone().utcoffset())
         self.assertEqual([line.split('] ', 1)[1] for line in saved], raw.splitlines())
+
+
+class MsieveTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.work = Path(temp.name)
+        self.job = dict(n=8051, degree=3, y0=-13, y1=2, coefficients=[-5, 3, -1, 5], manifest='fixture')
+        inventory = finish.ImportInventory(self.work, self.job['manifest'])
+        inventory.close()
+
+    def bundle(self, name, text):
+        path = self.work / name
+        path.write_bytes(gzip.compress(text.encode('ascii'), mtime=0))
+        db = sqlite3.connect(self.work / 'imports.sqlite3')
+        with db:
+            db.execute('INSERT INTO bundles(path) VALUES (?)', (name,))
+        db.close()
+        return name
+
+    def store(self):
+        store = msieve.ExactRelationStore(self.work, self.job['manifest'])
+        self.addCleanup(store.close)
+        return store
+
+    def test_job_file(self):
+        fb = self.work / 'job.fb'
+        msieve.write_polynomial(fb, self.job)
+        self.assertEqual(fb.read_bytes(), b'N 8051\nR0 -13\nR1 2\nA0 -5\nA1 3\nA2 -1\nA3 5\n')
+        msieve.write_polynomial(fb, self.job)
+        with self.assertRaisesRegex(ValueError, 'different polynomial'):
+            msieve.write_polynomial(fb, dict(self.job, y0=-12))
+        for bad in (dict(self.job, n=1 << 1024), dict(self.job, degree=9)):
+            with self.assertRaises(ValueError):
+                msieve.write_polynomial(fb, bad)
+
+    def test_exact_dedup_two_rounds_without_rereading_committed_bundles(self):
+        first = self.bundle('a.gz', '3,1:7:2,5,d\n2,1:3,3:25\n3,1:7:d,5,2\n')
+        self.bundle('b.gz', '2,1:3,3:25\n4,1:2:3\n')
+        store = self.store()
+        self.assertEqual(store.update(), dict(raw_reports=5, distinct_relations=3, duplicate_relations=2))
+        (self.work / first).unlink()  # committed gzip input is never reopened
+        self.bundle('c.gz', '3,1:7:2,5,d\n-1,18446744073709551615:10000000f:2\n')
+        self.assertEqual(store.update(), dict(raw_reports=7, distinct_relations=4, duplicate_relations=3))
+        output = self.work / 'job.dat'
+        store.publish(output, 8051)
+        expected = (b'N 8051\n-1,18446744073709551615:10000000f:2\n'
+                    b'2,1:3,3:25\n3,1:7:2,5,d\n4,1:2:3\n')
+        self.assertEqual(output.read_bytes(), expected)
+        store.publish(output, 8051)
+        self.assertEqual(output.read_bytes(), expected)
+
+    def test_output_order_and_full_width_keys(self):
+        # Values colliding in Msieve's 37/27-bit key must remain distinct.
+        lines = ['2,1:3:5', f'{2+(1<<37)},1:3:5', f'2,{1+(1<<27)}:3:5',
+                 f'2,{1+(1<<32)}:3:5', f'2,{1+(1<<63)}:3:5']
+        self.bundle('a.gz', '\n'.join(reversed(lines)) + '\n')
+        store = self.store()
+        self.assertEqual(store.update()['distinct_relations'], 5)
+        output = self.work / 'job.dat'
+        store.publish(output, 8051)
+        self.assertEqual(output.read_text().splitlines()[1:],
+                         sorted(lines, key=lambda line: tuple(map(int, line.split(':')[0].split(',')))))
+
+    def test_hard_crash_mid_bundle_rolls_back_and_resumes(self):
+        name = self.bundle('a.gz', '2,1:3:5\n3,1:7:d\n')
+        code = '''
+import os,sys
+from pathlib import Path
+from tools import msieve
+store=msieve.ExactRelationStore(Path(sys.argv[1]), 'fixture')
+original=msieve.checked_relation
+def crash(raw):
+    if raw.startswith(b'3,'):
+        os._exit(19)
+    return original(raw)
+msieve.checked_relation=crash
+store.import_bundle('a.gz')
+'''
+        result = subprocess.run([sys.executable, '-c', code, str(self.work)],
+                                env=dict(os.environ, PYTHONPATH=os.pathsep.join(map(str, sys.path))), timeout=30)
+        self.assertEqual(result.returncode, 19)
+        store = self.store()
+        self.assertEqual(store.db.execute('SELECT COUNT(*) FROM relations').fetchone()[0], 0)
+        self.assertEqual(store.db.execute('SELECT COUNT(*) FROM imported').fetchone()[0], 0)
+        self.assertEqual(store.update(), dict(raw_reports=2, distinct_relations=2, duplicate_relations=0))
+        self.assertEqual(store.db.execute('SELECT path FROM imported').fetchone()[0], name)
+
+    def test_reject_ranges_even_on_duplicate_coordinates(self):
+        for raw in (f'{1<<63},1:2:3\n', f'-{1<<63},1:2:3\n', f'1,{1<<64}:2:3\n',
+                    '1,0:2:3\n', '1,-1:2:3\n', '1,1:1000000000000:3\n',
+                    '1,1:' + '2,' * 4096 + '2:3\n'):
+            with self.subTest(raw=raw[:80]), self.assertRaises(ValueError):
+                msieve.checked_relation(raw.encode())
+        msieve.checked_relation(f'{(1<<63)-1},{(1<<64)-1}:ffffffffffff:10000000f\n'.encode())
+        for size in (8191, 8192):
+            raw = b'1,1:' + b'0' * (size-8) + b'2:3\n'
+            self.assertEqual(len(raw), size)
+            if size == 8191:
+                msieve.checked_relation(raw)
+            else:
+                with self.assertRaisesRegex(ValueError, '8191'):
+                    msieve.checked_relation(raw)
+        self.bundle('a.gz', '2,1:3:5\n2,1:1000000000000:5\n')
+        store = self.store()
+        with self.assertRaisesRegex(ValueError, r'2\^48'):
+            store.update()
+        self.assertEqual(store.db.execute('SELECT COUNT(*) FROM relations').fetchone()[0], 0)
+
+    def test_output_parser_and_product_verification(self):
+        factors, result = msieve.parse_output('filtering wants 1000000 more relations\n')
+        self.assertTrue(result['needs_more_relations'])
+        self.assertEqual(result['requested_additional'], 1000000)
+        self.assertFalse(msieve.verified_factors(factors, 8051))
+        text = ('reading relations for dependency 1\nalgebraic square root failed\n'
+                'reading relations for dependency 2\nGCD is N, no factor found\n'
+                'matrix is 100 x 164 (1.0 MB) with weight 1234 (7.52/col)\n'
+                'p2 factor: 83\nprp2: 97\n')
+        factors, result = msieve.parse_output(text)
+        self.assertTrue(msieve.verified_factors(factors, 8051))
+        stamped = ''.join('[2026-12-01 12:00:00.000+09:00] ' + line + '\n' for line in text.splitlines())
+        self.assertEqual(msieve.parse_output(stamped), (factors, result))
+        self.assertEqual(result['matrix'], dict(rows=100, cols=164, nnz=1234, excess=64))
+        for bad in ([1, 8051], [83], [83, 97, 97], [83, 101]):
+            self.assertFalse(msieve.verified_factors(bad, 8051))
+        derived = msieve.complete_factors([83], 8051)
+        self.assertTrue(msieve.verified_factors(derived, 8051))
+        for bad in ([], [1], [101], [83, 101], [8051]):
+            self.assertFalse(msieve.verified_factors(msieve.complete_factors(bad, 8051), 8051))
+
+    def test_checkpoint_framing(self):
+        checkpoint = self.work / 'job.dat.chk'
+        (self.work / 'job.dat.mat').write_bytes(struct.pack('<3I', 100, 10, 164))
+        size = 16 + 7 * 64 * 8 + 64 * 4 + 4 + 5 * 164 * 8
+        data = struct.pack('<4I', 164, 64, 1, 64) + bytes(size-16)
+        checkpoint.write_bytes(data)
+        self.assertTrue(msieve.valid_checkpoint(self.work))
+        checkpoint.write_bytes(data[:-1])
+        self.assertFalse(msieve.valid_checkpoint(self.work))
+
+    def test_default_backend_and_cado_opt_in(self):
+        for options in ([], ['--cpu']):
+            args, _, _ = cli.parse_args(['8051', *options])
+            self.assertEqual(args.postprocessor, 'msieve')
+        for option in (['--cado-backend', 'cpu'], ['--image', 'reference'],
+                       ['--cado-gpus', 'all'], ['--cado-lingen', 'auto'], ['--cado-mpi', '1x1']):
+            args, _, _ = cli.parse_args(['8051', *option])
+            self.assertEqual(args.postprocessor, 'cado')
+
+    def test_phase_resume_threads_and_changed_input_invalidation(self):
+        self.bundle('a.gz', '2,1:3:5\n')
+        executable = self.work / 'msieve.exe'
+        executable.write_bytes(b'fixture executable')
+        calls = []
+
+        def phase(command, directory, log, lock):
+            flag = command[1]
+            calls.append(flag)
+            self.assertEqual(command[command.index('-t')+1], '3')
+            self.assertNotIn('docker', command)
+            text = ''
+            if flag == '-nc1':
+                (directory / 'job.dat.cyc').write_bytes(b'filter cycles')
+            elif flag == '-nc2':
+                (directory / 'job.dat.cyc').write_bytes(b'LA cycles')
+                raise RuntimeError('simulated LA interruption')
+            elif flag == '-ncr':
+                (directory / 'job.dat.dep').write_bytes(b'dependencies')
+            else:
+                text = ('error: cannot recover square root mod q\nalgebraic square root failed\n'
+                        'GCD is 1, no factor found\np2: 83\np2: 97\n')
+            log.write_text(text)
+            return 0, 0.1, None
+
+        with patch('tools.msieve.run_phase', side_effect=phase):
+            with self.assertRaisesRegex(RuntimeError, 'simulated LA interruption'):
+                msieve.postprocess(self.work, self.job, executable, 3)
+            with patch('tools.msieve.valid_checkpoint', return_value=True):
+                self.assertEqual(msieve.postprocess(self.work, self.job, executable, 3), ([83, 97], False))
+            self.assertEqual(calls, ['-nc1', '-nc2', '-ncr', '-nc3'])
+            self.assertEqual(msieve.postprocess(self.work, self.job, executable, 3), ([83, 97], False))
+            self.assertEqual(calls[-1], '-nc3')
+            self.bundle('b.gz', '3,1:7:d\n')
+            with self.assertRaisesRegex(RuntimeError, 'simulated LA interruption'):
+                msieve.postprocess(self.work, self.job, executable, 3)
+            self.assertEqual(calls[-2:], ['-nc1', '-nc2'])
+
+    def test_filter_more_and_sqrt_failure_do_not_claim_success(self):
+        self.bundle('a.gz', '2,1:3:5\n')
+        executable = self.work / 'msieve.exe'
+        executable.write_bytes(b'fixture executable')
+
+        def more(command, directory, log, lock):
+            log.write_text('filtering wants 1000000 more relations\n')
+            return 0, 0.1, None
+
+        with patch('tools.msieve.run_phase', side_effect=more):
+            self.assertEqual(msieve.postprocess(self.work, self.job, executable, 2), (None, True))
+        summary = json.loads((self.work / 'filtering.json').read_text())
+        self.assertFalse(summary['product_verified'])
+        self.assertEqual(summary['needs_more_rounds'], 1)
+
+        def fail(command, directory, log, lock):
+            suffix = {'-nc1': 'cyc', '-nc2': 'dep'}.get(command[1])
+            if suffix:
+                (directory / ('job.dat.' + suffix)).write_bytes(b'fixture')
+            log.write_text('GCD is N, no factor found\n')
+            return 0, 0.1, None
+
+        with patch('tools.msieve.run_phase', side_effect=fail), self.assertRaisesRegex(RuntimeError, 'product-verified'):
+            msieve.postprocess(self.work, self.job, executable, 2)
+        self.assertFalse(json.loads((self.work / 'filtering.json').read_text())['product_verified'])
 
 
 if __name__ == '__main__':

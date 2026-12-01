@@ -86,7 +86,7 @@ def main():
                  for line in shard.read_text().splitlines() if line and not line.startswith('#')]
         distinct = {tuple(map(int, line.split(':', 1)[0].split(','))) for line in lines}
         (temp / 'job.dat').write_text(f'N {n}\n' + '\n'.join(lines) + '\n')
-        common = ['-s', 'job.dat', '-nf', 'job.fb', '-l', 'job.log', '-t', '2', '-v', n]
+        common = ['-z', '-s', 'job.dat', '-nf', 'job.fb', '-l', 'job.log', '-t', '2', '-v', n]
         out = run([msieve, '-nc1', *common], temp)
         free = int(re.search(r'added (\d+) free relations', out)[1])
         dups, unique = map(int, re.search(r'found (\d+) duplicates and (\d+) unique relations', out).groups())
@@ -94,6 +94,11 @@ def main():
         assert not re.search(r'error|skipped \d+ relations', out), 'relation read error'
         run([msieve, '-nc2', *common], temp)
         found = factors(run([msieve, '-nc3', *common], temp))
+        # NFS-only mode reports the divisor found by sqrt, without necessarily
+        # listing its complement. Exact division recovers it without an oracle.
+        product = math.prod(found)
+        if found and 1 < product < n and n % product == 0:
+            found.append(n // product)
         assert found and all(1 < f < n for f in found) and math.prod(found) == n, found
         print(f'NFS -nc1/-nc2/-nc3: {len(lines)} raw, {len(distinct)} distinct (Msieve: {dups} duplicates), '
               f'{n} = {" * ".join(map(str, sorted(found)))}')
