@@ -636,6 +636,18 @@ class HandoffTest(unittest.TestCase):
                                  verify_relations=True), (258, 1))
         self.assertEqual(committed.read_bytes(), saved)
 
+    def test_manifest_raw_v2_and_unknown_suffix(self):
+        # raw-v2: exact collection (every verified relation); raw-v1: may hold geometric-dedup shards.
+        manifest = (self.rels / 'manifest.txt').read_text()
+        (self.rels / 'manifest.txt').write_text(manifest.replace(' raw-v1', ' raw-v2'))
+        job = read_job(self.rels, self.poly)
+        self.assertTrue(job['manifest'].endswith(' raw-v2'))
+        self.assertEqual({k: v for k, v in job.items() if k != 'manifest'},
+                         {k: v for k, v in self.job.items() if k != 'manifest'})
+        (self.rels / 'manifest.txt').write_text(manifest.replace(' raw-v1', ' raw-v3'))
+        with self.assertRaisesRegex(ValueError, 'unsupported relation manifest'):
+            read_job(self.rels, self.poly)
+
     def test_mismatched_polynomial(self):
         self.poly.write_text(self.poly.read_text().replace('c3: 5', 'c3: 7'))
         with self.assertRaisesRegex(ValueError, 'polynomial does not match'):

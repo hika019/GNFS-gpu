@@ -1,5 +1,6 @@
 """CADO polynomial pair, exact raw certificates, resumable shard and sparse GPU path."""
-import argparse, subprocess, tempfile, math, re
+import argparse, subprocess, tempfile, math, re, os
+from collections import Counter
 from pathlib import Path
 p=argparse.ArgumentParser();p.add_argument('binary');p.add_argument('--cpu',action='store_true');args=p.parse_args()
 binary=Path(args.binary)
@@ -7,9 +8,9 @@ if not binary.is_file():
     from python.runfiles import runfiles
     binary=Path(runfiles.Create().Rlocation(args.binary))
 binary=binary.resolve()
-def run(n,*opts,rc=0):
+def run(n,*opts,rc=0,env=None):
     cmd=[str(binary),str(n),*(['--cpu'] if args.cpu else ['--audit']),*map(str,opts)]
-    r=subprocess.run(cmd,text=True,capture_output=True,timeout=180);print(r.stderr,end='');print(r.stdout,end='');assert r.returncode==rc,(cmd,r.returncode);return r
+    r=subprocess.run(cmd,text=True,capture_output=True,timeout=180,env=env);print(r.stderr,end='');print(r.stdout,end='');assert r.returncode==rc,(cmd,r.returncode);return r
 
 def factor(n,r):
     tag,a,b=r.stdout.strip().split();assert tag=='factor' and 1<int(a)<n and int(a)*int(b)==n
@@ -79,20 +80,52 @@ with tempfile.TemporaryDirectory() as temp:
           '--all','--sieve-only','--relation-dir',temp/'parallel-fb')
     assert int(re.search(r'factor base: rational=(\d+)',r.stderr)[1])==expected
     print('parallel factor base: independent prime-power root count OK')
-    # Duplicate suppression: special-q below B, so many relations are found by several
-    # special-q.  The suppressed output must hold every distinct relation exactly once.
+    # Raw export is exact by default: every verified relation is written, whichever special-q
+    # finds it; downstream filters dedup by canonical (a,b). Special-q below B, so many
+    # relations come from several special-q.
+    env=dict(os.environ);env.pop('GNFS_GEOMETRIC_DEDUP',None);geo=dict(env,GNFS_GEOMETRIC_DEDUP='1')
+    def shards(directory):
+        # tile header without the tile index -> sorted relation lines; footer counts
+        out,footer={},0
+        for f in sorted(directory.glob('tile-*.rels')):
+            lines=f.read_text().splitlines();head=lines[0].split(' ',4)[4];assert head not in out
+            out[head]=sorted(l for l in lines if l and not l.startswith('#'));footer+=int(re.match(r'# Total (\d+) reports',lines[-1])[1])
+        return out,footer
     def keys(directory):
         out=[]
         for f in sorted(directory.glob('tile-*.rels')):
-            out+=[line.split(':',1)[0] for line in f.read_text().splitlines() if line and not line.startswith('#')]
+            for line in f.read_text().splitlines():
+                if line and not line.startswith('#'):a,b=map(int,line.split(':',1)[0].split(','));assert b>0,line;out.append((a,b))
         return out
-    dup=['--B',3000,'--lp',60000,'--width',256,'--height',128,'--q-min',1000,'--q-max',1400,'--tiles',24,'--sieve-only']
-    import os
-    env=dict(os.environ,GNFS_KEEP_DUPLICATES='1')
-    cmd=[str(binary),'1000000016000000063',*(['--cpu'] if args.cpu else []),*map(str,dup)]
-    kept=subprocess.run(cmd+['--relation-dir',str(temp/'dup-keep')],text=True,capture_output=True,timeout=180,env=env);assert kept.returncode==0,kept.stderr
-    r=run(1000000016000000063,*dup,'--relation-dir',temp/'dup-on')
-    a,b=keys(temp/'dup-keep'),keys(temp/'dup-on');skipped=int(re.search(r'duplicates_skipped=(\d+)',r.stderr)[1])
-    assert len(a)>len(set(a)) and len(b)==len(set(b)) and set(a)==set(b) and skipped==len(a)-len(b),(len(a),len(set(a)),len(b),skipped)
-    print(f'duplicate suppression: {len(a)} raw -> {len(b)} unique, {skipped} skipped, no loss')
+    def manifest(directory):return (directory/'manifest.txt').read_text().strip()
+    N=1000000016000000063
+    dup=['--B',3000,'--lp',60000,'--width',256,'--height',128,'--tiles',0,'--sieve-only']
+    full=dup+['--q-min',1000,'--q-max',1400]
+    r=run(N,*full,'--relation-dir',temp/'dup-full',env=env);assert 'duplicates_skipped=0 dedup=exact' in r.stderr
+    tiles,footer=shards(temp/'dup-full');a=keys(temp/'dup-full');S=set(a)
+    assert len(a)==footer==sum(map(len,tiles.values())) and len(a)>len(S)>0 and manifest(temp/'dup-full').endswith(' raw-v2'),(len(a),footer,len(S))
+    # Stop after 7 tiles, then resume: the same tiles with the same relations.
+    run(N,*full,'--relation-dir',temp/'dup-part','--tiles',7,env=env);assert len(shards(temp/'dup-part')[0])==7
+    run(N,*full,'--relation-dir',temp/'dup-part',env=env);assert shards(temp/'dup-part')[0]==tiles
+    # Order independence: the upper special-q half first, then the lower half, separate directories.
+    run(N,*dup,'--q-min',1200,'--q-max',1400,'--relation-dir',temp/'dup-hi',env=env)
+    run(N,*dup,'--q-min',1000,'--q-max',1199,'--relation-dir',temp/'dup-lo',env=env)
+    hi,lo=shards(temp/'dup-hi')[0],shards(temp/'dup-lo')[0];assert not hi.keys()&lo.keys() and hi|lo==tiles,(len(hi),len(lo),len(tiles))
+    assert set(keys(temp/'dup-hi'))|set(keys(temp/'dup-lo'))==S and Counter(keys(temp/'dup-hi'))+Counter(keys(temp/'dup-lo'))==Counter(a)
+    print(f'exact raw export: {len(tiles)} tiles, {len(a)} raw, {len(S)} distinct; resume and reversed q order identical')
+    # Diagnostic geometric heuristic (lossy): a subset of the exact set, no repeated key.
+    r=run(N,*full,'--relation-dir',temp/'dup-geo',env=geo);h=keys(temp/'dup-geo');H=set(h)
+    skipped=int(re.search(r'duplicates_skipped=(\d+) dedup=geometric',r.stderr)[1])
+    assert len(h)==len(H) and H<=S and skipped==len(a)-len(h) and manifest(temp/'dup-geo').endswith(' raw-v1'),(len(h),len(H),skipped)
+    print(f'geometric heuristic: {len(a)} raw -> {len(h)} kept, {skipped} skipped, lost {len(S-H)} of {len(S)} distinct')
+    # raw-v2 never receives heuristic shards; exact shards may extend a raw-v1 directory.
+    run(N,*full,'--relation-dir',temp/'dup-full',env=geo,rc=2)
+    r=run(N,*full,'--relation-dir',temp/'dup-geo',env=env);assert 'warning: raw-v1 relation directory' in r.stderr and manifest(temp/'dup-geo').endswith(' raw-v1')
+    # Implementation loss of the heuristic: q > 2^lpb1 (or the residual with q > 2^mfb1) is not
+    # accepted at the smaller special-q p, but the heuristic assumes p wrote the relation.
+    for extra in (['--lpb0',16,'--lpb1',10],['--lp',60000,'--mfb1',10]):
+        cfg=['--B',1000,*extra,'--width',128,'--height',64,'--q-min',1000,'--q-max',1300,'--tiles',0,'--sieve-only']
+        d=temp/('loss-'+'-'.join(map(str,extra)));run(N,*cfg,'--relation-dir',d/'exact',env=env);run(N,*cfg,'--relation-dir',d/'geo',env=geo)
+        E,G=set(keys(d/'exact')),set(keys(d/'geo'));assert G<E,(len(G),len(E))
+        print(f'heuristic loss with {" ".join(map(str,extra))}: exact {len(E)} distinct, heuristic {len(G)}, exact recovers {len(E-G)}')
 print('advanced integration tests OK')

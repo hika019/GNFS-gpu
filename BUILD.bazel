@@ -23,6 +23,26 @@ py_binary(
 )
 
 py_library(
+    name = "bench_lib",
+    srcs = ["//tools:bench.py"],
+)
+
+py_binary(
+    name = "bench",
+    srcs = ["//tools:bench.py"],
+    main = "//tools:bench.py",
+    python_version = "3.12",
+)
+
+py_test(
+    name = "bench_unit",
+    srcs = ["tests/bench_unit.py"],
+    main = "tests/bench_unit.py",
+    deps = [":bench_lib"],
+    python_version = "3.12",
+)
+
+py_library(
     name = "cli_lib",
     srcs = ["//tools:gnfs.py"],
     deps = [":finish_lib", ":polyselect_lib", "@rules_python//python/runfiles"],

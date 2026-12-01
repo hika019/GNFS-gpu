@@ -716,3 +716,63 @@ End-to-end native GPU collection -> CADO -> verified factors still passes.
 These setting checks do not claim full RSA100/129/200 factorization runs.
 Log:out/default128-tests.log. Prior28.68/22.40s benchmark used MFB109/120;
 it is not a performance measurement of the newly enlarged default128 bounds.
+
+2026-12-01 JST: #41 exact raw export by default; #44 minimal measurement baseline
+Base commit 376a43c (branch arch/p0-gates) + uncommitted working tree; gnfs_native.exe
+SHA256 82450b2bcb7e83584b38279df2da6557e8f6828122a982bee8d454ee40b370c8.
+Environment: Windows 11 Pro 10.0.26300, Intel i9-10900KF (20 threads), 32 GiB RAM,
+RTX 4090 24 GB (driver 617.42), Bazel 8.5.0, NVRTC 13.0.2, bench Python 3.12.13.
+#41: --sieve-only writes every verified relation; manifest suffix raw-v2.
+GNFS_GEOMETRIC_DEDUP=1 restores the old geometric heuristic (manifest raw-v1).
+PASS: //:unit //:wide_unit //:cpu_e2e //:advanced_unit //:advanced_cpu //:finish_unit
+  //:polyselect_unit //:progress_e2e //:nvrtc_smoke //:bench_unit; //:scale_cpu (separate run);
+  //:advanced_gpu (518.5 s) //:gpu_e2e (172.9 s), --local_test_jobs=1.
+advanced_cpu standalone: 7.5 s before, 13.7 s after (new dedup/order/manifest cases).
+advanced_gpu: 513-519 s after; not measured before (each GPU process compiles NVRTC
+  without a cache in that test).
+Test config N=1000000016000000063 --B 3000 --lp 60000 256x128 q 1000..1400 --tiles 0 (43 tiles):
+  exact 42559 raw / 41261 distinct; stop at 7 tiles + resume gives identical tiles;
+  q 1200..1400 run before q 1000..1199 gives the same tiles and raw multiset.
+  Heuristic: 41261 kept, 1298 skipped, 0 distinct relations lost (CPU and GPU).
+Heuristic loss found (CPU and GPU, deterministic; asserted in advanced.py), B=1000,
+  128x64, q 1000..1300, 36 tiles:
+  --lpb0 16 --lpb1 10: exact 1322 distinct, heuristic 1306 (16 lost; q > 2^lpb1).
+  --lp 60000 --mfb1 10: exact 1287 distinct, heuristic 1272 (15 lost; residual > 2^mfb1).
+  Explored only (CPU, not asserted): B=1000 lp=60000 --mfb1 11 q 1000..3000: 3145 lost of 23983;
+  --rho 30 --curves 0 (finite cofactor budget): 167 lost of 49266 (B=1000, q 1000..1600),
+  46 lost of 33329 (B=3000, q 1000..1400). Plain B=1000/3000 configs: 0 lost.
+#44 baseline: tools/bench.py, 3 runs each, warm CUBIN cache (GNFS_NVRTC_CACHE set, one
+  unrecorded warm-up), GNFS_PROFILE unset, no concurrent GPU work. Median [min, max].
+  S1: gnfs_native 1000000016000000063 --B 3000 --lp 60000 --width 256 --height 128
+      --q-min 1000 --q-max 1400 --tiles 0 --relation-dir {rels}
+                      exact (default)                 GNFS_GEOMETRIC_DEDUP=1
+    process wall s    0.321 [0.290, 0.321]            0.313 [0.292, 0.332]
+    native wall s     0.264 [0.239, 0.273]            0.259 [0.235, 0.276]
+    backend s (sum)   0.761 [0.756, 0.850]            0.758 [0.739, 0.863]
+    host s            0.135 [0.116, 0.140]            0.134 [0.116, 0.140]
+    peak RSS MB       148.1 [147.3, 148.3]            147.2 [146.7, 148.0]
+    raw / distinct    42559 / 41261                   41261 / 41261 (same distinct SHA)
+    shard bytes       1899224                         1842088 (exact +3.1%)
+    GPU reserved_peak 81.6 MB, requested_peak 23.9 MB, allocs 245, cache hits 3075, trims 0,
+    H2D 67332 B, D2H 57632196 B (both modes).
+  S3: gnfs_native <RSA-129 n> --poly-file polys/rsa129.poly --B 6000000 --lp 268435456 --k 2
+      --width 8192 --height 4096 --q-min 1000000 --q-max 1003000 --tiles 0 --relation-dir {rels}
+      (220 tiles; default mfb 128, effective residual bound lp^2 = 2^56 as in the line-6 measurement)
+                      exact (default)                 GNFS_GEOMETRIC_DEDUP=1
+    process wall s    2.887 [2.831, 3.107]            2.943 [2.923, 2.952]
+    factor base s     0.998 [0.992, 1.012]            1.053 [1.016, 1.095]
+    native wall s     1.820 [1.750, 2.009]            1.807 [1.786, 1.832]
+    backend s (sum)   9.505 [9.422, 9.892]            9.715 [9.625, 9.733]
+    host s            0.513 [0.501, 0.788]            0.509 [0.503, 0.523]
+    peak RSS MB       167.4 [167.1, 167.4]            167.2 [167.0, 167.9]
+    raw / distinct    32460 / 32437                   32437 / 32437 (same distinct SHA)
+    shard bytes       3700413                         3697862 (exact +0.07%)
+    GPU reserved_peak 1506.1 MB; requested_peak 837.1 / 908.9 MB and live_bucket_peak
+    1057.3 / 1174.7 MB vary with stream timing, not with the dedup mode; allocs 292,
+    cache hits 17976, trims 0, H2D 17826168 B, D2H 384388684 B.
+  S3 sums: residual_candidates 2640175, rejected 3200404, gpu_rejected_sides 4928197.
+  Every repeat had identical counts and distinct-key SHA-256 within each scenario.
+  Raw growth from exact mode: S1 +3.15%, S3 +0.07% (raw); distinct sets are identical here.
+Artifacts: out/bench/{s1,s3-rsa129}-{exact,geometric}/bench.{json,csv}, run logs, runbench.sh.
+NOT MEASURED: per-kernel GPU times, PCIe timing (Nsight), filter excess / matrix size / nnz,
+  checkpoint/resume overhead, NVRTC cold-cache start, Linux, other GPUs.

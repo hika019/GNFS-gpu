@@ -206,7 +206,10 @@ struct Journal {
  void commit(U i,size_t first){if(path.empty())return;if(i!=next)throw std::logic_error("checkpoint order");out<<i<<' '<<rs.size()-first;for(size_t j=first;j<rs.size();j++){auto& r=rs[j];out<<' '<<r.c.a<<' '<<r.c.b<<' '<<r.odd.size();for(auto& k:r.odd)out<<' '<<k;}out<<'\n';out.flush();if(!out)throw std::runtime_error("checkpoint write failed");next++;}
 };
 struct ShardWriter{
- std::filesystem::path dir;explicit ShardWriter(const std::string& name,const std::string& fingerprint):dir(name){if(name.empty())return;std::filesystem::create_directories(dir);auto manifest=dir/"manifest.txt";if(std::filesystem::exists(manifest)){std::ifstream in(manifest,std::ios::binary);std::string line;std::getline(in,line);if(!in||line!=fingerprint)throw std::runtime_error("relation directory settings mismatch");}else{std::ofstream out(manifest,std::ios::binary|std::ios::trunc);out<<fingerprint<<'\n';out.close();if(!out)throw std::runtime_error("relation manifest write failed");}}
+ // Manifest suffix: raw-v2 = every verified relation is written (exact); raw-v1 = the directory may hold
+ // shards from the lossy geometric heuristic (GNFS_GEOMETRIC_DEDUP=1, and every older directory).
+ // Exact shards may be added to a raw-v1 directory (it stays raw-v1); heuristic shards never enter raw-v2.
+ std::filesystem::path dir;explicit ShardWriter(const std::string& name,const std::string& fingerprint,bool geometric):dir(name){if(name.empty())return;std::filesystem::create_directories(dir);auto manifest=dir/"manifest.txt";if(std::filesystem::exists(manifest)){std::ifstream in(manifest,std::ios::binary);std::string line;std::getline(in,line);if(!in)throw std::runtime_error("relation directory settings mismatch");if(line==fingerprint+" raw-v2"){if(geometric)throw std::runtime_error("GNFS_GEOMETRIC_DEDUP=1 would mix heuristic shards into a raw-v2 (exact) relation directory");}else if(line==fingerprint+" raw-v1"){if(!geometric)std::cerr<<log_stamp()<<"warning: raw-v1 relation directory; earlier shards may omit relations dropped by the geometric dedup heuristic\n";}else throw std::runtime_error("relation directory settings mismatch");}else{std::ofstream out(manifest,std::ios::binary|std::ios::trunc);out<<fingerprint<<(geometric?" raw-v1":" raw-v2")<<'\n';out.close();if(!out)throw std::runtime_error("relation manifest write failed");}}
  std::filesystem::path path(U i)const{return dir/("tile-"+std::to_string(i)+".rels");}
  bool done(U i)const{return !dir.empty()&&std::filesystem::is_regular_file(path(i));}
  void commit(U i,U q,U r,Tile t,const std::vector<Rel>& rels,double secs){auto final=path(i),tmp=final;tmp+=".tmp";std::ofstream out(tmp,std::ios::binary|std::ios::trunc);if(!out)throw std::runtime_error("cannot create relation shard");out<<"# GNFS-GPU tile "<<i<<" q="<<q<<" root="<<r<<" a0="<<t.a0<<" b0="<<t.b0<<" a1="<<t.a1<<" b1="<<t.b1<<" lo="<<t.lo<<" j0="<<t.j0<<" w="<<t.w<<" h="<<t.h<<'\n';for(auto& rel:rels){out<<std::dec<<rel.c.a<<','<<rel.c.b;for(auto& fs:rel.factors){out<<':';bool first=true;for(U p:fs){if(!first)out<<',';out<<std::hex<<p;first=false;}}out<<'\n';}out<<std::dec<<"# Total "<<rels.size()<<" reports ["<<(rels.empty()?0:secs/rels.size())<<"s/r, "<<rels.size()<<"r/sq]\n";out.close();if(!out)throw std::runtime_error("relation shard write failed");std::filesystem::rename(tmp,final);}
@@ -249,7 +252,9 @@ int main(int argc,char** argv){try{auto setup_start=std::chrono::steady_clock::n
  auto fb=factorbase(f,B,powerlimit);auto chars=sieve_only?std::vector<std::pair<V,V>>{}:characters(f,o.lp,nchars);Big bound=cofactor_bound(o);
  std::cerr<<log_stamp()<<"factor base: rational="<<fb[0].size()<<" algebraic="<<fb[1].size()<<" seconds="<<std::chrono::duration<double>(std::chrono::steady_clock::now()-setup_start).count()<<" cofactor rho_budget="<<o.rho<<" ecm_curves="<<o.curves<<" B1="<<o.ecm_b1<<"\n";
  std::ostringstream fingerprint;fingerprint<<((o.lpb0||o.lpb1||o.mfb0||o.mfb1)?"GNFS031 ":"GNFS029 ")<<N<<' '<<desc.str()<<' '<<B<<' '<<o.lp<<' '<<o.k<<' '<<w<<' '<<h<<' '<<powerlimit<<' '<<q<<' '<<qmin<<' '<<qmax<<' '<<qtiles<<' '<<nchars<<' '<<o.slack<<' '<<o.all<<' '<<o.rho<<' '<<o.curves<<' '<<o.ecm_b1<<' '<<o.ecm_b2;if(o.lpb0||o.lpb1||o.mfb0||o.mfb1)fingerprint<<' '<<o.lpb0<<' '<<o.lpb1<<' '<<o.mfb0<<' '<<o.mfb1;
- ShardWriter shards(relationdir,fingerprint.str()+" raw-v1");Journal j(checkpoint,fingerprint.str(),f);auto& rs=j.rs;std::set<std::pair<I,I>> seen;for(auto& r:rs)seen.emplace(r.c.a,r.c.b);if(j.next)std::cerr<<log_stamp()<<"resume next tile="<<j.next<<" relations="<<rs.size()<<"\n";
+ // Exact by default: every verified relation is written; downstream filters dedup by (a,b).
+ const char* geo=std::getenv("GNFS_GEOMETRIC_DEDUP");const bool dedup=sieve_only&&qmin&&geo&&std::string(geo)=="1";
+ ShardWriter shards(relationdir,fingerprint.str(),dedup);Journal j(checkpoint,fingerprint.str(),f);auto& rs=j.rs;std::set<std::pair<I,I>> seen;for(auto& r:rs)seen.emplace(r.c.a,r.c.b);if(j.next)std::cerr<<log_stamp()<<"resume next tile="<<j.next<<" relations="<<rs.size()<<"\n";
  auto start=std::chrono::steady_clock::now();std::mt19937_64 rng(17);size_t last_la=0,la_next=30;auto solve=[&](){if(rs.empty()||rs.size()==last_la)return false;last_la=rs.size();auto deps=dependencies(rs,dependencies_limit);for(auto& d:deps){Big g=try_dep(rs,d,f,N,witness);if(g>1&&g<N&&N%g==0){std::cout<<"factor "<<g<<' '<<N/g<<'\n';return true;}}for(int i=0;i<16&&!deps.empty();i++){Ids d=deps.front();for(size_t k=1;k<deps.size();k++)if(rng()&1)d=sx(d,deps[k]);Big g=try_dep(rs,d,f,N,witness);if(g>1&&g<N&&N%g==0){std::cout<<"factor "<<g<<' '<<N/g<<'\n';return true;}}return false;};
  std::vector<V> trial_primes;if(exact_audit)for(V p=2;p<=B;p++)if(prime(p))trial_primes.push_back(p);
  U audit_exact=0,audit_gpu=0,audit_both=0,audit_sieve_miss=0,audit_cofactor_miss=0;
@@ -272,14 +277,13 @@ int main(int argc,char** argv){try{auto setup_start=std::chrono::steady_clock::n
   // counters and durations cover all batch_tiles actually processed.
   std::ostringstream line;line<<log_stamp()<<"tile="<<progress.last<<" first_tile="<<progress.first<<" batch_tiles="<<progress.count<<" q="<<progress.q<<":"<<progress.root<<" limbs="<<progress.limbs<<" points="<<progress.points<<" residual_candidates="<<progress.candidates<<" rejected="<<progress.rejected<<" gpu_cofactor_sides="<<progress.gpu_sides<<" gpu_rejected_sides="<<progress.gpu_rejects<<" cpu_cofactor_sides="<<progress.cpu_sides<<" verified="<<progress.verified<<" total="<<(sieve_only?exported:rs.size())<<" backend_seconds="<<progress.backend<<" audit_verify_seconds="<<progress.host<<" rels_per_sec="<<double(sieve_only?exported:rs.size())/std::max(1e-9,std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count())<<"\n";
   std::cerr<<line.str();progress_seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count();++progress_lines;progress=Progress{};};
- // Duplicate suppression for saved (raw) relations, in the spirit of CADO las -dup.
- // Special-q run in increasing order, so a relation found at q was already written
- // at a smaller special-q p in [qmin,q) when (1) p divides the algebraic norm with an
- // unramified affine root a/b mod p (the enumeration visits exactly those), (2) (a,b)
- // or (-a,-b) lies in the sieved region of p's lattice, and (3) with p as special-q
- // the large primes (> B, every copy of p excluded) are at most k and all <= lp.
- // The rational side does not depend on the special-q.  GNFS_KEEP_DUPLICATES=1 keeps all.
- const bool dedup=qmin&&!std::getenv("GNFS_KEEP_DUPLICATES");std::atomic<U> duplicates{0};
+ // Diagnostic only (GNFS_GEOMETRIC_DEDUP=1), lossy: drop a relation found at q when a smaller
+ // special-q p in [qmin,q) geometrically covers it: (1) p divides the algebraic norm with an
+ // unramified affine root a/b mod p, (2) (a,b) or (-a,-b) lies in p's sieved region, and
+ // (3) with p as special-q the large primes (> B, p excluded) are at most k and all <= lp.
+ // It ignores the side-specific lpb1, mfb1, the approximate score gate and finite-budget
+ // cofactorization at p, and assumes ascending special-q order, so p may not have written it.
+ std::atomic<U> duplicates{0};
  auto duplicate=[&](const Rel& r,U q){if(!dedup)return false;const auto& fa=r.factors[1];
   for(size_t x=0;x<fa.size();x++){U p=fa[x];if((x&&fa[x-1]==p)||p==q||p<qmin||p>=q)continue;
    U g=0,bi=inv(mod(r.c.b,p),p,g);if(g!=1)continue;U rt=mul(mod(r.c.a,p),bi,p);if(!deriv(f,rt,p))continue;
@@ -323,5 +327,8 @@ int main(int argc,char** argv){try{auto setup_start=std::chrono::steady_clock::n
  if(exact_audit)std::cerr<<log_stamp()<<"exact_audit total exact="<<audit_exact<<" backend="<<audit_gpu<<" both="<<audit_both<<" missed_by_sieve="<<audit_sieve_miss<<" missed_by_cofactor="<<audit_cofactor_miss<<" recall="<<(audit_exact?double(audit_both)/double(audit_exact):1.0)<<"\n";
  emit_progress();
  std::cerr<<log_stamp()<<"time backend_seconds="<<gpu_seconds<<" host_seconds="<<host_seconds<<" wall_seconds="<<std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count()<<" progress_log_seconds="<<progress_seconds<<" progress_lines="<<progress_lines<<"\n";
- if(sieve_only){std::cerr<<log_stamp()<<"sieve-only: new relations="<<exported<<" duplicates_skipped="<<duplicates.load()<<" factorization=not_attempted\n";return 0;}if(!solved)solved=solve();std::cerr<<log_stamp()<<"seconds="<<std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count()<<"\n";if(solved)return 0;std::cerr<<log_stamp()<<"no nontrivial factor within search budget\n";return 1;
+#ifndef CPU_ONLY
+ if(!cpu){auto m=gpu_memory_stats();std::cerr<<log_stamp()<<"gpu_memory requested_peak="<<m.requested_peak<<" reserved_peak="<<m.reserved_peak<<" live_bucket_peak="<<m.bucket_peak<<" allocs="<<m.allocs<<" cache_hits="<<m.cache_hits<<" trims="<<m.trims<<" h2d_bytes="<<m.h2d_bytes<<" d2h_bytes="<<m.d2h_bytes<<"\n";}
+#endif
+ if(sieve_only){std::cerr<<log_stamp()<<"sieve-only: new relations="<<exported<<" duplicates_skipped="<<duplicates.load()<<" dedup="<<(dedup?"geometric":"exact")<<" factorization=not_attempted\n";return 0;}if(!solved)solved=solve();std::cerr<<log_stamp()<<"seconds="<<std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count()<<"\n";if(solved)return 0;std::cerr<<log_stamp()<<"no nontrivial factor within search budget\n";return 1;
  }catch(const std::exception& e){std::cerr<<log_stamp()<<"error: "<<e.what()<<'\n';return 2;}}

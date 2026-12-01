@@ -9,6 +9,7 @@
 #include <cstring>
 #include <random>
 #include <map>
+#include <atomic>
 namespace gnfs {
 static_assert(sizeof(Poly)==40 && sizeof(Tile)==56 && sizeof(Entry)==32 && sizeof(Candidate)==24 && sizeof(Side)==544 && sizeof(Result)==1112 && sizeof(Options)==64, "host ABI mismatch");
 static U cache_hash(const char* data,size_t n){U h=14695981039346656037ULL;for(size_t i=0;i<n;i++){h^=static_cast<unsigned char>(data[i]);h*=1099511628211ULL;}return h;}
@@ -45,18 +46,26 @@ static Driver& driver(){static Driver d;return d;}
 // Stream-ordered reuse pools, one free list per CUDA stream: a block returned on a
 // stream is handed only to later work of the same stream, so reuse needs no
 // synchronization. trim() waits for every stream before freeing any block.
+// Ledger (#44): relaxed counters only, no synchronization. requested = bytes asked by Dev,
+// bucket = power-of-two blocks handed out, cached = blocks in the free lists,
+// reserved = bucket + cached (device memory held by cuMemAlloc).
+struct Ledger{std::atomic<U> requested{0},requested_peak{0},bucket{0},bucket_peak{0},cached{0},reserved{0},reserved_peak{0},allocs{0},hits{0},trims{0},h2d{0},d2h{0};
+ static void up(std::atomic<U>& x,std::atomic<U>& peak,U n){U v=x.fetch_add(n,std::memory_order_relaxed)+n,p=peak.load(std::memory_order_relaxed);while(v>p&&!peak.compare_exchange_weak(p,v,std::memory_order_relaxed)){}}
+ static void down(std::atomic<U>& x,U n){x.fetch_sub(n,std::memory_order_relaxed);}};
+static Ledger& ledger(){static Ledger l;return l;}
 struct Pool{std::mutex m;std::map<Handle,std::multimap<size_t,CUdeviceptr>> free;
  static size_t bucket(size_t n){size_t b=256;while(b<n)b<<=1;return b;}
- CUdeviceptr get(size_t bytes){size_t b=bucket(bytes);{std::lock_guard<std::mutex> l(m);auto& f=free[current_stream()];auto it=f.find(b);if(it!=f.end()){auto p=it->second;f.erase(it);return p;}}CUdeviceptr p=0;int r=driver().cuMemAlloc_v2(&p,b);if(r==2){trim();r=driver().cuMemAlloc_v2(&p,b);}driver().check(r,"cuMemAlloc_v2");return p;}
- void put(CUdeviceptr p,size_t bytes){std::lock_guard<std::mutex> l(m);free[current_stream()].emplace(bucket(bytes),p);}
- void trim(){std::lock_guard<std::mutex> l(m);driver().cuCtxSynchronize();for(auto& s:free){for(auto& kv:s.second)driver().cuMemFree_v2(kv.second);s.second.clear();}}
+ CUdeviceptr get(size_t bytes){size_t b=bucket(bytes);auto& g=ledger();Ledger::up(g.requested,g.requested_peak,bytes);Ledger::up(g.bucket,g.bucket_peak,b);{std::lock_guard<std::mutex> l(m);auto& f=free[current_stream()];auto it=f.find(b);if(it!=f.end()){auto p=it->second;f.erase(it);Ledger::down(g.cached,b);g.hits.fetch_add(1,std::memory_order_relaxed);return p;}}CUdeviceptr p=0;int r=driver().cuMemAlloc_v2(&p,b);if(r==2){trim();g.trims.fetch_add(1,std::memory_order_relaxed);r=driver().cuMemAlloc_v2(&p,b);}if(r){Ledger::down(g.requested,bytes);Ledger::down(g.bucket,b);}driver().check(r,"cuMemAlloc_v2");g.allocs.fetch_add(1,std::memory_order_relaxed);Ledger::up(g.reserved,g.reserved_peak,b);return p;}
+ void put(CUdeviceptr p,size_t bytes){size_t b=bucket(bytes);auto& g=ledger();Ledger::down(g.requested,bytes);Ledger::down(g.bucket,b);g.cached.fetch_add(b,std::memory_order_relaxed);std::lock_guard<std::mutex> l(m);free[current_stream()].emplace(b,p);}
+ void trim(){std::lock_guard<std::mutex> l(m);driver().cuCtxSynchronize();for(auto& s:free){for(auto& kv:s.second){driver().cuMemFree_v2(kv.second);Ledger::down(ledger().cached,kv.first);Ledger::down(ledger().reserved,kv.first);}s.second.clear();}}
 };
+GpuMemoryStats gpu_memory_stats(){auto& g=ledger();auto x=[](const std::atomic<U>& a){return a.load(std::memory_order_relaxed);};return {x(g.requested),x(g.requested_peak),x(g.bucket),x(g.bucket_peak),x(g.cached),x(g.reserved),x(g.reserved_peak),x(g.allocs),x(g.hits),x(g.trims),x(g.h2d),x(g.d2h)};}
 static Pool& pool(){static Pool* p=new Pool;return *p;} // intentionally leaked: outlives static destruction order
 // All copies are stream-ordered on this thread's stream (never the legacy stream,
 // which would not order against non-blocking streams). Host-to-device copies from
 // pageable memory are staged before the call returns; get/dtoh wait for the stream.
-static void dtoh(void* dst,CUdeviceptr src,size_t bytes){if(!bytes)return;CK(cuMemcpyDtoHAsync_v2(dst,src,bytes,current_stream()));CK(cuStreamSynchronize(current_stream()));}
-template<class T> struct Dev{CUdeviceptr p=0;size_t n;explicit Dev(size_t n_):n(n_){if(n>SIZE_MAX/sizeof(T))throw std::runtime_error("device allocation size overflow");if(n)p=pool().get(n*sizeof(T));}~Dev(){release();}void release(){if(p){pool().put(p,n*sizeof(T));p=0;n=0;}}Dev(const Dev&)=delete;void upload(const T* a){if(n)CK(cuMemcpyHtoDAsync_v2(p,a,n*sizeof(T),current_stream()));}void zero(){if(n)CK(cuMemsetD8Async(p,0,n*sizeof(T),current_stream()));}T get(size_t i){T a;dtoh(&a,p+i*sizeof(T),sizeof(T));return a;}};
+static void dtoh(void* dst,CUdeviceptr src,size_t bytes){if(!bytes)return;ledger().d2h.fetch_add(bytes,std::memory_order_relaxed);CK(cuMemcpyDtoHAsync_v2(dst,src,bytes,current_stream()));CK(cuStreamSynchronize(current_stream()));}
+template<class T> struct Dev{CUdeviceptr p=0;size_t n;explicit Dev(size_t n_):n(n_){if(n>SIZE_MAX/sizeof(T))throw std::runtime_error("device allocation size overflow");if(n)p=pool().get(n*sizeof(T));}~Dev(){release();}void release(){if(p){pool().put(p,n*sizeof(T));p=0;n=0;}}Dev(const Dev&)=delete;void upload(const T* a){if(n){ledger().h2d.fetch_add(n*sizeof(T),std::memory_order_relaxed);CK(cuMemcpyHtoDAsync_v2(p,a,n*sizeof(T),current_stream()));}}void zero(){if(n)CK(cuMemsetD8Async(p,0,n*sizeof(T),current_stream()));}T get(size_t i){T a;dtoh(&a,p+i*sizeof(T),sizeof(T));return a;}};
 // Non-blocking streams, leased by the thread that runs one tile and returned idle.
 struct StreamLease{Handle s=nullptr;
  static std::mutex& m(){static auto* x=new std::mutex;return *x;}static std::vector<Handle>& idle(){static auto* v=new std::vector<Handle>;return *v;}
