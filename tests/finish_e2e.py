@@ -9,6 +9,7 @@ import tempfile
 
 from python.runfiles import runfiles
 from tools.finish import read_inventory
+from tools import polyselect
 
 
 def binary(path):
@@ -22,6 +23,10 @@ p.add_argument('gpu')
 p.add_argument('--cado-backend', choices=('cpu', 'cognition'), default='cpu')
 a = p.parse_args()
 n = 1000000016000000063
+# Exercise the fresh-job parameter probe even though the factorization fixture
+# supplies its own polynomial. CUDA image entrypoints must not corrupt its JSON.
+metadata = polyselect.parameters(n, 'cado-nfs-cognition' if a.cado_backend == 'cognition' else 'cado-nfs-local')
+assert metadata['file'].startswith('/cado/parameters/factor/params.c') and metadata['values']
 with tempfile.TemporaryDirectory(prefix='gnfs-handoff-') as temp:
     root = Path(temp)
     poly, rels, work = root / 'test.poly', root / 'rels', root / 'rels.work'

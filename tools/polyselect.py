@@ -131,7 +131,10 @@ for line in path.read_text().splitlines():
 print(json.dumps(dict(file=str(path),values=values,revision=subprocess.check_output(['git','-C','/cado','rev-parse','HEAD'],text=True).strip())))
 '''
     metadata = json.loads(subprocess.check_output(
-        ['docker', 'run', '--rm', image, 'python3', '-c', script, str(n)], text=True))
+        # CUDA images print a banner from their default entrypoint. This is a
+        # machine-readable probe: run Python directly so stdout contains JSON.
+        ['docker', 'run', '--rm', '--entrypoint', 'python3', image,
+         '-c', script, str(n)], text=True))
     metadata['image_id'] = image_id
     return metadata
 

@@ -556,3 +556,23 @@ Measured phase sum330.574784s includes three sqrt attempts, excludes the debug
 gap and failed characters attempt. It is not continuous end-to-end elapsed time.
 Artifacts: out/cognition-rsa130-3/{bwc.log,finish-bwc.log,finish.log,timings.json,
 factors.json}, out/cognition-tests-pass.log, out/cognition-build.log.
+
+2026-12-01 JST: recursive Bazel discovery and CUDA JSON probe fixes
+VS Code's target-list discovery had queued about1900 Bazel client processes.
+Server logs confirmed recursive queries loaded packages under out/bazel-cognition.
+.bazelignore now excludes out, rels and rels.work. Local .vscode/settings.json
+pins the workspace root, separates query/build servers and excludes generated
+directories from file watchers. Only the identified Code target-list query
+processes were stopped; the factorization command/server were not terminated.
+After cleanup: zero queued target-list queries; isolated //... query completed
+in ~4s, listing31 project targets and zero targets under generated directories.
+
+Fresh polynomial selection with cado-nfs-cognition reproduced JSONDecodeError:
+the NVIDIA image's default entrypoint wrote a CUDA banner before the JSON.
+The parameter probe now uses --entrypoint python3, for both CADO images.
+Actual metadata retrieval for the user's280-digit N succeeds with cognition and
+legacy CPU images (params.c270, degree6). This does not factor that280-digit N.
+PASS: polyselect_unit9 cases (5.9s target), finish_unit (11.9s), cognition_e2e
+(41.8s), now including a real parameter JSON probe before the GPU factorization.
+The unit regression simulates banner output from the default entrypoint.
+Artifacts: out/json-banner-tests.log, out/bazel-query-recovery-isolated.log.

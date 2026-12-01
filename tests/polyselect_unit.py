@@ -12,6 +12,19 @@ PAIR = 'n: 10763\nY0: -13\nY1: 2\nc0: -5\nc1: 3\nc2: -1\nc3: 5\nskew: 1.25\n'
 
 
 class PolynomialTest(unittest.TestCase):
+    def test_parameter_probe_bypasses_container_banner(self):
+        metadata = dict(file='/cado/parameters/factor/params.c280', values={}, revision='test')
+
+        def output(command, **kwargs):
+            if command[:3] == ['docker', 'image', 'inspect']:
+                return 'image-id\n'
+            payload = json.dumps(metadata)
+            return payload if command[3:5] == ['--entrypoint', 'python3'] else '\n== CUDA ==\n' + payload
+
+        with patch('tools.polyselect.subprocess.check_output', side_effect=output):
+            self.assertEqual(polyselect.parameters(10**279 + 7, 'cado-nfs-cognition'),
+                             dict(metadata, image_id='image-id'))
+
     def test_common_root_and_primitive_pair_required(self):
         for damaged in (PAIR.replace('10763', '10765'),
                         PAIR.replace('c0: -5', 'c0: -4'),

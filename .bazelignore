@@ -1,0 +1,4 @@
+# Generated files and nested third-party workspaces are not project packages.
+out
+rels
+rels.work

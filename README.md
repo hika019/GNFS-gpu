@@ -29,6 +29,8 @@ bazel test //:gpu_e2e //:scale_gpu //:advanced_gpu --test_output=all
 
 CPU のみで実行する場合は `bazel run //:gnfs -- 100160063 --cpu`。GPU は `bazel run //:gnfs -- 100160063`。GPU はデバイスの Compute Capability を実行時に検出する。`--config=ada` 等は互換用の別名。
 
+`.bazelignore` で `out`・`rels`・`rels.work` を再帰的なターゲット探索から除外する。生成物や検証用Bazel出力内の別リポジトリをプロジェクトのパッケージとして探索しないための設定。VS CodeのBazel拡張による問い合わせとビルドの競合は、ワークスペース設定 `bazel.commandLine.queriesShareServer: false` で分離できる。生成ディレクトリは `files.watcherExclude` でも除外する。
+
 ## RSA-129 の実行例
 
 ```sh
