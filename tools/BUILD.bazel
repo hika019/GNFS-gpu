@@ -1,1 +1,3 @@
 exports_files(["nvrtc.bzl", "finish.py", "tune.py", "gnfs.py", "polyselect.py"])
+exports_files(["cognition_matrix.py"])
+exports_files(["cado-gpu/matrix-run.py"])

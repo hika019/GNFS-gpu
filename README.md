@@ -40,7 +40,7 @@ bazel run //:gnfs -- 11438162575788886766923577997614661201021829672124236256256
 
 ### 保存済み Relation から因子まで進める
 
-大規模な後処理には Docker と `tools/cado/Dockerfile` から構築した `cado-nfs-local` イメージが必要。新規収集と再開は同じコマンドを使う。`--work-dir` と `--gpu-binary` の指定は不要。新規・再開とも、最初の filtering 前に関係式の目安まで収集し、その後の不足分も GPU で追加する。Windows の例:
+大規模な後処理には Docker と NVIDIA GPU を渡せる実行環境が必要。既定は後述の `tools/cado-gpu/Dockerfile` から構築する `cado-nfs-cognition`。CPU後処理を選ぶ場合は従来の `cado-nfs-local` を構築し、`--cado-backend cpu` を指定する。新規収集と再開は同じコマンドを使う。`--work-dir` と `--gpu-binary` の指定は不要。新規・再開とも、最初の filtering 前に関係式の目安まで収集し、その後の不足分も GPU で追加する。Windows の例:
 
 ```powershell
 bazel run //:gnfs -- 114381625757888867669235779976146612010218296721242362562561842935706935245733897830597123563958705058989075147599290026879543541 --poly-file C:/Users/hikar/develop/GNFS-gpu/polys/rsa129.poly --relation-dir C:/Users/hikar/develop/GNFS-gpu/rels --tiles 2000
@@ -55,7 +55,46 @@ bazel run //:gnfs -- 11438162575788886766923577997614661201021829672124236256256
 ```sh
 bazel test //:finish_unit --test_output=errors
 bazel test //:finish_e2e --test_output=errors
+bazel test //:cognition_e2e --test_output=errors
 ```
+
+### Cognition の GPU 線形代数
+
+[Cognition の公開 CADO-NFS](https://github.com/cognition-research/cado-nfs-public/tree/b5ca9c4fd3e331edc8978f93830f8de1e8dda70c) を上記コミットに固定してビルドする。Krylov は `gkrylov`、Mksol は `gmksol` を使う。Lingenは下記の選択設定に従い、filtering・characters・平方根はCPUで処理する。実行に失敗した場合はエラーにし、別のソルバーへ自動では切り替えない。
+
+```sh
+docker build --build-arg CUDA_ARCH=89 --build-arg JOBS=8 -t cado-nfs-cognition tools/cado-gpu
+docker run --rm --gpus all cado-nfs-cognition cognition-info
+```
+
+`CUDA_ARCH=89` はRTX4090向けの既定値。別の世代では実機に合わせて変更する（例: Hopperは90、Blackwellの対応機種は120）。選んだアーキテクチャの実行コードとPTXを含める。CUDA Toolkit / OpenMPI / NCCLはイメージ内に入り、ホストのWindows・Linuxへ個別インストールする必要はない。LinuxホストではNVIDIA Container Toolkit、WindowsではGPUを利用できるDocker Desktop / WSL2が必要。
+
+通常の `//:gnfs` / `//:finish` はこのバックエンドを選ぶ。単一ノードの複数GPUは `--cado-gpus all`（既定）または `--cado-gpus 0,1` で指定する。MPIは1ランクとし、その中で行列の行を複数GPUへ分配する。NVLink SHARPに依存するNVLS pluginは使わない。
+
+`--cado-lingen auto` が既定で、SM 9.0未満ではCPUの `lingen_b64`、SM 9.0以上ではCUDAの `glingen` を選ぶ。RTX4090ではGPU Lingenが小入力でも30秒以内に完了しなかったため、Adaの既定には採用していない。`--cado-lingen cpu` / `gpu` で明示変更できる。SM 9.0以上の実機検証は未実施。CUDA Lingenを選んでも全GPU間のP2Pが使えない場合は、Lingenだけ1 GPUへ制限することをログに表示する。Krylov / Mksol は選択した複数GPUを維持する。
+
+単一GPUではベクトルの元データを直接読むため複製が0件になる。この有効な状態でMksolが停止する上流の条件を `tools/cado-gpu/single-gpu-combine.patch` で修正した。データ世代の一致と読み取り範囲の検査は維持している。イメージは固定コミットにこのパッチを適用したもの。
+
+複数ノード向けには `--cado-mpi 2x1 --cado-hosts node-a,node-b` のように1ランクにつき異なるホストを指定でき、NCCL通信を選ぶ。ただし、これはMPIの起動パラメータであり、クラスターを自動構築する機能ではない。各ノードで同じイメージ内のパスとGPU環境、共有 `/work`、OpenMPIのSSH接続と通信経路を用意する必要がある。中断したリモートランクの停止を確認できない場合、次回の自動ロック復旧を止める。
+
+CPU版の `cado/` とGPU版の `cado-cognition/` は分ける。元の関係式と取り込みバンドルは共通で、CPUの完了チェックポイントからGPUを実行済みと誤判定することを防ぐ。バックエンド変更時はfilteringから再計算するため、完了済み行列だけを試す場合は下記の専用コマンドを使う。入力は読み取り専用でマウントし、新しい出力先を必須にする。
+
+```sh
+bazel run //:cado_matrix -- --work-dir /absolute/path/rels.work --output-dir /absolute/path/out/gpu-matrix-trial
+```
+
+`cado_matrix` は保存済みCPU版 `cado/gnfs.sparse.bin` と同じジョブの多項式・dense block・purged relations・index・parameter snapshotを使い、GPU線形代数からcharacters・平方根まで実行する。得られた因子の積をNと照合し、`factors.json`、段階別の `timings.json` と時刻付き `finish.log` を出力する。既存の出力先は上書きしない。
+
+2026-12-01、Windows / Docker Linux / RTX4090 1枚でRSA130の保存行列（1,019,619行、1,019,427列、113,896,087非ゼロ要素）を解き直し、characters・平方根を経て因子の積がNと一致した。GPU版はLingenをCPUで処理。前回CPU計算と今回GPU計算の各1回の比較は下記。行列は同じだが、CPU版は20スレッド・interval=3000、GPU版は1 MPIランク・interval=1024で、乱数シードや反復数も異なる。カーネルだけの厳密な比較や、全因数分解の所要時間の比較ではない。
+
+|区間|前回CPU|Cognition / RTX4090|
+|---|---:|---:|
+|Krylov|964.42秒|61.13秒|
+|Lingen|64.46秒|32.19秒（CPU）|
+|Mksol|506.91秒|34.42秒|
+|線形代数全体（準備・検証・保存を含む）|1734.4秒|213.34秒|
+
+線形代数は約8.1倍。今回の各段階の測定時間の合計は330.57秒で、filtering以前は含まない。平方根は依存関係0・1では非自明な因子が得られず、2で成功した。検証ツールのdense行数ファイルのリンク漏れを直してcharactersから再開したため、330.57秒は中断を含まない連続実経過時間ではない。GPU線形代数の213.34秒は連続計測。測定ログは `out/cognition-rsa130-3/`、詳細は `TEST_RESULTS.txt`。複数GPU・複数ノード・Linuxホストでの実機検証は未実施。
 
 2026-11-30 の検証では、60 bit 入力の 6694 raw reports では不足と判定され、GPU 10 タイルの追加後、26970 raw / 26879 unique reports から `1000000007 * 1000000009` を取得。RSA-129 の保存済み 371734 raw reports は 368592 unique、121650 free relations を加えた purge 後は 7 行 / 1325 ideals / excess -1318 であり、まだ不足していた。この値から完走に必要な raw 件数は推定できない。
 

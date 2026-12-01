@@ -48,10 +48,11 @@ def parse_args(argv):
     p.add_argument('--recheck-imported', action='store_true', help='rehash already imported source shards')
     p.add_argument('--verify-relations', action='store_true',
                    help='fully recheck newly imported relations (for external data/audit)')
-    p.add_argument('--image', default='cado-nfs-local')
+    finish.add_cado_options(p)
     p.add_argument('--gpu-binary', type=Path, help=argparse.SUPPRESS)  # legacy finish spelling
     p.add_argument('--native', action='store_true', help=argparse.SUPPRESS)
     args, other = p.parse_known_args(argv)
+    finish.resolve_cado_options(args, p)
     if args.threads < 1 or args.poly_seconds < 1 or args.max_tiles < 0 or args.log_every < 0 or (args.tiles is not None and args.tiles < 0):
         p.error('threads and poly-seconds must be positive; tiles, max-tiles and log-every must be nonnegative')
     if args.sieve_only and (args.filter_only or args.prepare_only):
@@ -148,7 +149,11 @@ def main(argv=None):
         finish.collect(check, job, 1)
     opts = ['--poly-file', str(args.poly_file), '--relation-dir', str(args.relation_dir),
             '--work-dir', str(args.work_dir), '--threads', str(args.threads), '--image', args.image,
+            '--cado-backend', args.cado_backend, '--cado-gpus', args.cado_gpus, '--cado-mpi', args.cado_mpi,
+            '--cado-lingen', args.cado_lingen,
             '--tiles-per-round', str(batch), '--max-tiles', str(args.max_tiles)]
+    if args.cado_hosts:
+        opts += ['--cado-hosts', args.cado_hosts]
     if args.recheck_imported:
         opts.append('--recheck-imported')
     if args.verify_relations:

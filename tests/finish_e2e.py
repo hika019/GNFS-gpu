@@ -19,6 +19,7 @@ def binary(path):
 p = argparse.ArgumentParser()
 p.add_argument('cpu')
 p.add_argument('gpu')
+p.add_argument('--cado-backend', choices=('cpu', 'cognition'), default='cpu')
 a = p.parse_args()
 n = 1000000016000000063
 with tempfile.TemporaryDirectory(prefix='gnfs-handoff-') as temp:
@@ -31,17 +32,29 @@ with tempfile.TemporaryDirectory(prefix='gnfs-handoff-') as temp:
     # One public command: no --work-dir, --gpu-binary, --sieve-only or second stage.
     result = subprocess.run([str(binary(a.gpu)), str(n), '--poly-file', str(poly),
                              '--relation-dir', str(rels), '--threads', '4',
+                             '--cado-backend', a.cado_backend,
                              '--B', '3000', '--lp', '60000', '--width', '512', '--height', '256',
                              '--q-min', '3001', '--q-max', '3200', '--tiles', '3', '--max-tiles', '60'],
                             text=True, capture_output=True, timeout=300)
     print(result.stderr)
     print(result.stdout)
+    if result.returncode:
+        cado_dir = work / ('cado-cognition' if a.cado_backend == 'cognition' else 'cado')
+        for path in sorted(cado_dir.glob('gnfs.bwc.*')):
+            if path.is_file():
+                print(f'BWC diagnostic: {path.name}\n{path.read_text(errors="replace")}')
     assert result.returncode == 0
     assert 'verification=structure' in result.stderr
     assert 'imported raw reports=' in result.stderr
     assert 'validated raw reports=' not in result.stderr
     record = json.loads((work / 'factors.json').read_text())
     assert record['product_verified'] and int(record['n']) == n
+    assert record['cado_backend'] == a.cado_backend
+    if a.cado_backend == 'cognition':
+        bwc_logs = '\n'.join(path.read_text(errors='replace') for path in
+                             (work / 'cado-cognition').glob('gnfs.bwc.*') if path.is_file())
+        for token in ('mm_impl=cuda', 'gkrylov', 'gmksol', 'Lingen='):
+            assert token in bwc_logs, f'GPU program missing: {token}'
     factors = list(map(int, record['factors']))
     assert sorted(factors) == [1000000007, 1000000009] and math.prod(factors) == n
     assert 'Linear Algebra: Starting' in result.stderr and 'Square Root: finished' in result.stderr

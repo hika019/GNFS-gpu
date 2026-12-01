@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+la_build=${BWC_LA_BUILD:-/cado/build/cognition-la}
+mpi=${BWC_MPI:-1x1}
+hosts=${BWC_HOSTS:-$(hostname)}
+interval=${BWC_INTERVAL:-1024}
+ngpu=${SPMV_GF2_NGPU:-$(/usr/local/bin/cognition-info --count)}
+export SPMV_GF2_NGPU=$ngpu
+export OMP_NUM_THREADS=${OMP_NUM_THREADS:-$(nproc)}
+lingen=${BWC_LINGEN:-auto}
+if [[ $lingen == auto ]]; then
+    if (( $(/usr/local/bin/cognition-info --first-sm) >= 90 )); then lingen=gpu; else lingen=cpu; fi
+fi
+case "$lingen" in
+    gpu) lingen_prog=glingen ;;
+    cpu) lingen_prog=lingen_b64 ;;
+    *) echo "BWC_LINGEN must be auto, cpu or gpu" >&2; exit 2 ;;
+esac
+args=()
+for arg in "$@"; do
+    case "$arg" in thr=*|interval=*) ;; *) args+=("$arg");; esac
+done
+args+=(mpi="$mpi" thr=1x1 hosts="$hosts" interval="$interval"
+       mm_impl=cuda krylov_prog=gkrylov mksol_prog=gmksol lingen_prog="$lingen_prog"
+       lingen_thr=8x8)
+ranks=$(( ${mpi%x*} * ${mpi#*x} ))
+if (( ranks > 1 )); then
+    args+=(comm_impl=nccl "mpi_extra_args=-x SPMV_GF2_NGPU -x OMP_NUM_THREADS${BWC_MPI_EXTRA:+ $BWC_MPI_EXTRA}")
+fi
+echo "Cognition GPU linear algebra: mpi=$mpi hosts=$hosts GPUs/rank=$ngpu Lingen=$lingen_prog" >&2
+exec perl "$la_build/linalg/bwc/bwc.pl" "${args[@]}"
+

@@ -159,6 +159,27 @@ class HandoffTest(unittest.TestCase):
         with finish.FinishLock(self.work):
             pass
 
+    def test_finish_refuses_unconfirmed_remote_mpi_ranks(self):
+        marker = self.work / 'finish.lock'
+        state = dict(version=1, pid=123, child_pid=None, container=None,
+                     pending_launch=False, remote_hosts='node-a,node-b')
+        marker.write_text(json.dumps(state))
+        with self.assertRaisesRegex(RuntimeError, 'previous MPI ranks may still run'):
+            finish.FinishLock(self.work).acquire()
+        self.assertEqual(json.loads(marker.read_text()), state)
+
+    def test_failed_remote_mpi_preserves_writer_marker(self):
+        cmd = ['docker', 'run', '--name', 'gnfs-test', '-e', 'BWC_MPI=2x1',
+               '-e', 'BWC_HOSTS=a,b', 'image']
+        with finish.FinishLock(self.work) as lock, self.fake_cado('', 2) as popen:
+            popen.return_value.pid = 123
+            with self.assertRaisesRegex(RuntimeError, 'CADO exited 2'):
+                run_cado(cmd, self.work / 'finish.log', 8051, lock)
+            self.assertEqual(lock.state['remote_hosts'], 'a,b')
+            with self.assertRaisesRegex(RuntimeError, 'previous MPI ranks'):
+                lock.popen(['another-writer'])
+        self.assertTrue((self.work / 'finish.lock').exists())
+
     def test_finish_tracks_child_and_keeps_orphan_container_marker(self):
         with finish.FinishLock(self.work) as lock:
             child = lock.popen([sys.executable, '-c', 'pass'])
@@ -447,7 +468,7 @@ class HandoffTest(unittest.TestCase):
             prepare(self.rels, self.work, self.job, recheck_imported=True)
 
     def test_initial_collection_precedes_first_filter_and_honors_tile_budget(self):
-        opts = ['--poly-file', str(self.poly), '--relation-dir', str(self.rels),
+        opts = ['--cado-backend', 'cpu', '--poly-file', str(self.poly), '--relation-dir', str(self.rels),
                 '--work-dir', str(self.work), '--gpu-binary', 'backend', '--threads', '1']
         for limit in (0, 20):
             with self.subTest(limit=limit):
@@ -479,7 +500,7 @@ class HandoffTest(unittest.TestCase):
             collect.assert_not_called()
 
     def test_filter_can_request_more_after_initial_budget(self):
-        opts = ['--poly-file', str(self.poly), '--relation-dir', str(self.rels),
+        opts = ['--cado-backend', 'cpu', '--poly-file', str(self.poly), '--relation-dir', str(self.rels),
                 '--work-dir', str(self.work), '--gpu-binary', 'backend', '--threads', '1',
                 '--tiles-per-round', '7']
         events = []
@@ -634,6 +655,64 @@ class HandoffTest(unittest.TestCase):
         for gpu, only in ((Path('gnfs'), False), (None, True)):
             args.gpu_binary, args.filter_only = gpu, only
             self.assertIn('tasks.sieve.qmax=751', cado_command(args, self.job, 751))
+
+    def test_cognition_backend_selects_gpu_programs_and_separate_checkpoints(self):
+        parser = argparse.ArgumentParser()
+        finish.add_cado_options(parser)
+        args = parser.parse_args(['--cado-gpus', '0,2', '--cado-mpi', '2x1',
+                                  '--cado-hosts', 'node-a,node-b'])
+        finish.resolve_cado_options(args, parser)
+        args.work_dir, args.threads = self.work, 4
+        args.gpu_binary, args.filter_only = Path('gnfs'), False
+        cmd = cado_command(args, self.job, 751)
+        self.assertEqual(args.image, 'cado-nfs-cognition')
+        self.assertEqual(cmd[cmd.index('--gpus') + 1], '"device=0,2"')
+        self.assertIn('BWC_MPI=2x1', cmd)
+        self.assertIn('BWC_HOSTS=node-a,node-b', cmd)
+        self.assertIn('tasks.linalg.bwc.execbin=cognition-bwc', cmd)
+        self.assertIn('tasks.workdir=/work/cado-cognition', cmd)
+        self.assertIn('tasks.sieve.import=@/work/relations.list', cmd)
+        self.assertNotIn('tasks.workdir=/work/cado', cmd)
+        args.cado_backend = 'cpu'
+        args.image = 'cado-nfs-local'
+        cpu = cado_command(args, self.job, 751)
+        self.assertNotIn('--gpus', cpu)
+        self.assertIn('tasks.workdir=/work/cado', cpu)
+
+    def test_cognition_options_are_not_forwarded_to_native_siever(self):
+        with patch('tools.gnfs.native_binary', return_value='backend'), \
+             patch('tools.gnfs.finish.main', return_value=0) as main:
+            self.assertEqual(cli.main(['10763', '--poly-file', str(self.poly),
+                                       '--relation-dir', str(self.rels), '--cado-gpus', '0,1']), 0)
+            forwarded = main.call_args.args[0]
+            self.assertEqual(forwarded[forwarded.index('--cado-backend') + 1], 'cognition')
+            self.assertEqual(forwarded[forwarded.index('--cado-gpus') + 1], '0,1')
+            self.assertNotIn('--cado-gpus', main.call_args.kwargs['native_options'])
+        args, _, _ = cli.parse_args(['10763', '--cpu'])
+        self.assertEqual((args.cado_backend, args.image), ('cpu', 'cado-nfs-local'))
+
+    def test_cognition_gpu_and_rank_options_reject_invalid_values(self):
+        for options in (['--cado-gpus', '0,0'], ['--cado-gpus', '0,'],
+                        ['--cado-gpus', '-1'], ['--cado-mpi', '0x2'],
+                        ['--cado-mpi', '2x2'], ['--cado-hosts', 'host;command'],
+                        ['--cado-mpi', '2x1', '--cado-hosts', 'a'],
+                        ['--cado-mpi', '2x1', '--cado-hosts', 'a,a']):
+            with self.subTest(options=options), patch('sys.stderr', io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    cli.parse_args(['10763', *options])
+
+    def test_cognition_lingen_auto_uses_all_selected_gpu_capabilities(self):
+        for devices, requested, expected in (
+                ('GPU 0: Ada, SM 8.9, memory=20000 MiB\n', 'auto', 'cpu'),
+                ('GPU 0: Hopper, SM 9.0, memory=80000 MiB\n', 'auto', 'gpu'),
+                ('GPU 0: Hopper, SM 9.0, memory=80000 MiB\n'
+                 'GPU 1: Ada, SM 8.9, memory=20000 MiB\n', 'auto', 'cpu'),
+                ('GPU 0: Hopper, SM 9.0, memory=80000 MiB\n', 'cpu', 'cpu')):
+            with self.subTest(devices=devices, requested=requested):
+                args, _, _ = cli.parse_args(['10763', '--cado-lingen', requested])
+                with patch('tools.finish.subprocess.check_output', return_value=devices):
+                    finish.probe_cado_gpu(args)
+                self.assertEqual(args.cado_lingen, expected)
 
     def fake_cado(self, output, rc):
         fake = unittest.mock.Mock()

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Finish GNFS-GPU raw shards with CADO filtering, block Wiedemann and sqrt.
 
-Requires the image built by tools/cado/Dockerfile. With --gpu-binary, collect
+Uses tools/cado-gpu/Dockerfile by default, or tools/cado/Dockerfile with
+--cado-backend cpu. With --gpu-binary, collect
 additional GPU tiles only when CADO filtering actually needs more relations.
 Without it, CADO's CPU siever supplies any missing relations. No known factors
 are used. All paths passed to this tool may be absolute (recommended with Bazel).
@@ -131,7 +132,7 @@ class FinishLock:
         self.guard = work / '.finish.guard'
         self.fd = None
         self.state = dict(version=1, pid=os.getpid(), pending_launch=False,
-                          child_pid=None, container=None)
+                          child_pid=None, container=None, remote_hosts=None)
 
     def _unlock(self):
         try:
@@ -187,6 +188,9 @@ class FinishLock:
                 if previous.get('pending_launch'):
                     raise RuntimeError(f'finish was interrupted while launching a child: {self.path}; '
                                        'check GPU processes/containers before removing it')
+                if previous.get('remote_hosts'):
+                    raise RuntimeError(f'previous MPI ranks may still run on {previous["remote_hosts"]}; '
+                                       f'check all remote writers before removing {self.path}')
                 if child and _pid_alive(child):
                     raise RuntimeError(f'previous finish child PID {child} is still running; '
                                        f'cannot take over {self.path}')
@@ -203,8 +207,11 @@ class FinishLock:
             raise
         return self
 
-    def popen(self, cmd, container=None, **kwargs):
-        self.state.update(pending_launch=True, container=container)
+    def popen(self, cmd, container=None, remote_hosts=None, **kwargs):
+        if self.state.get('remote_hosts'):
+            raise RuntimeError('previous MPI ranks have not been confirmed stopped; '
+                               f'cannot launch another writer for {self.path}')
+        self.state.update(pending_launch=True, container=container, remote_hosts=remote_hosts)
         atomic_json(self.path, self.state)
         proc = None
         try:
@@ -217,7 +224,7 @@ class FinishLock:
                 proc.terminate()
                 proc.wait()
             elif isinstance(error, FileNotFoundError):
-                self.state.update(pending_launch=False, container=None)
+                self.state.update(pending_launch=False, container=None, remote_hosts=None)
                 atomic_json(self.path, self.state)
             # Preserve pending/child/container state if publication failed.
             raise
@@ -228,12 +235,12 @@ class FinishLock:
                 ['docker', 'ps', '--format', '{{.Names}}'], text=True, timeout=15)
             if self.state['container'] in running.splitlines():
                 raise RuntimeError(f'CADO container {self.state["container"]} is still running')
-        self.state.update(pending_launch=False, child_pid=None, container=None)
+        self.state.update(pending_launch=False, child_pid=None, container=None, remote_hosts=None)
         atomic_json(self.path, self.state)
 
     def release(self):
         try:
-            if not any(self.state[k] for k in ('pending_launch', 'child_pid', 'container')):
+            if not any(self.state[k] for k in ('pending_launch', 'child_pid', 'container', 'remote_hosts')):
                 try:
                     self.path.unlink(missing_ok=True)
                 except OSError:
@@ -566,12 +573,75 @@ def _prepare(directory, work, job, threads, recheck_imported, verify_relations,
     return total, qnext
 
 
+def add_cado_options(parser):
+    parser.add_argument('--cado-backend', choices=('cpu', 'cognition'),
+                        help='CADO linear algebra backend (default: cognition; --cpu selects cpu)')
+    parser.add_argument('--image', help='override the selected backend Docker image')
+    parser.add_argument('--cado-gpus', default='all', help='all or comma-separated GPU indices')
+    parser.add_argument('--cado-lingen', choices=('auto', 'cpu', 'gpu'), default='auto',
+                        help='auto: GPU Lingen on SM>=90, CPU on older architectures')
+    parser.add_argument('--cado-mpi', default='1x1', help='MPI rank grid; one rank per node')
+    parser.add_argument('--cado-hosts', help='comma-separated MPI hosts for multi-node runs')
+
+
+def resolve_cado_options(args, parser):
+    args.cado_backend = args.cado_backend or ('cpu' if getattr(args, 'cpu', False) else 'cognition')
+    args.image = args.image or ('cado-nfs-cognition' if args.cado_backend == 'cognition' else 'cado-nfs-local')
+    if args.cado_gpus != 'all':
+        if not re.fullmatch(r'\d+(?:,\d+)*', args.cado_gpus):
+            parser.error('--cado-gpus must be all or comma-separated GPU indices')
+        ids = args.cado_gpus.split(',')
+        if len(set(map(int, ids))) != len(ids):
+            parser.error('--cado-gpus contains duplicate indices')
+    if not re.fullmatch(r'[1-9]\d*x[1-9]\d*', args.cado_mpi):
+        parser.error('--cado-mpi must be a positive rank grid such as 1x1 or 2x2')
+    if args.cado_hosts and not all(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.:-]*', h)
+                                  for h in args.cado_hosts.split(',')):
+        parser.error('--cado-hosts must be comma-separated host names')
+    if args.cado_mpi != '1x1' and not args.cado_hosts:
+        parser.error('multi-node --cado-mpi requires --cado-hosts and shared /work storage')
+    if args.cado_hosts:
+        hosts = args.cado_hosts.split(',')
+        ranks = math.prod(map(int, args.cado_mpi.split('x')))
+        if len(hosts) != ranks or len(set(hosts)) != ranks:
+            parser.error('--cado-hosts must list one distinct host per MPI rank')
+
+
+def cado_gpu_options(args):
+    if getattr(args, 'cado_backend', 'cpu') != 'cognition':
+        return []
+    # Docker's --gpus flag is itself CSV: quote the device value so a list of
+    # indices is one device= field, even when invoked without a shell.
+    gpus = 'all' if args.cado_gpus == 'all' else f'"device={args.cado_gpus}"'
+    options = ['--gpus', gpus, '--shm-size=2g', '--ulimit', 'memlock=-1',
+               '-e', f'OMP_NUM_THREADS={args.threads}', '-e', f'BWC_MPI={args.cado_mpi}',
+               '-e', f'BWC_LINGEN={getattr(args, "cado_lingen", "auto")}']
+    if args.cado_hosts:
+        options += ['-e', f'BWC_HOSTS={args.cado_hosts}']
+    return options
+
+
+def probe_cado_gpu(args):
+    info = subprocess.check_output(
+        ['docker', 'run', '--rm', *cado_gpu_options(args), args.image,
+         '/usr/local/bin/cognition-info'], text=True, timeout=30)
+    if args.cado_lingen == 'auto':
+        capabilities = [10 * int(major) + int(minor) for major, minor in
+                        re.findall(r'^GPU \d+:.* SM (\d+)\.(\d+),', info, re.M)]
+        if not capabilities:
+            raise RuntimeError('Cognition probe returned no GPU capabilities')
+        args.cado_lingen = 'gpu' if min(capabilities) >= 90 else 'cpu'
+    log_message(f'CADO backend=cognition image={args.image} mpi={args.cado_mpi} '
+                f'lingen={args.cado_lingen}\n{info}')
+    return info
+
+
 def cado_command(args, job, qnext):
     # Match the actual symmetric export bounds, rather than silently using c130's
     # different side-1 parameters. CADO can still append compatible relations.
     lpb = (job['lp'] - 1).bit_length()
     cmd = ['docker', 'run', '--rm', '--name', 'gnfs-finish-' + uuid.uuid4().hex[:12],
-           '--hostname', 'buildkitsandbox',
+           '--hostname', 'buildkitsandbox', *cado_gpu_options(args),
            '--mount', f'type=bind,source={args.work_dir},target=/work',
            args.image, '/cado/cado-nfs.py', '--nfs', '--no-colors',
            '-t', str(args.threads)]
@@ -580,7 +650,8 @@ def cado_command(args, job, qnext):
     if args.gpu_binary or args.filter_only:
         cmd += ['--server']
     cmd += [str(job['n']),
-           'tasks.workdir=/work/cado', 'tasks.name=gnfs',
+           'tasks.workdir=/work/' + ('cado-cognition' if getattr(args, 'cado_backend', 'cpu') == 'cognition' else 'cado'),
+           'tasks.name=gnfs',
            'tasks.polyselect.import=/work/job.poly',
            'tasks.sieve.import=@/work/relations.list',
            'tasks.sieve.rels_wanted=1', f'tasks.qmin={qnext}',
@@ -589,6 +660,9 @@ def cado_command(args, job, qnext):
            f'tasks.sieve.mfb0={lpb * job["k"]}',
            f'tasks.sieve.mfb1={lpb * job["k"]}',
            'tasks.filter.add_ratio=0.10']
+    if getattr(args, 'cado_backend', 'cpu') == 'cognition':
+        cmd += ['tasks.linalg.bwc.execpath=/usr/local/bin',
+                'tasks.linalg.bwc.execbin=cognition-bwc']
     if args.gpu_binary or args.filter_only:
         # No CPU sieve jobs: CADO attempts filtering on available reports, then
         # requests more if necessary. qmax=qmin makes that request return failure.
@@ -608,7 +682,8 @@ def run_cado(cmd, logfile, n, lock=None):
         options = dict(stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                        text=True, encoding='utf-8', errors='replace')
         container = cmd[cmd.index('--name') + 1] if '--name' in cmd else None
-        proc = (lock.popen(cmd, container=container, **options) if lock else
+        remote_hosts = next((arg.split('=', 1)[1] for arg in cmd if arg.startswith('BWC_HOSTS=')), None)
+        proc = (lock.popen(cmd, container=container, remote_hosts=remote_hosts, **options) if lock else
                 subprocess.Popen(cmd, **options))
         try:
             for line in proc.stdout:
@@ -633,7 +708,7 @@ def run_cado(cmd, logfile, n, lock=None):
                     if all(1 < f < n for f in values) and math.prod(values) == n:
                         factors = values
             rc = proc.wait()
-            if lock:
+            if lock and (rc == 0 or not remote_hosts):
                 lock.child_done()
         except BaseException:
             if '--name' in cmd:
@@ -646,7 +721,7 @@ def run_cado(cmd, logfile, n, lock=None):
                 stopped = None
             proc.terminate()
             proc.wait()
-            if lock and (stopped is None or stopped.returncode == 0):
+            if lock and not remote_hosts and (stopped is None or stopped.returncode == 0):
                 lock.child_done()
             raise
     summary.update(cado_exit_code=rc, needs_more_relations=needs_more,
@@ -724,7 +799,7 @@ def main(argv=None, native_options=()):
     p.add_argument('--poly-file', type=Path, required=True)
     p.add_argument('--relation-dir', type=Path, required=True)
     p.add_argument('--work-dir', type=Path, required=True)
-    p.add_argument('--image', default='cado-nfs-local')
+    add_cado_options(p)
     p.add_argument('--threads', type=int, default=os.cpu_count() or 1,
                    help='Python import workers and CADO threads; default: all logical CPUs')
     p.add_argument('--gpu-binary', type=Path,
@@ -738,6 +813,7 @@ def main(argv=None, native_options=()):
     p.add_argument('--verify-relations', action='store_true',
                    help='fully recheck certificates of newly imported relations (for external data/audit)')
     args = p.parse_args(argv)
+    resolve_cado_options(args, p)
     args.native_options = list(native_options)
     if args.threads < 1 or args.tiles_per_round < 1 or args.max_tiles < 0:
         p.error('threads and tiles-per-round must be positive; max-tiles must be >=0')
@@ -758,13 +834,16 @@ def main(argv=None, native_options=()):
             raise ValueError('polynomial differs from the existing work directory')
         if not dest.exists():
             shutil.copyfile(args.poly_file, dest)
+        image_id = None
+        if not args.prepare_only:
+            image_id = subprocess.check_output(
+                ['docker', 'image', 'inspect', '--format', '{{.Id}}', args.image], text=True).strip()
+            if args.cado_backend == 'cognition':
+                probe_cado_gpu(args)
         total, qnext = prepare(args.relation_dir, args.work_dir, job, args.threads,
                                args.recheck_imported, args.verify_relations)
         if args.prepare_only:
             return 0
-        # Fail before any expensive work if Docker or the image is unavailable.
-        image_id = subprocess.check_output(
-            ['docker', 'image', 'inspect', '--format', '{{.Id}}', args.image], text=True).strip()
         wanted = relation_target(job)
         log_message(f'initial raw relation target={wanted} available={total}; '
               'filtering determines sufficiency')
@@ -787,6 +866,10 @@ def main(argv=None, native_options=()):
                     'n': str(job['n']), 'factors': list(map(str, factors)),
                     'product_verified': True, 'source': 'CADO-NFS computation',
                     'cado_image_id': image_id, 'imported_raw_reports': total,
+                    'cado_backend': args.cado_backend,
+                    'cado_gpus': args.cado_gpus if args.cado_backend == 'cognition' else None,
+                    'cado_lingen': args.cado_lingen if args.cado_backend == 'cognition' else None,
+                    'cado_mpi': args.cado_mpi if args.cado_backend == 'cognition' else None,
                     'manifest_sha256': hashlib.sha256(job['manifest'].encode()).hexdigest(),
                     'wall_seconds': time.monotonic() - started})
                 log_message('factorization completed')

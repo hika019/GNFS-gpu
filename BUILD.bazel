@@ -45,6 +45,28 @@ py_binary(
 
 alias(name = "finish", actual = ":gnfs")
 
+py_binary(
+    name = "cado_matrix",
+    srcs = ["//tools:cognition_matrix.py"],
+    main = "//tools:cognition_matrix.py",
+    deps = [":finish_lib", "@rules_python//python/runfiles"],
+    data = ["//tools:cado-gpu/matrix-run.py"],
+    python_version = "3.12",
+)
+
+py_test(
+    name = "cognition_e2e",
+    srcs = ["tests/finish_e2e.py"],
+    main = "tests/finish_e2e.py",
+    deps = [":finish_lib", "@rules_python//python/runfiles"],
+    args = ["$(rlocationpath :gnfs_cpu)", "$(rlocationpath :gnfs)", "--cado-backend", "cognition"],
+    data = [":gnfs_cpu", ":gnfs"],
+    tags = ["manual", "requires-gpu", "requires-docker", "no-remote-exec", "no-cache"],
+    size = "large",
+    timeout = "long",
+    python_version = "3.12",
+)
+
 py_test(
     name = "polyselect_unit",
     srcs = ["tests/polyselect_unit.py"],

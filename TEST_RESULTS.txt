@@ -492,3 +492,67 @@ factor parsing, verify 1/10/off progress with identical relations and resume,
 check unprefixed JSON settings, and complete GPU -> CADO -> verified factors.
 Local Windows execution; Bazel test uses TZ=UTC, with the same tests in Ubuntu CI.
 Existing production logs were not rewritten. New timestamps apply on next start.
+
+2026-12-01 JST: Cognition GPU linear algebra integration
+Pinned upstream: cognition-research/cado-nfs-public
+b5ca9c4fd3e331edc8978f93830f8de1e8dda70c, plus the checked-in
+tools/cado-gpu/single-gpu-combine.patch. Build: CUDA13.0.2 Ubuntu24.04,
+SM89 cubin+PTX, NCCL2.28.3-1+cuda13.0, shared CPU pipeline and MPI BWC.
+Single-GPU direct mirror operation legitimately has zero source replicas.
+Only validate replica generations when replicas exist; stale_check still checks
+the destination range and replica_on checks each source before GPU combining.
+No removal of the nullspace or final product checks.
+
+Hardware: Windows host, Docker Linux VM 20 CPUs / 16GiB RAM,
+RTX4090 SM8.9 23027MiB, driver617.42. Physical multi-GPU/MPI and a Linux host
+were unavailable. CUDA/NCCL shared-library dependencies resolve in the image;
+NCCL multi-rank communication has not been exercised. Explicit --cado-gpus 0
+uses the same subprocess/Docker CSV quoting path as the CLI and detects the GPU.
+
+PASS: finish_unit 40 cases (10.5s target), polyselect_unit (6.2s),
+cognition_e2e (49.3s), prior CPU-backend finish_e2e (41.3s).
+Public GPU CLI collected native relations, imported them, ran CUDA gkrylov /
+gmksol with CPU lingen_b64, characters, sqrt and verified 1000000007*1000000009.
+E2E checks GPU program names in the BWC logs, result backend, timestamped logs,
+bulk collection, parallel import, and structural/full bundle equality.
+Unit checks backend/GPU/rank CLI routing, separate CPU/GPU checkpoints, selected
+GPUs' capability policy and preservation of unconfirmed remote MPI writer state.
+PASS: //:cado_matrix Bazel build / --help; helper is included in its zip runfiles.
+
+GPU Lingen on this SM8.9 machine did not complete a small random-input trial
+within 30s, and the RSA130 Lingen attempt was stopped after several minutes.
+Upstream documents SM>=90. Default auto policy selects CPU Lingen below SM90,
+GPU Lingen otherwise; the latter policy is configuration-tested, not locally
+hardware-validated. Explicit cpu/gpu overrides are available. The GPU Lingen
+wrapper restricts only Lingen to one GPU if all-pairs peer access is unavailable.
+GPU solver errors are reported; there is no silent retry with a CPU solver.
+
+RSA130 saved-matrix validation: original CPU input mounted read-only, all new
+files isolated in out/cognition-rsa130-3. Matrix dimensions 1019619 x 1019427,
+weight113896087, SHA256
+9f533f726e6bec64dc822b0bf00143293047a7df9a61ddc9803dee9cf75ce2fc.
+Image ID sha256:94ff5f8502ad2b667586062f62849adc609a94ae1f7fe2ced73a5d1a26375a92.
+Same matrix, m=n=64, nullspace=left; CPU reference thr20/interval3000,
+GPU trial mpi1x1/thr1x1/interval1024. Seed, balancing and iteration counts differ.
+One prior CPU observation vs one final GPU trial, not an alternating benchmark.
+                  CPU seconds       Cognition seconds
+Krylov               964.42                61.13 (GPU)
+Lingen                64.46                32.19 (CPU)
+Mksol                506.91                34.42 (GPU)
+BWC overall         1734.4                213.340739
+Observed BWC ratio ~8.13x, including setup/secure/cache and checkpoint I/O;
+does not include relation generation/import/filtering/characters/sqrt.
+
+Gather verified the original matrix's left nullspace. The matrix trial helper
+initially omitted dense.rw/cw metadata symlinks; those links were added and
+characters/sqrt were retried using the unchanged GPU W output, without rerunning
+BWC or copying a CPU kernel. This helper omission is fixed in the Bazel package.
+Characters12.216958s, dependency extraction11.132882s, sqrt deps0/1/2:
+26.927615 / 28.787819 / 38.168772s. Deps0/1 gave trivial gcds; dep2 returned
+39685999459597454290161126162883786067576449112810064832555157243 and
+45534498646735972188403686897274408864356301263205069600999044599.
+Their product was independently verified against the polynomial's N.
+Measured phase sum330.574784s includes three sqrt attempts, excludes the debug
+gap and failed characters attempt. It is not continuous end-to-end elapsed time.
+Artifacts: out/cognition-rsa130-3/{bwc.log,finish-bwc.log,finish.log,timings.json,
+factors.json}, out/cognition-tests-pass.log, out/cognition-build.log.
