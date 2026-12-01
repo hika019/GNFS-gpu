@@ -1,7 +1,7 @@
 # #42 Msieveブランチの評価（静的評価・第1段）
 
 - 対象: `origin/Msieve`（`637d7f1`、2026-11-30）と master `8e91fab`
-- 今回はコードを読んだだけです。**ビルド・実行・性能比較はしていません。** #43でライセンス方針が決まるまで、外部コードの取得・ビルドは保留します。
+- 第1段はコードを読んだだけ。第2段（7章）で本家SVN r1136 をビルド時に取得してビルドし、小さな試験をした。Msieveのソースはこのリポジトリに含めない（#43の決定待ち）。性能比較はまだしていない。
 
 ## 1. ブランチの中身
 
@@ -44,7 +44,7 @@
 - `azet` 版にはこれらが入っていない。ブランチの `msieve.py` が課している「0 < b < 2^32」は古い版の制約。
 - trunkの `Readme` も引き続き「public domain」と記載（確認済み）。
 - **評価には本家SVNの特定revisionを固定する**。trunkは変化が速いので、HEADを追わない。
-- Bazelでの取得方法は要検討。`http_archive` はSVNを直接扱えない。候補は (a) 固定revisionのスナップショットを自前で作ってsha256で固定、(b) revision固定でSVNのWebDAVから取得するrepository_rule、(c) `svn export` を使うrule（svnクライアントが必要になるので避けたい）。(a) はコードの再配布にあたるので #43 の決定後。
+- Bazelでの取得方法 → 7章で (b) を実装した。当初の検討: `http_archive` はSVNを直接扱えない。候補は (a) 固定revisionのスナップショットを自前で作ってsha256で固定、(b) revision固定でSVNのWebDAVから取得するrepository_rule、(c) `svn export` を使うrule（svnクライアントが必要になるので避けたい）。(a) はコードの再配布にあたるので #43 の決定後。
 
 ## 4. ブランチが明示している制約
 
@@ -70,3 +70,50 @@
 - Msieveは「別プロセスとして呼ぶ後段」としてはDocker不要化（#32）の最短経路の候補。ライセンス表記もパブリックドメインで、寛容型・コピーレフト型どちらのプロジェクトライセンスとも衝突しにくい（`docs/LICENSE-DECISION.md` の注意点を除く）。
 - ただし採用・部分採用・見送りの決定は、上の試験（特に3と4）の後に行う。ADRは試験結果を入れて作る。
 - #34（自前GPU LA）、#35（自前Lingen/sqrt）の新規実装は、この評価で不足が確認されるまで始めない。
+
+## 7. 本家SVN r1136 のビルドと小さな試験（2026-12-01）
+
+### 取得方法
+
+- `tools/svn.bzl` の `svn_webdav_repository`（Starlarkだけ。svnクライアント・Python・curl は不要）。`MODULE.bazel` で `@msieve` を r1136 に固定している。
+- 取得するファイルの一覧は `third_party/msieve/r1136.manifest`（114ファイル、`sha256  相対パス`）。ビルド時は一覧を正とし、各ファイルを `https://svn.code.sf.net/p/msieve/code/!svn/bc/1136/trunk/<file>` から並列にダウンロードしてsha256を照合する（不一致なら失敗）。ディレクトリの巡回はしない。
+- 一覧は `tools/svn_manifest.py`（標準ライブラリのみ）でHTMLの一覧ページを巡回して作る。除外: `bin/`、`build.*`（Visual Studio）、`cub/`・`stage1_core_gpu/`・`stage1_sieve_gpu.c`（CUDA）、`zlib/`（BCRのzlibを使う）、`test_collision.c`、`CLAUDE.md`、`NOTES.md`。`aprcl/` はCPU版でも使うので含める。
+- 取得時間（Windows、repository cache 無効）: 2.2〜2.5秒（bazel fetch 1回目は11秒。Bazel側の設定の読み直しを含む）。repository cache があれば0.3秒。
+- 依存: BCR の `gmp 6.3.0.bcr.5`、`zlib 1.3.1.bcr.5`。以前の `rules_cc_autoconf` 用Windows patchは不要だった。ただし出力先のパスが長い（MAX_PATH超え）と `rules_cc_autoconf` が失敗した（`AC_C_RESTRICT` の結果ファイルを開けない）。既定の短い output base では問題なし。
+
+### patch（`third_party/msieve/portability.patch`）
+
+| ファイル | 内容 | r1136で必要か |
+|---|---|---|
+| `common/driver.c` | filter/LA/sqrt だけを指定したときは、Nの大きさによらずNFSを使う | 必要。r1136にも同じ判定はあるが、85bit以下は先に tinyqs へ分岐する |
+| `include/common.h` | 1行のバッファ 300→8192バイト | 必要。こちらのrelationは全素因子を並べるので300を超えうる |
+| `include/msieve.h` | 版表示を `"unknown"` → `"1136"` | Makefileは `-D` で渡すが、引用符付きの `-D` はWindowsのBazelで正しく渡らない（試したら `-h` で異常終了した） |
+
+- 以前の「標準出力を非バッファにする」patchは、動作に必須ではないので入れていない。
+- Windowsでは `common/thread.c` が `pthread.h` を使うので、自前の最小実装 `third_party/msieve/wincompat/pthread.h`（Win32 API）を使う。
+
+### ビルドと試験（Windows 11、LLVM/MinGW、CPU版のみ）
+
+- `bazel build //:msieve` 成功。新しい output base からの完全ビルド（LLVMツールチェーン・GMP・zlibを含む、ダウンロードは repository cache から）145秒。Msieve部分だけの再コンパイル約13秒。
+- `//:msieve_smoke`（CPU CIに追加、6.7秒）: `-h` の版表示（`Msieve v. 1.54 (SVN 1136)`）、34桁の半素数をQSで分解して積=N、さらにネイティブCPU収集（`1000000016000000063`、43タイル、raw 42559／異なり 41261）を `-nc1`→`-nc2`→`-nc3` に通して `1000000007 * 1000000009` を得て積=Nを確認。Msieveの重複数（1298）はこちらの (a,b) 集合から計算した値と一致し、読み込みエラーは無かった。手元で10回繰り返して10回とも成功。
+- **Linuxのビルドは試していない。** CIのLinuxで初めて試される。
+
+### 32bitを超える大素因子と b > 2^32（r1136のソースで確認）
+
+- **大素因子 > 2^32: 対応している（p < 2^48 まで）。**
+  - 素因子は16進を `strtoull` で64bitとして読む（`gnfs/relation.c:175`、`:227`）。
+  - p ≥ 2^32 の割り算はGMPで行う（`gnfs/relation.c:36-56`）。
+  - 代数側の根は p ≥ 2^32 なら64bit演算で求める（`gnfs/relation.c:404-411`）。
+  - イデアルは (p−1)/2 を 32+15 bit で持つ（`gnfs/gnfs.h:279-285`）ので p < 2^48。lpb 38/39 は範囲内。
+  - p ≥ 2^32 の素数判定はしない（`gnfs/relation.c:177-181`）。こちらはC++側で検証済みなので問題ない。
+- **b > 2^32: 読み込み・LA・sqrtは対応している。**
+  - `relation_t` の b は `uint64`（`gnfs/gnfs.h:327-328`）、読み込みは `strtoull`（`gnfs/relation.c:107`）。`Changes:16` に「b > 2^32 を許可」とある。
+- **ただし重複除去のキーが切り詰められている。**
+  - `gnfs/filter/duplicate.c:121`（`uint32 b`）、`:150-153`、`:381-383`。キーは a の下位37bitと b の下位27bitだけで作り、第2段の厳密判定もこのキーで行う。
+  - そのため、a が 2^37 以上、または b が 2^27 以上のとき、**異なるrelationを重複として捨てる可能性がある**（作者もコメント `:375-378` で認めている）。結果が誤るのではなく、relationが減るだけ。
+  - RSA-129規模（a は約2^32、b は約2^22）では起きない。150桁超（大きいspecial-qとタイル）では起きうるので、使う前に件数を確認する。
+
+### 未確認
+
+- Linuxビルド、CUDA版、`-ncr`（LA再開）、c130規模でのCADOとの比較（5章の4）、lpb 33〜39 のrelationを実際に通す試験（上はソースを読んだ結果で、実行はしていない）。
+- toolsへの組み込み（finish.py などからの呼び出し）は次の段階。`//:gnfs` の runfiles は変えていない。

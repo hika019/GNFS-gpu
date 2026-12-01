@@ -5,6 +5,20 @@ bazel_dep(name = "llvm", version = "0.8.22")
 register_toolchains("@llvm//toolchain:all")
 bazel_dep(name = "boost.multiprecision", version = "1.90.0.bcr.1")
 bazel_dep(name = "rules_python", version = "1.9.3")
+bazel_dep(name = "gmp", version = "6.3.0.bcr.5")
+bazel_dep(name = "zlib", version = "1.3.1.bcr.5")
+# Msieve (public domain) from the official SourceForge SVN, pinned revision, fetched at build time.
+svn_webdav_repository = use_repo_rule("//tools:svn.bzl", "svn_webdav_repository")
+svn_webdav_repository(
+    name = "msieve",
+    base_url = "https://svn.code.sf.net/p/msieve/code",
+    path = "trunk",
+    revision = 1136,
+    manifest = "//third_party/msieve:r1136.manifest",
+    build_file = "//third_party/msieve:msieve.BUILD.bazel",
+    patches = ["//third_party/msieve:portability.patch"],
+    patch_args = ["-p1"],
+)
 nvrtc = use_repo_rule("//tools:nvrtc.bzl", "nvrtc_repository")
 nvrtc(name = "nvrtc13")
 python = use_extension("@rules_python//python/extensions:python.bzl", "python")

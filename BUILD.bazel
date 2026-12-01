@@ -35,6 +35,16 @@ py_binary(
 )
 
 py_test(
+    name = "msieve_smoke",
+    srcs = ["tests/msieve_smoke.py"],
+    main = "tests/msieve_smoke.py",
+    deps = ["@rules_python//python/runfiles"],
+    args = ["$(rlocationpath :msieve)", "$(rlocationpath :gnfs_cpu)"],
+    data = [":msieve", ":gnfs_cpu"],
+    python_version = "3.12",
+)
+
+py_test(
     name = "bench_unit",
     srcs = ["tests/bench_unit.py"],
     main = "tests/bench_unit.py",
@@ -190,6 +200,9 @@ cc_binary(
 )
 
 alias(name = "cpu", actual = ":gnfs_cpu")
+
+# Msieve (official SVN trunk, pinned in MODULE.bazel), CPU build. Not used by //:gnfs yet.
+alias(name = "msieve", actual = "@msieve//:msieve")
 
 cc_test(
     name = "unit",
