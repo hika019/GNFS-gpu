@@ -1,0 +1,53 @@
+Local changes to Msieve trunk r1136 (applied by tools/svn.bzl with -p1).
+1. common/driver.c: filter/LA/sqrt-only runs use NFS for any N; r1136 still
+   sends N <= 85 bits to tinyqs before its own postprocessing check.
+2. include/common.h: relation line buffer 300 -> 8192 bytes; our relation
+   lines list every prime factor and can exceed 300 characters.
+3. include/msieve.h: report the pinned revision (the Makefile passes
+   svnversion with -D; a quoted -D string is not portable through Bazel on Windows).
+
+diff --git a/common/driver.c b/common/driver.c
+--- a/common/driver.c
++++ b/common/driver.c
+@@ -97,6 +97,19 @@
+ 		}
+ 	}
+ 
++	/* Postprocessing-only runs (filter/LA/sqrt of supplied relations)
++	   must use NFS for any size; the size dispatch below would
++	   otherwise factor small n with tinyqs/QS and ignore the relations */
++
++	if ((obj->flags & (MSIEVE_FLAG_NFS_FILTER |
++			   MSIEVE_FLAG_NFS_LA |
++			   MSIEVE_FLAG_NFS_SQRT)) &&
++	    !(obj->flags & (MSIEVE_FLAG_NFS_POLY1 |
++			    MSIEVE_FLAG_NFS_POLYSIZE |
++			    MSIEVE_FLAG_NFS_POLYROOT |
++			    MSIEVE_FLAG_NFS_SIEVE)))
++		return factor_gnfs(obj, n, factor_list);
++
+ 	/* If n is small enough, use custom routines */
+ 
+ 	bits = mp_bits(n);
+diff --git a/include/common.h b/include/common.h
+--- a/include/common.h
++++ b/include/common.h
+@@ -43,7 +43,7 @@
+ /*---------------- SAVEFILE RELATED DECLARATIONS ---------------------*/
+ 
+ #define BIGNUM_BUF_SIZE 500
+-#define LINE_BUF_SIZE 300
++#define LINE_BUF_SIZE 8192
+ #define SAVEFILE_READ 0x01
+ #define SAVEFILE_WRITE 0x02
+ #define SAVEFILE_APPEND 0x04
+diff --git a/include/msieve.h b/include/msieve.h
+--- a/include/msieve.h
++++ b/include/msieve.h
+@@ -34,5 +34,5 @@
+ 
+ #ifndef MSIEVE_SVN_VERSION
+-#define MSIEVE_SVN_VERSION "unknown"
++#define MSIEVE_SVN_VERSION "1136"
+ #endif
+ 

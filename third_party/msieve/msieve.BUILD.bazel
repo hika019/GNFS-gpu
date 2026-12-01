@@ -1,0 +1,152 @@
+# Msieve CPU build (no CUDA, no GMP-ECM, no MPI). Source lists follow trunk's
+# Makefile (COMMON_SRCS + QS + NFS, non-GPU variants) at the pinned revision.
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+# Msieve is public domain (see Readme in the fetched tree).
+
+config_setting(
+    name = "windows",
+    constraint_values = ["@platforms//os:windows"],
+)
+
+COPTS = [
+    "-std=gnu99",
+    "-O3",
+    "-w",
+]
+
+DEFINES = [
+    "NDEBUG",
+    "_FILE_OFFSET_BITS=64",
+    "_LARGEFILE64_SOURCE",
+    "VBITS=64",
+] + select({
+    ":windows": ["WIN32", "_WIN64"],
+    "//conditions:default": [],
+})
+
+cc_library(
+    name = "headers",
+    hdrs = glob(["**/*.h"]),
+    includes = [".", "aprcl", "include", "gnfs", "gnfs/poly", "gnfs/poly/stage1"],
+    defines = DEFINES,
+    deps = ["@gmp", "@zlib"] + select({
+        ":windows": ["@gnfs_cuda//third_party/msieve:win_pthreads"],
+        "//conditions:default": [],
+    }),
+)
+
+# mpqs/sieve_core.c is compiled twice with different block sizes.
+[cc_library(
+    name = "qs_core_%dk" % kb,
+    srcs = ["mpqs/sieve_core.c"],
+    copts = COPTS,
+    local_defines = ["BLOCK_KB=%d" % kb, "HAS_SSE2", "ROUTINE_NAME=qs_core_sieve_generic_%dk" % kb],
+    deps = [":headers"],
+) for kb in (32, 64)]
+
+COMMON_SRCS = [
+    "aprcl/mpz_aprcl32.c",
+    "common/filter/clique.c",
+    "common/filter/filter.c",
+    "common/filter/merge.c",
+    "common/filter/merge_post.c",
+    "common/filter/merge_pre.c",
+    "common/filter/merge_util.c",
+    "common/filter/singleton.c",
+    "common/lanczos/lanczos.c",
+    "common/lanczos/lanczos_io.c",
+    "common/lanczos/lanczos_matmul.c",
+    "common/lanczos/lanczos_pre.c",
+    "common/lanczos/matmul_util.c",
+    "common/lanczos/cpu/lanczos_matmul0.c",
+    "common/lanczos/cpu/lanczos_matmul1.c",
+    "common/lanczos/cpu/lanczos_matmul2.c",
+    "common/lanczos/cpu/lanczos_vv.c",
+    "common/smallfact/gmp_ecm.c",
+    "common/smallfact/smallfact.c",
+    "common/smallfact/squfof.c",
+    "common/smallfact/tinyqs.c",
+    "common/batch_factor.c",
+    "common/cuda_xface.c",
+    "common/dickman.c",
+    "common/driver.c",
+    "common/expr_eval.c",
+    "common/hashtable.c",
+    "common/integrate.c",
+    "common/lstsqr.c",
+    "common/minimize.c",
+    "common/mp.c",
+    "common/polyroot.c",
+    "common/prime_delta.c",
+    "common/prime_sieve.c",
+    "common/savefile.c",
+    "common/strtoll.c",
+    "common/thread.c",
+    "common/util.c",
+]
+
+QS_SRCS = [
+    "mpqs/gf2.c",
+    "mpqs/mpqs.c",
+    "mpqs/poly.c",
+    "mpqs/relation.c",
+    "mpqs/sieve.c",
+    "mpqs/sqrt.c",
+]
+
+NFS_SRCS = [
+    "gnfs/poly/poly.c",
+    "gnfs/poly/poly_param.c",
+    "gnfs/poly/poly_skew.c",
+    "gnfs/poly/polyutil.c",
+    "gnfs/poly/root_score.c",
+    "gnfs/poly/size_score.c",
+    "gnfs/poly/stage1/stage1.c",
+    "gnfs/poly/stage1/stage1_roots.c",
+    "gnfs/poly/stage1/stage1_sieve_cpu.c",
+    "gnfs/poly/stage2/optimize.c",
+    "gnfs/poly/stage2/optimize_cvp.c",
+    "gnfs/poly/stage2/optimize_joint.c",
+    "gnfs/poly/stage2/root_sieve.c",
+    "gnfs/poly/stage2/root_sieve_deg45_x.c",
+    "gnfs/poly/stage2/root_sieve_deg5_xy.c",
+    "gnfs/poly/stage2/root_sieve_deg6_x.c",
+    "gnfs/poly/stage2/root_sieve_deg6_xy.c",
+    "gnfs/poly/stage2/root_sieve_deg6_xyz.c",
+    "gnfs/poly/stage2/root_sieve_line.c",
+    "gnfs/poly/stage2/root_sieve_util.c",
+    "gnfs/poly/stage2/stage2.c",
+    "gnfs/filter/duplicate.c",
+    "gnfs/filter/filter.c",
+    "gnfs/filter/singleton.c",
+    "gnfs/sieve/sieve_line.c",
+    "gnfs/sieve/sieve_util.c",
+    "gnfs/sqrt/sqrt.c",
+    "gnfs/sqrt/sqrt_a.c",
+    "gnfs/fb.c",
+    "gnfs/ffpoly.c",
+    "gnfs/gf2.c",
+    "gnfs/gnfs.c",
+    "gnfs/relation.c",
+]
+
+cc_library(
+    name = "libmsieve",
+    srcs = COMMON_SRCS + QS_SRCS + NFS_SRCS,
+    copts = COPTS,
+    deps = [":headers", ":qs_core_32k", ":qs_core_64k"],
+)
+
+cc_binary(
+    name = "msieve",
+    srcs = ["demo.c"],
+    copts = COPTS,
+    deps = [":libmsieve"],
+    linkopts = select({
+        ":windows": [],
+        "//conditions:default": ["-lm", "-lpthread", "-ldl"],
+    }),
+)
