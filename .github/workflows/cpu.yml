@@ -13,5 +13,9 @@ jobs:
         with:
           bazelisk-cache: true
           repository-cache: true
-      - run: bazel test //:unit //:wide_unit //:cpu_e2e //:scale_cpu //:advanced_unit //:advanced_cpu //:finish_unit //:polyselect_unit //:progress_e2e //:nvrtc_smoke //:bench_unit //:msieve_smoke --test_output=all
+      - run: bazel test //:unit //:wide_unit //:cpu_e2e //:scale_cpu //:advanced_unit //:advanced_cpu //:finish_unit //:polyselect_unit //:progress_e2e //:bench_unit //:msieve_smoke //:msieve_e2e //:postprocess_compare_unit --test_output=all
+      # Linux NVRTC is deferred while its runtime/toolchain issue is investigated (#45).
+      # Keep compilation of the complete device program on Windows CPU CI.
+      - if: runner.os == 'Windows'
+        run: bazel test //:nvrtc_smoke --test_output=all
       - run: bazel build //:gnfs

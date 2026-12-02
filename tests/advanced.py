@@ -1,5 +1,5 @@
 """CADO polynomial pair, exact raw certificates, resumable shard and sparse GPU path."""
-import argparse, subprocess, tempfile, math, re, os
+import argparse, subprocess, tempfile, math, re, os, random
 from collections import Counter
 from pathlib import Path
 p=argparse.ArgumentParser();p.add_argument('binary');p.add_argument('--cpu',action='store_true');args=p.parse_args()
@@ -116,6 +116,56 @@ with tempfile.TemporaryDirectory() as temp:
     hi,lo=shards(temp/'dup-hi')[0],shards(temp/'dup-lo')[0];assert not hi.keys()&lo.keys() and hi|lo==tiles,(len(hi),len(lo),len(tiles))
     assert set(keys(temp/'dup-hi'))|set(keys(temp/'dup-lo'))==S and Counter(keys(temp/'dup-hi'))+Counter(keys(temp/'dup-lo'))==Counter(a)
     print(f'exact raw export: {len(tiles)} tiles, {len(a)} raw, {len(S)} distinct; resume and reversed q order identical')
+    # Execute disjoint q ranges in a fixed shuffled order. Tile coordinates,
+    # candidate seeds and cofactor budgets stay the same; only execution order changes.
+    ranges=[(lo,lo+49) for lo in range(1000,1400,50)]+[(1400,1400)]
+    random.Random(41).shuffle(ranges)
+    shuffled,raw_count={},Counter()
+    for lo,hi in ranges:
+        directory=temp/f'dup-shuffle-{lo}'
+        run(N,*dup,'--q-min',lo,'--q-max',hi,'--relation-dir',directory,env=env)
+        part,_=shards(directory)
+        assert not shuffled.keys()&part.keys()
+        shuffled.update(part);raw_count.update(keys(directory))
+    assert shuffled==tiles and raw_count==Counter(a) and set(raw_count)==S
+    # Fail publishing a tile after verification, with earlier tiles already committed.
+    # No completion marker may hide the uncommitted survivors on the retry.
+    retry=temp/'dup-retry'
+    run(N,*full,'--relation-dir',retry,'--tiles',3,env=env)
+    committed={f.name:f.read_bytes() for f in retry.glob('tile-*.rels')}
+    obstruction=retry/'tile-3.rels.tmp';obstruction.mkdir()
+    failed=run(N,*full,'--relation-dir',retry,env=env,rc=2)
+    assert 'cannot create relation shard' in failed.stderr
+    assert not (retry/'tile-3.rels').exists()
+    assert {f.name:f.read_bytes() for f in retry.glob('tile-*.rels')}==committed
+    obstruction.rmdir()
+    run(N,*full,'--relation-dir',retry,env=env)
+    assert shards(retry)[0]==tiles and Counter(keys(retry))==Counter(a)
+    assert all((retry/name).read_bytes()==data for name,data in committed.items())
+    print('fixed-seed shuffled q ranges and failed publication -> retry: canonical union and raw multiplicity identical')
+    if args.cpu:
+        # A real finite-budget owner failure, not a mocked verifier: only the
+        # Brent/ECM budget differs from the reference above, so a relation the
+        # reference found at p passed p's sieve gate. With the same low budget
+        # at every q, p can miss it while a later q succeeds with its own seed.
+        weak=temp/'dup-weak'
+        run(N,*full,'--rho',16,'--curves',0,'--relation-dir',weak,env=env)
+        limited=shards(weak)[0]
+        assert limited.keys()==tiles.keys()
+        for header in tiles:
+            assert set(limited[header])<=set(tiles[header])
+        owner_misses=set()
+        ordered=sorted(tiles,key=lambda head:int(re.search(r'q=(\d+)',head)[1]))
+        for p in ordered:
+            missing={line.split(':')[0] for line in set(tiles[p])-set(limited[p])}
+            for q in ordered:
+                if int(re.search(r'q=(\d+)',q)[1])<=int(re.search(r'q=(\d+)',p)[1]):continue
+                owner_misses.update(missing&{line.split(':')[0] for line in limited[q]})
+        assert owner_misses, 'fixture must exercise a finite-budget owner failure'
+        run(N,*full,'--rho',16,'--curves',0,'--relation-dir',temp/'dup-weak-geo',env=geo)
+        kept={f'{a},{b}' for a,b in keys(temp/'dup-weak-geo')}
+        assert owner_misses-kept, 'geometric heuristic must lose an owner-failure witness'
+        print(f'finite Brent budget: {len(owner_misses)} owner-miss witnesses survive exact export; heuristic loses {len(owner_misses-kept)}')
     # Diagnostic geometric heuristic (lossy): a subset of the exact set, no repeated key.
     r=run(N,*full,'--relation-dir',temp/'dup-geo',env=geo);h=keys(temp/'dup-geo');H=set(h)
     skipped=int(re.search(r'duplicates_skipped=(\d+) dedup=geometric',r.stderr)[1])

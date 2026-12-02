@@ -12,6 +12,15 @@ PAIR = 'n: 10763\nY0: -13\nY1: 2\nc0: -5\nc1: 3\nc2: -1\nc3: 5\nskew: 1.25\n'
 
 
 class PolynomialTest(unittest.TestCase):
+    def test_missing_docker_fails_before_collection_with_poly_file_hint(self):
+        with tempfile.TemporaryDirectory() as temp, \
+             patch('tools.gnfs.native_binary', return_value='backend'), \
+             patch('tools.gnfs.shutil.which', return_value=None), \
+             patch('tools.gnfs.subprocess.run') as run:
+            with self.assertRaisesRegex(ValueError, 'pass --poly-file'):
+                gnfs.main([str((1 << 256)+17), '--relation-dir', str(Path(temp) / 'rels')])
+            run.assert_not_called()
+
     def test_parameter_probe_bypasses_container_banner(self):
         metadata = dict(file='/cado/parameters/factor/params.c280', values={}, revision='test')
 
@@ -57,7 +66,7 @@ class PolynomialTest(unittest.TestCase):
     def test_selected_polynomial_cache_detects_damage_and_wrong_job(self):
         import hashlib
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+            root = Path(temp).resolve()
             selected = root / 'candidate-0.poly'
             selected.write_text(PAIR)
             settings = dict(degree=3, width=64, height=16, q_min=0, lp=300)
@@ -74,7 +83,7 @@ class PolynomialTest(unittest.TestCase):
     def test_native_validation_can_reject_highest_scored_candidate(self):
         from types import SimpleNamespace
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+            root = Path(temp).resolve()
             seed, size_log = root / 'seed.poly', root / 'previous-size.log'
             seed.write_text(PAIR)
             size_log.write_text('')
@@ -104,23 +113,23 @@ class PolynomialTest(unittest.TestCase):
     def test_large_fresh_job_selects_before_gpu_bootstrap(self):
         n = str((1 << 256) + 17)
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+            root = Path(temp).resolve()
             selected = root / 'best.poly'
             selected.write_text(PAIR)
             settings = dict(degree=5, width=8192, height=4096, q_min=250000, lp=268435456, k=2, mfb0=128, mfb1=128)
             with patch('tools.gnfs.native_binary', return_value='backend'), \
                  patch('tools.gnfs.subprocess.check_output', return_value=json.dumps(settings)) as query, \
                  patch('tools.gnfs.polyselect.select', return_value=selected) as select, \
-                 patch('tools.gnfs.subprocess.run') as run:
-                run.return_value.returncode = 7  # stop after observing bootstrap
+                 patch('tools.gnfs.require_polyselect_docker'), \
+                 patch('tools.gnfs.collect_initial', return_value=(7, 0)) as run:
                 self.assertEqual(gnfs.main([n, '--relation-dir', str(root / 'rels'),
                                            '--poly-seconds', '45', '--threads', '2', '--tiles', '13']), 7)
                 self.assertEqual(query.call_args.args[0], ['backend', n, '--settings'])
                 self.assertEqual(select.call_args.args[2], settings)
                 self.assertEqual(select.call_args.kwargs['seconds'], 45)
                 command = run.call_args.args[0]
-                self.assertEqual(command[command.index('--poly-file') + 1], str(root / 'rels.work/job.poly'))
-                self.assertEqual(command[command.index('--tiles') + 1], '0')
+                self.assertEqual(Path(command[command.index('--poly-file') + 1]), root / 'rels.work/job.poly')
+                self.assertEqual(command[command.index('--tiles') + 1], '13')
                 self.assertEqual(int(command[command.index('--relations-target') + 1]),
                                  gnfs.finish.relation_target(settings))
                 self.assertIn('--sieve-only', command)
@@ -131,8 +140,7 @@ class PolynomialTest(unittest.TestCase):
              patch('tools.gnfs.native_binary', return_value='backend'), \
              patch('tools.gnfs.subprocess.check_output', return_value=json.dumps({'lp': 268435456, 'k':2, 'mfb0':128, 'mfb1':128})), \
              patch('tools.gnfs.polyselect.select') as select, \
-             patch('tools.gnfs.subprocess.run') as run:
-            run.return_value.returncode = 7
+             patch('tools.gnfs.collect_initial', return_value=(7, 0)) as run:
             (Path(temp) / 'given.poly').write_text(PAIR)
             self.assertEqual(gnfs.main([n, '--poly-file', str(Path(temp) / 'given.poly'),
                                        '--relation-dir', str(Path(temp) / 'rels')]), 7)

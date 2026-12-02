@@ -1,0 +1,100 @@
+{
+  "file": "/cado/parameters/factor/params.c130",
+  "values": {
+    "name": "c130",
+    "tasks.polyselect.degree": "5",
+    "tasks.polyselect.P": "65000",
+    "tasks.polyselect.admin": "1260",
+    "tasks.polyselect.admax": "38e3",
+    "tasks.polyselect.adrange": "630",
+    "tasks.polyselect.incr": "210",
+    "tasks.polyselect.nq": "78125",
+    "tasks.polyselect.nrkeep": "48",
+    "tasks.polyselect.ropteffort": "8",
+    "tasks.lim0": "6000000",
+    "tasks.lim1": "7500000",
+    "tasks.lpb0": "28",
+    "tasks.lpb1": "29",
+    "tasks.sieve.mfb0": "54",
+    "tasks.sieve.mfb1": "57",
+    "tasks.sieve.lambda0": "1.93",
+    "tasks.sieve.lambda1": "1.96",
+    "tasks.sieve.ncurves0": "11",
+    "tasks.sieve.ncurves1": "13",
+    "tasks.I": "13",
+    "tasks.qmin": "750000",
+    "tasks.sieve.rels_wanted": "30000000",
+    "tasks.sieve.qrange": "10000",
+    "tasks.filter.purge.keep": "160",
+    "tasks.filter.required_excess": "0.02",
+    "tasks.filter.target_density": "110.0",
+    "tasks.linalg.bwc.interval": "3000",
+    "tasks.linalg.bwc.interleaving": "0",
+    "tasks.linalg.m": "64",
+    "tasks.linalg.n": "64",
+    "tasks.linalg.characters.nchar": "50"
+  },
+  "revision": "692ecb7e62f0f3bdab88ee44cc60b8ded0ea1a1b",
+  "image_id": "sha256:d835a781c610cf62c95e75ed3704679dd87f9b1e09e9aea0e8087cfc85c740dc",
+  "n": "5673240622824398920158407627532058554155495110359339129716003498017253788027031141492734976438144479212482275364929482713767496711",
+  "settings": {
+    "degree": 5,
+    "width": 8192,
+    "height": 4096,
+    "q_min": 25000,
+    "lp": 268435456,
+    "k": 2,
+    "mfb0": 56,
+    "mfb1": 56
+  },
+  "candidates": [
+    {
+      "file": "candidate-0.poly",
+      "murphy_E": 3.83e-06,
+      "sha256": "0d2a16024075375818db546356ae17885319d044cd623349c07cc50ddbdff886"
+    },
+    {
+      "file": "candidate-1.poly",
+      "murphy_E": 3.714e-06,
+      "sha256": "1c2aca7a06df2eae4b31d20d3928b83177be2a4515cd4fc6ed9dafd913e90089"
+    },
+    {
+      "file": "candidate-2.poly",
+      "murphy_E": 3.561e-06,
+      "sha256": "e48a781e9f4482b2f4279f7d795644b0659e1300bf9bd69f56f51837ef4f0ad9"
+    },
+    {
+      "file": "candidate-3.poly",
+      "murphy_E": 3.516e-06,
+      "sha256": "d50ceb2ec59102374ce8029d061ca659601787cce52b3b7fe59589ad37f8c614"
+    },
+    {
+      "file": "candidate-4.poly",
+      "murphy_E": 3.451e-06,
+      "sha256": "3fe3c1bc579138658feebb5e6edac275475f8dc2a24f6fcaf23dc7817a6b01d4"
+    },
+    {
+      "file": "candidate-5.poly",
+      "murphy_E": 3.438e-06,
+      "sha256": "0bbdca8a7706d44b81b2b2fc4a459ffcb945dbe131b88a65a6ad06280616ba48"
+    },
+    {
+      "file": "candidate-6.poly",
+      "murphy_E": 3.381e-06,
+      "sha256": "970b087b3763703e951ca837371d5572285a37a4b640f7b42adaf7258900709c"
+    },
+    {
+      "file": "candidate-7.poly",
+      "murphy_E": 3.013e-06,
+      "sha256": "0c2d84265449eef1cb12b908846d5f2c4032398be2e2ec96ea1e2fd51b884a6a"
+    }
+  ],
+  "size_log_sha256": "aba24db449f6ad1718f2c48fd64bee62291f13190c6416da9566b45c0c8034a4",
+  "size_log_reused": false,
+  "seed_sha256": null,
+  "selected": "candidate-0.poly",
+  "selected_sha256": "0d2a16024075375818db546356ae17885319d044cd623349c07cc50ddbdff886",
+  "size_exit_code": 124,
+  "root_exit_code": 0,
+  "wall_seconds": 143.0
+}

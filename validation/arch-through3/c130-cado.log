@@ -1,0 +1,116 @@
+[2026-12-02 00:22:31.445+09:00] Info:root: Using default parameter file /cado/parameters/factor/params.c130
+[2026-12-02 00:22:31.446+09:00] Warning:Parameters: Parameter tasks.sieve.rels_wanted, previously set to value 30000000, overwritten with value 1
+[2026-12-02 00:22:31.446+09:00] Warning:Parameters: Parameter tasks.qmin, previously set to value 750000, overwritten with value 6000000
+[2026-12-02 00:22:31.446+09:00] Warning:Parameters: Parameter tasks.lim1, previously set to value 7500000, overwritten with value 6000000
+[2026-12-02 00:22:31.446+09:00] Warning:Parameters: Parameter tasks.lpb1, previously set to value 29, overwritten with value 28
+[2026-12-02 00:22:31.446+09:00] Warning:Parameters: Parameter tasks.sieve.mfb0, previously set to value 54, overwritten with value 56
+[2026-12-02 00:22:31.446+09:00] Warning:Parameters: Parameter tasks.sieve.mfb1, previously set to value 57, overwritten with value 56
+[2026-12-02 00:22:31.446+09:00] Info:root: No database exists yet
+[2026-12-02 00:22:31.448+09:00] Info:Database: Database URI is db:sqlite3:///work/cado/gnfs.db
+[2026-12-02 00:22:31.452+09:00] Info:Database: Opened connection to database /work/cado/gnfs.db
+[2026-12-02 00:22:31.506+09:00] Info:root: Setting tasks.threads=8 based on --server-threads 8
+[2026-12-02 00:22:31.506+09:00] Info:root: Setting tasks.sqrt.threads=1 in order to avoid RAM issues. You might want to set tasks.sqrt.threads=<something else> according to what your computer can do.
+[2026-12-02 00:22:31.506+09:00] Info:root: tasks.threads = 8 [via tasks.threads]
+[2026-12-02 00:22:31.506+09:00] Info:root: tasks.polyselect.threads = 2 [via tasks.polyselect.threads]
+[2026-12-02 00:22:31.506+09:00] Info:root: tasks.sieve.las.threads = 2 [via tasks.sieve.las.threads]
+[2026-12-02 00:22:31.507+09:00] Info:root: tasks.sieve.siqs.threads = 2 [via tasks.sieve.siqs.threads]
+[2026-12-02 00:22:31.507+09:00] Info:root: tasks.linalg.bwc.threads = 8 [via tasks.threads]
+[2026-12-02 00:22:31.507+09:00] Info:root: tasks.sqrt.threads = 1 [via tasks.sqrt.threads]
+[2026-12-02 00:22:31.511+09:00] Info:root: Command line parameters: /cado/cado-nfs.py --nfs --no-colors -t 8 --server 5673240622824398920158407627532058554155495110359339129716003498017253788027031141492734976438144479212482275364929482713767496711 tasks.workdir=/work/cado tasks.name=gnfs tasks.polyselect.import=/work/job.poly tasks.sieve.import=@/work/relations.list tasks.sieve.rels_wanted=1 tasks.qmin=6000000 tasks.lim0=6000000 tasks.lim1=6000000 tasks.lpb0=28 tasks.lpb1=28 tasks.sieve.mfb0=56 tasks.sieve.mfb1=56 tasks.filter.add_ratio=0.10 tasks.sieve.qmax=6000000
+[2026-12-02 00:22:31.515+09:00] Info:root: If this computation gets interrupted, it can be resumed with /cado/cado-nfs.py /work/cado/gnfs.parameters_snapshot.0
+[2026-12-02 00:22:31.614+09:00] Warning:API server: The flask package that is used here is affected by a bug
+[2026-12-02 00:22:31.614+09:00] Warning:API server: in the werkzeug package: See:
+[2026-12-02 00:22:31.614+09:00] Warning:API server:  - https://github.com/pallets/werkzeug/issues/3065
+[2026-12-02 00:22:31.615+09:00] Warning:API server:  - https://gitlab.inria.fr/cado-nfs/cado-nfs/-/issues/30119
+[2026-12-02 00:22:31.615+09:00] Warning:API server: It is expected that a future version of werkzeug (more
+[2026-12-02 00:22:31.616+09:00] Warning:API server: recent than 3.1.3) fixes this.
+[2026-12-02 00:22:31.741+09:00] Info:API server: server whitelist is []
+[2026-12-02 00:22:31.750+09:00] Info:API server: Running from werkzeug (1 thread(s))
+[2026-12-02 00:22:32.758+09:00] Info:Lattice Sieving: param rels_wanted is 1
+[2026-12-02 00:22:33.434+09:00] Info:Complete Factorization / Discrete logarithm / Class group: Factoring 5673240622824398920158407627532058554155495110359339129716003498017253788027031141492734976438144479212482275364929482713767496711
+[2026-12-02 00:22:33.465+09:00] Info:API server: Running on https://localhost:40185 (Press CTRL+C to quit))
+[2026-12-02 00:22:33.494+09:00] Info:API server: You can start additional cado-nfs-client.py scripts with parameters: --server=https://localhost:40185 --certsha1=c99c7bfa5182b44381c94e73281a811627244021
+[2026-12-02 00:22:33.494+09:00] Info:API server: If you want to start additional clients, remember to add their hosts to server.whitelist
+[2026-12-02 00:22:33.495+09:00] Info:Polynomial Selection (size optimized): Skipping this phase, as we will import the final polynomial
+[2026-12-02 00:22:33.495+09:00] Info:Complete Factorization / Discrete logarithm / Class group: Polynomial Selection (size optimized)
+[2026-12-02 00:22:33.496+09:00] Info:Polynomial Selection (root optimized): Starting
+[2026-12-02 00:22:33.497+09:00] Info:Polynomial Selection (root optimized): Importing file /work/job.poly
+[2026-12-02 00:22:33.506+09:00] Info:Polynomial Selection (root optimized): Polynomial in file /work/job.poly has no Murphy E value, computing it
+[2026-12-02 00:22:33.518+09:00] Info:Polynomial Selection (root optimized): Computed murphyE is 8.4045e-11
+[2026-12-02 00:22:33.520+09:00] Info:Polynomial Selection (root optimized): New best polynomial from file /work/job.poly: Murphy E = 8.405e-11
+[2026-12-02 00:22:37.070+09:00] Info:Polynomial Selection (root optimized): Best polynomial previously has Murphy_E = 8.405e-11
+[2026-12-02 00:22:37.070+09:00] Info:Polynomial Selection (root optimized): Imported polynomial, skipping this phase
+[2026-12-02 00:22:37.071+09:00] Info:Complete Factorization / Discrete logarithm / Class group: Polynomial Selection (root optimized)
+[2026-12-02 00:22:37.071+09:00] Info:Generate Factor Base: Starting
+[2026-12-02 00:22:37.838+09:00] Info:Generate Factor Base: Finished
+[2026-12-02 00:22:37.841+09:00] Info:Complete Factorization / Discrete logarithm / Class group: Generate Factor Base
+[2026-12-02 00:22:37.841+09:00] Info:Generate Factor Base: Total cpu/real time for makefb: 3.74/0.761523
+[2026-12-02 00:22:37.842+09:00] Info:Generate Free Relations: Starting
+[2026-12-02 00:23:09.482+09:00] Info:Generate Free Relations: Found 121931 free relations
+[2026-12-02 00:23:09.483+09:00] Info:Generate Free Relations: Finished
+[2026-12-02 00:23:09.484+09:00] Info:Complete Factorization / Discrete logarithm / Class group: Generate Free Relations
+[2026-12-02 00:23:09.485+09:00] Info:Generate Free Relations: Total cpu/real time for freerel: 197.54/29.9599
+[2026-12-02 00:23:09.485+09:00] Info:Lattice Sieving: Starting
+[2026-12-02 00:23:09.486+09:00] Info:Lattice Sieving: Importing files listed in /work/relations.list
+[2026-12-02 00:23:09.490+09:00] Info:Lattice Sieving: No statistics output received for file '/work/relations.gz', have to scan file
+[2026-12-02 00:23:17.520+09:00] Info:Lattice Sieving: Found 4932360 relations in '/work/relations.gz', total is now 4932360/1
+[2026-12-02 00:23:17.520+09:00] Info:Lattice Sieving: We want 1 relation(s)
+[2026-12-02 00:23:17.520+09:00] Info:Lattice Sieving: Reached maximum q-range value 6000000 -- not scheduling any further WUs.
+[2026-12-02 00:23:17.521+09:00] Info:Lattice Sieving: No outstanding WUs. Sieving stops
+[2026-12-02 00:23:17.522+09:00] Info:Lattice Sieving: Reached target of 1 relations, now have 4932360
+[2026-12-02 00:23:17.523+09:00] Info:Complete Factorization / Discrete logarithm / Class group: Lattice Sieving
+[2026-12-02 00:23:17.523+09:00] Info:Lattice Sieving: Aggregate statistics:
+[2026-12-02 00:23:17.524+09:00] Info:Lattice Sieving: Total number of relations: 4932360
+[2026-12-02 00:23:17.524+09:00] Warning:Lattice Sieving: some stats could not be displayed for sieving (see log file for debug info)
+[2026-12-02 00:23:17.526+09:00] Info:Filtering - Duplicate Removal, splitting pass: Starting
+[2026-12-02 00:23:17.528+09:00] Info:Filtering - Duplicate Removal, splitting pass: Splitting 1 new files
+[2026-12-02 00:23:26.409+09:00] Info:Filtering - Duplicate Removal, splitting pass: Relations per slice: 0: 2465439, 1: 2466921
+[2026-12-02 00:23:26.410+09:00] Info:Complete Factorization / Discrete logarithm / Class group: Filtering - Duplicate Removal, splitting pass
+[2026-12-02 00:23:26.411+09:00] Info:Filtering - Duplicate Removal, splitting pass: Total cpu/real time for dup1: 15.49/6.10546
+[2026-12-02 00:23:26.411+09:00] Info:Filtering - Duplicate Removal, splitting pass: Aggregate statistics:
+[2026-12-02 00:23:26.413+09:00] Info:Filtering - Duplicate Removal, splitting pass: CPU time for dup1: 6.1s
+[2026-12-02 00:23:26.413+09:00] Info:Filtering - Duplicate Removal, removal pass: Starting
+[2026-12-02 00:23:43.097+09:00] Info:Filtering - Duplicate Removal, removal pass: 2465439 unique relations remain on slice 0
+[2026-12-02 00:23:55.906+09:00] Info:Filtering - Duplicate Removal, removal pass: 2466921 unique relations remain on slice 1
+[2026-12-02 00:23:55.931+09:00] Info:Filtering - Duplicate Removal, removal pass: Of 4932360 newly added relations 4932360 were unique (ratio 1.000000)
+[2026-12-02 00:23:55.961+09:00] Info:Filtering - Duplicate Removal, removal pass: 4932360 unique relations remain in total
+[2026-12-02 00:23:55.963+09:00] Info:Complete Factorization / Discrete logarithm / Class group: Filtering - Duplicate Removal, removal pass
+[2026-12-02 00:23:55.963+09:00] Info:Filtering - Duplicate Removal, removal pass: Total cpu/real time for dup2: 95.54/26.5476
+[2026-12-02 00:23:55.964+09:00] Info:Filtering - Duplicate Removal, removal pass: Aggregate statistics:
+[2026-12-02 00:23:55.965+09:00] Info:Filtering - Duplicate Removal, removal pass: CPU time for dup2: 22.3s
+[2026-12-02 00:23:55.965+09:00] Info:Filtering - Singleton removal: Starting
+[2026-12-02 00:23:56.003+09:00] Info:Filtering - Singleton removal: Reading 4932360 unique and 121931 free relations, total 5054291
+[2026-12-02 00:24:02.021+09:00] Warning:Command: Process with PID 478 finished with return code 2
+[2026-12-02 00:24:02.052+09:00] Info:Filtering - Singleton removal: After purge, 60 relations with 23030 primes remain with excess -22970
+[2026-12-02 00:24:02.052+09:00] Info:Filtering - Singleton removal: Not enough relations
+[2026-12-02 00:24:02.053+09:00] Info:Filtering - Singleton removal: Requesting 493236 additional relations
+[2026-12-02 00:24:02.053+09:00] Info:Filtering - Duplicate Removal, removal pass: Got request for 5425596 (493236 additional) output relations, estimate 5425596 (493236 additional) needed in input
+[2026-12-02 00:24:02.082+09:00] Info:Lattice Sieving: New goal for number of relations is 5425596, currently have 4932360. Need to sieve more
+[2026-12-02 00:24:02.084+09:00] Info:Complete Factorization / Discrete logarithm / Class group: Filtering - Singleton removal
+[2026-12-02 00:24:02.084+09:00] Info:Filtering - Singleton removal: Total cpu/real time for purge: 11.21/5.98584
+[2026-12-02 00:24:02.085+09:00] Info:Lattice Sieving: Starting
+[2026-12-02 00:24:02.086+09:00] Info:Lattice Sieving: We want 5425596 relation(s)
+[2026-12-02 00:24:02.086+09:00] Info:Lattice Sieving: Reached maximum q-range value 6000000 -- not scheduling any further WUs.
+[2026-12-02 00:24:02.087+09:00] Info:Lattice Sieving: No outstanding WUs. Sieving stops
+[2026-12-02 00:24:02.087+09:00] Critical:Lattice Sieving: Could not reach target of 5425596 relations, we only have 4932360 -- sieving has failed
+[2026-12-02 00:24:02.088+09:00] Info:Complete Factorization / Discrete logarithm / Class group: Lattice Sieving
+[2026-12-02 00:24:02.088+09:00] Info:Lattice Sieving: Aggregate statistics:
+[2026-12-02 00:24:02.089+09:00] Info:Lattice Sieving: Total number of relations: 4932360
+[2026-12-02 00:24:02.089+09:00] Warning:Lattice Sieving: some stats could not be displayed for sieving (see log file for debug info)
+[2026-12-02 00:24:02.092+09:00] Info:API server: Got notification to stop serving Workunits
+[2026-12-02 00:24:02.092+09:00] Info:Generate Factor Base: Total cpu/real time for makefb: 3.74/0.761523
+[2026-12-02 00:24:02.093+09:00] Info:Generate Free Relations: Total cpu/real time for freerel: 197.54/29.9599
+[2026-12-02 00:24:02.093+09:00] Info:Lattice Sieving: Aggregate statistics:
+[2026-12-02 00:24:02.094+09:00] Info:Lattice Sieving: Total number of relations: 4932360
+[2026-12-02 00:24:02.094+09:00] Warning:Lattice Sieving: some stats could not be displayed for sieving (see log file for debug info)
+[2026-12-02 00:24:02.097+09:00] Info:Filtering - Duplicate Removal, removal pass: Total cpu/real time for dup2: 95.54/26.5476
+[2026-12-02 00:24:02.098+09:00] Info:Filtering - Duplicate Removal, removal pass: Aggregate statistics:
+[2026-12-02 00:24:02.098+09:00] Info:Filtering - Duplicate Removal, removal pass: CPU time for dup2: 22.3s
+[2026-12-02 00:24:02.099+09:00] Info:Filtering - Duplicate Removal, splitting pass: Total cpu/real time for dup1: 15.49/6.10546
+[2026-12-02 00:24:02.099+09:00] Info:Filtering - Duplicate Removal, splitting pass: Aggregate statistics:
+[2026-12-02 00:24:02.100+09:00] Info:Filtering - Duplicate Removal, splitting pass: CPU time for dup1: 6.1s
+[2026-12-02 00:24:02.101+09:00] Info:Filtering - Singleton removal: Total cpu/real time for purge: 11.21/5.98584
+[2026-12-02 00:24:02.163+09:00] Info:API server: Shutting down server
+[2026-12-02 00:24:02.570+09:00] Info:Complete Factorization / Discrete logarithm / Class group: Total cpu/elapsed time for entire Complete Factorization 323.52/88.6689
+[2026-12-02 00:24:02.571+09:00] Critical:Complete Factorization / Discrete logarithm / Class group: Premature exit within Lattice Sieving. Bye.
+[2026-12-02 00:24:02.571+09:00] Error occurred, terminating

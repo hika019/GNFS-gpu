@@ -18,10 +18,11 @@ import subprocess
 import sys
 import time
 
-if __package__:
-    from .finish import FIELDS, atomic_json, cado_command, prepare, read_job, run_cado
-else:
-    from finish import FIELDS, atomic_json, cado_command, prepare, read_job, run_cado
+if not __package__:
+    # Direct script execution puts tools/ on sys.path. Import finish within its
+    # package so its relative imports work, including outside the repository cwd.
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from tools.finish import FIELDS, atomic_json, cado_command, prepare, read_job, run_cado
 
 
 def relation_stats(directory, bound):
