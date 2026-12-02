@@ -119,9 +119,11 @@ M2向けにはwide cofactorの分割・予算が別の優先候補となる。
 
 ## 残る条件
 
-- #46は未完了。30分以上の同時負荷試験、TDR/driver resetの調査、安全再開、
-  今回365msを観測したdispatchの短縮は別途必要。レジストリやTDR設定は変更していない。
-- #44の収集側計測ゲートを整備したが、WDDMのプロセス別VRAM peak、工程別RSSの内訳、
+- #46は未完了。追加の31分11秒の同時負荷試験とprocess中断後の再開は成功したが、
+  128bit dispatchの分布目標は未達。実際のdriver reset後の復旧や他工程の試験も残る。
+  レジストリやTDR設定は変更していない。追加結果は `validation/step4/wddm45/`。
+- #44の収集側計測ゲートを整備し、WDDMのS3プロセスDedicated Usageを観測したが、
+  短命プロセスを含む全生存期間のVRAM上限、工程別RSSの内訳、
   #42で不足している中規模後段の同一行列比較、M1/M2の全工程予算の承認は残る。
   このPRでは#44をCloseしない。後段の既存工程ログは引き続き利用する。
 - CPUビルドと重なった最初の試行 `s3-all-events` は参考値のみ。
@@ -138,6 +140,8 @@ native/process wallとrelations/sを改善する。`nvidia-smi` のGPU使用率�
 
 順4の計測後、順5でまず同時inflight数を変え、GPUに仕事を供給する間隔と、
 検証・保存・queue待ちを比較する。供給待ちが支配的なら順8の #3/#25 に関わる部分を前倒しする。
+inflight差だけでは同期が原因と確定しない。#25の着手判定にはGPU timelineで
+critical pathの同期/launch待ち10%以上を確認し、試作で工程10%以上またはE2E 5%以上の改善を示す。
 inflightを増やしても頭打ちなら、S3でGPU処理量の大きいsieve（#1/#14）と
 resieve（#15/#4）を先に調べる。SM occupancy、warp stall、実際のメモリ帯域等の
 カーネル内指標はNsight等で別途確認する必要があり、使用率や電力から断定しない。

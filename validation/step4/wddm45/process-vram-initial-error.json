@@ -1,0 +1,7 @@
+{
+  "error": "The data in one of the performance counter samples is not valid. View the Status property for each PerformanceCounterSample object to make sure it contains valid data.",
+  "samples": 0,
+  "started_utc": "2026-12-02T01:51:05.9416494+00:00",
+  "available": false,
+  "ended_utc": "2026-12-02T01:51:07.5292482+00:00"
+}

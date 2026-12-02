@@ -66,10 +66,13 @@ def summarize(status,records):
             for row in subset:
                 for k in row.get('kernel_times',[]):
                     name=k['stage']+'/'+k['kernel']
-                    s=kernels.setdefault(name,dict(launches=0,samples=0,dropped=0,sample_ms=0,max_ms=0,worst_run_p99_upper_ms=0))
+                    s=kernels.setdefault(name,dict(launches=0,samples=0,dropped=0,sample_ms=0,max_ms=0,worst_run_p99_upper_ms=0,samples_over_250_ms_lower_bound=0))
                     for key in ('launches','samples','dropped','sample_ms'):
                         s[key]+=k[key]
                     s['max_ms']=max(s['max_ms'],k['max_ms'])
+                    # A run maximum proves at least one such sample. Summing
+                    # maxima cannot reconstruct an exact pooled percentile.
+                    s['samples_over_250_ms_lower_bound']+=int(k['max_ms']>250)
                     s['worst_run_p99_upper_ms']=max(s['worst_run_p99_upper_ms'],k['p99_upper_ms'])
             groups[phase+'/'+kind]=dict(runs=len(subset),
                 native_wall_seconds=distribution([r['wall_seconds'] for r in subset]),

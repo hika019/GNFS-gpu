@@ -1,0 +1,2 @@
+timestamp, clocks_event_reasons.active, clocks_event_reasons.sw_power_cap, clocks_event_reasons.hw_thermal_slowdown, clocks_event_reasons_counters.sw_power_cap [us], clocks_event_reasons_counters.hw_thermal_slowdown [us]
+2026/12/02 11:04:41.408, 0x0000000000000400, Not Active, Not Active, 0 us, 0 us
