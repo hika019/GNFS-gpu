@@ -1,0 +1,143 @@
+{
+ "base_binary": {
+  "source_commit": "f645603 (origin/master, step 5b merged)",
+  "sha256": "5ec7ec5d58b61c071b8ba0b5c945c7baf9576774032843a1ce6f8c688e8a6e96",
+  "note": "same SHA-256 as the step 5b new binary (54cfb41)"
+ },
+ "final_binary": {
+  "source_commit": "cc0e8e4 (Resieve side 0 from buckets, inline slots+queue)",
+  "sha256": "ebd3a9eb141cbfc915d44e338c6d1a4a6a56a1780e80771254cdf97d377c2906",
+  "note": "bazel build //:gnfs_native at cc0e8e4 reproduces this SHA-256 (staged as out/step5c/final and new5)"
+ },
+ "intermediate_binaries": {
+  "new1": "bf8100546378a8d8f310c79301bbf6b8bb2ac2108cc86499abfca874a1e5b46f (capture + slots 16 + per-entry walk_fk)",
+  "new2": "f490c0a5d135c080f57299105517e6e2a806922c743b20cf9bc569814f6ebbcc (per-entry walk_fk reverted)",
+  "new3": "97d6c3b9ff25cd90cfcb0235508fe5fc7f2fbc3434863e34b8f415b1e4d0beda (+ GNFS_RESIEVE_QUEUE_CAP)",
+  "new4": "8c58ada661d1894ff8304075536920a7f0aafce4272c0a3699defa02a2fd9082 (side-0 bucket fraction 1/32)",
+  "diag1": "5529a369f05e5c1a690251c6b8038e59c00baef7851811c088119b8c6bbf0aa9 (no candidate-bit read / all-FK resieve; wrong results by design)",
+  "diag2": "781231f71fcef7538bc1e2d99933e2fb50641faabd87f203bf176c46f0009d71 (both sides captured, GNFS_RESIEVE_BUCKETS=2)",
+  "diag3": "353664ff530c5981cf3cdcf014c5b5cb35d8b43158cce4cc625bb4e08eb5eb6c (first coarse-map prototype)",
+  "note": "not committed; diffs in executed/diag*.diff (relative to master, generated device_source.hpp omitted)"
+ },
+ "inputs": {
+  "polys/rsa129.poly": "8cb90c17e977238764dd2eae7b6752826fe650b2c9dad9c6342f88e171f5a128",
+  "validation/step4/wide128.poly": "531a9e0ec963e2b6de714cfe1084489e19d0ab385381145b55a117bfa42035b8"
+ },
+ "regions": {
+  "common": "N=RSA-129 --poly-file polys/rsa129.poly --B 6000000 --lp 268435456 --k 2 --q-min 1000000 --q-max 1003000 --log-every 100 --relation-dir {rels}",
+  "s3": "--width 8192 --height 4096 --q-tiles 8 --tiles 1760",
+  "k16": "--width 16384 --height 8192 --q-tiles 2 --tiles 440",
+  "s3short (GNFS_PROFILE)": "--width 8192 --height 4096 --q-tiles 8 --tiles 220",
+  "k16short (GNFS_PROFILE)": "--width 16384 --height 8192 --q-tiles 2 --tiles 56",
+  "wide128": "10763 --poly-file validation/step4/wide128.poly --B 100 --width 8 --height 1 --tiles 1 --all --rho 1048576 --curves 8 --ecm-b1 2000 --lpb0 39 --lpb1 39 --k 4"
+ },
+ "env": {
+  "CUDA_CACHE_DISABLE": "1",
+  "GNFS_NVRTC_CACHE": "out/step5c/warm-cache (hit in every A/B run)",
+  "GNFS_KERNEL_TIMING": "0",
+  "GNFS_PROFILE": "unset except experiments.csv",
+  "gpu_inflight": "6 (default)"
+ },
+ "references": {
+  "s3": {
+   "unique_relations": 64153,
+   "unique_sha256": "6e739e248aa71cb673b98db914c94c9d1b614bc25289d1fb4dd1c278984c9400",
+   "certificate_sha256": "b7f0b2224c038864244e74cabd9667af11aa9fe8261f12584df53cca0f12931d"
+  },
+  "k16": {
+   "unique_relations": 89485,
+   "unique_sha256": "43ac025888d910e5b295aef802d3f137d78142924938f04043adbe8a4f9861b3",
+   "certificate_sha256": "f7c29295dd01b90897dec28fe9b86374b7dbb961c06747eda9076261a447b1f3"
+  },
+  "wide128_expected_relation": "2,1:8000000b,80000407,800007d1,4000e58bb:25"
+ },
+ "nsys": {
+  "tool": "NVIDIA Nsight Systems 2026.3.2 (diagnostic only)",
+  "options": "-t cuda -s none --cpuctxsw=none --cuda-event-trace=false",
+  "reports": {
+   "out/step5c/nsys/base-s3-0800.nsys-rep": "df205350eeecb0da55642aa00ec003a1bc0bbd4af9b4d6e5fe790678390645b3",
+   "out/step5c/nsys/final-s3-0800.nsys-rep": "2402e9478a03e62db43108e6c391366f19ab3dc1aba5c151cf3919d3b3dd0b48",
+   "out/step5c/nsys/base-k16-0200.nsys-rep": "d412207030796bf6266e8a2022d8cacf50e6b6d66fc15e81d6e06b0bfdaa0a89",
+   "out/step5c/nsys/final-k16-0200.nsys-rep": "a11a5365d410a42b87441a9bbc945c81c50e6df3affc20f3aba9d0afb9b3475b"
+  }
+ },
+ "interruption": "The owner paused the work at about 21:24 JST; the in-flight GPU test run (gpu-time.csv row test-gpu-all, rc=3) was killed and rerun in full (test-gpu-all-rerun). No benchmark was in flight.",
+ "os": "Windows-11-10.0.26300-SP0",
+ "gpu": "NVIDIA GeForce RTX 4090, driver 617.42, WDDM",
+ "redo_binary": {
+  "source_commit": "7d502d7 (In-place CSR, 32-bit offsets, chunks, dense rows)",
+  "sha256": "1685e5a0722d4571fd373d268e6066fde4f9f94522da896035de5f4240ac78ab",
+  "note": "bazel build //:gnfs_native at 7d502d7 reproduces this SHA-256 (staged as out/step5c/c7 and final2)"
+ },
+ "redo_intermediate_binaries": {
+  "c1": "4e7694e4b55795be2df9af4331110b6f31a845e3334f2647157de7bbee9f4a5a (single-block in-place, (a,b) congruence)",
+  "c2": "cb362dacc4899a86981d263ed20d159d539bc1d7cea6058b2f4dfc8128b5691e (multi-block in-place with an unordered counter: WRONG certificates in S3, fixed in c3)",
+  "c3": "2e1e0a116923e4dbbc73143f53a9dac07f901d0887245ee82352f39e58b7570a (ordered in-place; row congruence with host-side A,B)",
+  "c5": "aef02452407c17b950ab4fad4237cf64a78668acdf6132ba83c4cd58a234c0e6 (row congruence default, host-side A,B)",
+  "c6": "6bca770bdec234a55021a0b78d2f4de4a05eabf39a8cce98933445b389ed0b9a (device-side A,B without per-prime grouping: duplicate hits)",
+  "diag4": "0b61d561870a7274d9957eabf2259a05dc3bf7dd876269d9d4e34f777bf9424a (strip with a second 64-bit division per prime)"
+ },
+ "interruption_redo": "The owner paused the redo once; the first full S3 --all run (gpu-time.csv all-s3-full, rc=1, 229.8 s) was killed and rerun from scratch (all-s3-full-rerun).",
+ "round4_7b032bf": {
+  "source_commit": "7b032bff8b6963f4a1d5b56a08958a73492ef55b (HEAD of arch/5c-resieve, not changed in this round)",
+  "base_binary": {
+   "source_commit": "f645603 (origin/master)",
+   "sha256": "5ec7ec5d58b61c071b8ba0b5c945c7baf9576774032843a1ce6f8c688e8a6e96",
+   "staged": "out/step5c/base"
+  },
+  "final_binary": {
+   "sha256": "2e866252b49e7d28be966474e9f0bab44be14167fb3901c44ce60bab464f13ef",
+   "staged": "out/step5c/final3",
+   "note": "bazel build //:gnfs_native at 7b032bf; same SHA-256 as validation/step5c/issue15-audit.json"
+  },
+  "prototype_binary": {
+   "sha256": "d960669a7495896dc26d692f9c6a3136aba6b488faf928f78e0ebba091f03972",
+   "staged": "out/step5c/proto",
+   "diff": "executed/proto-tree-walk-recip.diff (against 7b032bf, then tools/generate_device.py); GNFS_RESIEVE_COORD=3 dense walk, 4 remainder tree, GNFS_STRIP_RECIP=1 reciprocal table; not committed to src"
+  },
+  "nsys": {
+   "tool": "NVIDIA Nsight Systems 2026.3.2 (diagnostic only)",
+   "windows": "S3 tiles 800-899, 16K tiles 200-299, 14 windows, shard mismatches 0",
+   "reports": {
+    "out/step5c/nsys/r4-base-s3-800.nsys-rep": "6adc48beb22dff1bccf7f7aae1c2108967d330a669ff60f4ffaab0410c21432d",
+    "out/step5c/nsys/r4-final3-s3-800.nsys-rep": "c54ada84e51e049fb16f573c40a80d39997e25287da865c6331f0c1063a7d2ed",
+    "out/step5c/nsys/r4-base-k16-200.nsys-rep": "bcd1e7952ada6ac905e565e87dca8318c02582898a7c1000a8eea3b5836e2073",
+    "out/step5c/nsys/r4-final3-k16-200.nsys-rep": "145d98c62771d6d554437d67b13b85b2903489f793ceb30f0c0b45f260c5bf38"
+   }
+  },
+  "ncu": {
+   "tool": "NVIDIA Nsight Compute 2026.3.1 (diagnostic only)",
+   "command": "executed/ncu2.sh, S3 tiles 0-2, --launch-count 6 per kernel, --clock-control none, default cache control",
+   "note": "serializes kernels; no wall-time claims"
+  },
+  "ab": {
+   "master_vs_final": "7 rounds per region, alternating order, ab-runs-r4.csv / ab-summary-r4.json / ab-significance-r4.json",
+   "dense_trial_vs_row": "7 rounds per region, same binary, GNFS_RESIEVE_COORD=0 vs 2, dense-ab-r4-*.json/csv"
+  },
+  "exact_audit": {
+   "script": "executed/exact_audit.py",
+   "box_seconds": 600,
+   "result": "timed out, not completed; see README í«ï‚2 A"
+  },
+  "env": {
+   "CUDA_CACHE_DISABLE": "1",
+   "GNFS_NVRTC_CACHE": "out/step5c/warm-cache",
+   "GNFS_KERNEL_TIMING": "0",
+   "gpu_inflight": "6 (default)",
+   "driver": "617.42",
+   "background_apps": "not stopped",
+   "tdr_power_clock": "unchanged"
+  },
+  "references": {
+   "s3": {
+    "unique": 64153,
+    "certificate": "b7f0b222Åc"
+   },
+   "k16": {
+    "unique": 89485,
+    "certificate": "f7c29295Åc"
+   },
+   "wide128": "2,1:8000000b,80000407,800007d1,4000e58bb:25"
+  }
+ }
+}

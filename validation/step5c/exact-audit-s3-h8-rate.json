@@ -1,0 +1,52 @@
+{
+ "binary_sha256": "2e866252b49e7d28be966474e9f0bab44be14167fb3901c44ce60bab464f13ef",
+ "arguments": [
+  "114381625757888867669235779976146612010218296721242362562561842935706935245733897830597123563958705058989075147599290026879543541",
+  "--poly-file",
+  "C:\\Users\\hikar\\develop\\GNFS-gpu\\polys\\rsa129.poly",
+  "--B",
+  "6000000",
+  "--lp",
+  "268435456",
+  "--k",
+  "2",
+  "--q-min",
+  "1000000",
+  "--q-max",
+  "1003000",
+  "--width",
+  "8192",
+  "--height",
+  "8",
+  "--q-tiles",
+  "8",
+  "--tiles",
+  "1",
+  "--exact-audit",
+  "--log-every",
+  "1",
+  "--relation-dir",
+  "out\\step5c\\r4\\exact-h8\\rels"
+ ],
+ "timed_out": false,
+ "timeout_seconds": 0,
+ "elapsed_seconds": 42.61,
+ "exit_code": 0,
+ "peak_rss_bytes": 320303104,
+ "process_cpu_seconds_last_sample": 327.8,
+ "gpu_memory_used_mib_baseline_before_start": 2045,
+ "gpu_memory_used_mib_peak_whole_device": 2421,
+ "exact_audit_lines": [
+  "exact_audit tile=0 exact=1 backend=1 both=1 missed_by_sieve=0 missed_by_cofactor=0 backend_only=0",
+  "exact_audit total exact=1 backend=1 both=1 missed_by_sieve=0 missed_by_cofactor=0 recall=1"
+ ],
+ "gpu_memory": [
+  "gpu_memory requested_peak=40562204 reserved_peak=51313408 live_bucket_peak=51295232 allocs=40 cache_hits=52 trims=0 h2d_bytes=13234256 d2h_bytes=14616"
+ ],
+ "stderr_tail": [
+  "[2026-12-03 03:01:00.789+09:00] exact_audit total exact=1 backend=1 both=1 missed_by_sieve=0 missed_by_cofactor=0 recall=1",
+  "[2026-12-03 03:01:00.789+09:00] time backend_seconds=19.2244 host_seconds=20.9613 wall_seconds=40.5824 progress_log_seconds=2.62e-05 progress_lines=1 verify_seconds=3.86e-05 commit_seconds=0.0025624 queue_wait_seconds=19.2245 host_other_seconds=20.9587",
+  "[2026-12-03 03:01:00.789+09:00] gpu_memory requested_peak=40562204 reserved_peak=51313408 live_bucket_peak=51295232 allocs=40 cache_hits=52 trims=0 h2d_bytes=13234256 d2h_bytes=14616",
+  "[2026-12-03 03:01:00.789+09:00] sieve-only: new relations=1 duplicates_skipped=0 dedup=exact factorization=not_attempted"
+ ]
+}

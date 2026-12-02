@@ -1162,3 +1162,109 @@ TESTS: PASS //:unit (new row_segment brute-force check) //:wide_unit //:cpu_e2e 
   CPU reference: spill, 16/8-column segments, rare entries, both overflow fallbacks, 16K two segments).
 GPU time: 1466.6 (about 24.4 min; the 808 s GPU test run is mostly CPU audit) s total wall of GPU runs incl. NVRTC compiles, tests and nsys (gpu-time.csv).
 Artifacts: validation/step5b/ (README, CSV/JSON, scripts, manifest).
+
+2026-12-02 JST: ARCH-PLAN step 5c, resieve slots and duplicate walks (#15, #4)
+Environment: Windows 11, RTX 4090 (WDDM, driver 617.42), NVRTC 13.0.2, Bazel. Base = origin/master f645603
+  (//:gnfs_native SHA-256 5ec7ec5d...), final = cc0e8e4 (ebd3a9eb...). Warm CUBIN cache, event timing off, inflight 6.
+STEP 0 (nsys, master, 100-tile steady windows): S3 tiles 800-899 kernel share sieve 54.0%, resieve 32.0%
+  (walk_fk 16.1, walk 8.6, strip 2.7, trial 2.2), cofactor 11.3%, GPU idle 5.0%; 16K tiles 200-299 sieve 59.0%,
+  resieve 34.5%, cofactor 5.7%, idle 3.2%. Resieve was well above the 15% stop threshold.
+CHANGE: side-0 resieve reads the gated fused side-0 buckets (bucket_walk stores each record's prime), so no
+  side-0 root is walked; side-0 bucket fraction 1/8 -> 1/32 (it now lives until the resieve); fixed 64 resieve
+  slots -> 16 inline slots + bounded (candidate, prime) queue of max(C,1024) pairs, only queued pairs are placed
+  again, full queue -> count+scan+emit; total and queue count read in one D2H; coarse 1-bit-per-256-points map
+  rejects most resieve hits before the L2 candidate bitmap.
+MEASURED (interleaved base/final, 3 runs each, medians [min,max]):
+  S3 8192x4096, 1760 tiles: native 7.091 [7.058,7.351] -> 6.286 [6.229,6.441] s (0.886); process 8.263 -> 7.401 s;
+  unique rel/s 9047 -> 10206 (x1.128); requested peak 0.716 -> 0.746 GB (run-to-run 0.63-0.75), reserved 1.341 -> 1.355 GB.
+  16K 16384x8192, 440 tiles: native 6.433 [6.414,6.493] -> 5.217 [5.187,5.546] s (0.811); process 7.652 -> 6.462 s;
+  unique rel/s 13910 -> 17153 (x1.233); requested 2.524 -> 2.522 GB, reserved 4.627 -> 4.655 GB.
+  All 12 runs: identical relation sets and certificate hashes (S3 64,153 / b7f0b222..., 16K 89,485 / f7c29295...).
+  nsys resieve kernel ms per 100 tiles: S3 221.9 -> 122.1 (share 21.7%), 16K 764.9 -> 367.5 (20.6%); S3 GPU idle 5.0 -> 10.1%.
+  Resieve metrics (GNFS_PROFILE, S3 220 / 16K 56 tiles): hits per candidate side0 mean 4.47 p95 7 max 13, side1
+  10.43/13/22 (16K 10.38/13/21); slot fill 28%/65%; queued pairs 652 (peak 10 per tile) / 553 (peak 22);
+  fallback 0; duplicate hits 0.10-0.21%; slot memory 256 -> 72 bytes per candidate per side.
+  128-bit fixture (validation/step4/wide128.*): expected relation recovered.
+NEGATIVE: one-thread-per-entry resieve walk_fk (no gain, reverted); count+scan+emit (+76% resieve time);
+  8/4 slots (queue overflow on every tile); all-FK resieve (much slower); capturing side 1 too (resieve -59% but
+  bucket_walk +17%, wall about equal, VRAM about x2; not adopted); dedup not implemented (duplicate rate <=0.21%).
+NOT DONE: dense trial (trial_hits) reduction, strip reciprocal, 32-bit CSR offsets, bounded chunks for large --all.
+NOT MEASURED: DRAM bytes / stalls (ncu unavailable); pipeline-run fallback counts; per-candidate root-walk counts.
+TESTS: PASS all 16 CPU CI targets of cpu.yml + //:nvrtc_smoke, build //:gnfs; GPU PASS //:advanced_gpu //:gpu_e2e
+  //:fused_gpu (new: walk vs capture, count+emit, 1 slot, queue cap exact/one short, spilled side-0 records; --audit).
+  An owner pause killed one GPU test run; it was rerun in full.
+GPU time: 1723 s (about 28.7 min) incl. the killed test run, NVRTC compiles, tests and nsys (gpu-time.csv).
+Artifacts: validation/step5c/ (README, CSV/JSON, scripts, manifest).
+
+2026-12-03 JST: ARCH-PLAN step 5c redo, #15/#4 close criteria (commit 7d502d7, //:gnfs_native SHA-256 1685e5a0...)
+CHANGE: CSR built in place inside the inline-slot buffer (csr_fits + ticket-ordered multi-block slots_inplace;
+  fallback frees the slots before count+scan+emit), both sides' CSR compacted to the filtered candidates before
+  the cofactor stage; 32-bit counts/offsets when nc*hcap <= UINT32_MAX (hcap = 64L+64, checked at every
+  emission, 64-bit recount otherwise); bounded candidate chunks (2^21, row split; --all splits before sieving);
+  dense primes by the lattice-row congruence x == A*y+B (mod p) in 32-bit (A,B prepared on the GPU), trial
+  division only for primes with a divisor>1 root and for q.
+FOUND AND FIXED: the first multi-block in-place version used an unordered staged counter and changed S3
+  certificates (220-tile profile); the ordered hand-off restores identical results; fused_gpu now asserts >1 block.
+MEASURED (master f645603 vs 7d502d7, interleaved 3 runs each, medians [min,max]): S3 native 7.466 [7.441,7.987]
+  -> 6.922 [6.665,7.327] s (0.927), process 8.642 -> 8.021 s, unique rel/s 8593 -> 9268; 16K native 6.346
+  [6.339,6.400] -> 5.341 [5.338,5.957] s (0.842), process 7.478 -> 6.551 s, unique rel/s 14100 -> 16754.
+  Reserved peak S3 1.341 -> 1.353 GB, 16K 4.627 -> 4.650 GB. All 12 runs: identical relation sets and certificates.
+  Dense A/B (same binary, GNFS_RESIEVE_COORD=0 trial vs row congruence): S3 6.880 [6.408,7.225] -> 6.370
+  [6.307,6.687] s, 16K 5.292 [5.268,5.311] -> 5.160 [5.075,5.168] s; nsys dense kernels 13.75 -> 8.65 ms/100 tiles
+  (S3, host-side A,B build). (a,b) congruence 13.06 ms: not adopted. Strip with a second 64-bit division per prime:
+  15.24 -> 13.36 ms (noise) -> reciprocal not adopted; duplicate hits 0.10-0.21% -> dedup not adopted.
+  Resieve work-buffer peak per tile (profile): S3 side0 2.33 MB (master layout 8.45), side1 4.32 (9.84); 16K side0
+  5.19 (18.80), side1 9.60 (21.96). 32-bit offsets on every S3/16K tile. Per-candidate metrics in
+  validation/step5c/resieve-metrics.json (root walks side0 0; side1 115.6/295.4/419.1 roots per candidate S3).
+  --all full regions: S3 1760 tiles 499 s, requested 2.04 GB, reserved 3.17 GB, RSS 175 MB; 16K 440 tiles 590 s,
+  2.05 / 3.15 GB, RSS 198 MB (unchunked cc0e8e4: 2 S3 tiles already 8.11 / 14.23 GB). Chunked tiles 0-1 equal the
+  unchunked shards. --audit: one S3 tile 175.9 s (CPU reference), requested 0.163 GB, RSS 0.855 GB, equal to the
+  cc0e8e4 audit shard; the full S3 region would take about 86 h, --exact-audit far more: NOT RUN at full size.
+TESTS: PASS all 16 CPU CI targets of cpu.yml + //:nvrtc_smoke, build //:gnfs; GPU PASS //:advanced_gpu (838.7 s)
+  //:gpu_e2e //:fused_gpu (new: in-place with queued pairs, multi-block in-place, forced 64-bit CSR, hcap
+  fallbacks in the one-pass and count paths, chunks on fused/legacy/--all/16K, trial and (a,b) dense modes; --audit).
+NOT RUN: ncu metrics (enabled during the work; no GPU budget left), full-region --audit / --exact-audit.
+GPU time: redo 3533 s (58.9 min) incl. the killed S3 --all run (229.8 s); total 5259 s (gpu-time.csv).
+
+2026-12-03 JST: #15 follow-up, bounded CPU audit and exact filtered CSR capacity
+CHANGE: --audit CPU reference scores/norms/ranks/hit lists bounded to 262144 points (or a smaller
+  GNFS_CANDIDATE_CHUNK), compare chunks directly against GPU CSR. Filtered CSR uses the scanned actual
+  hit count instead of reserving the original hit count (adds one short D2H sync per side).
+TESTS: PASS //:fused_gpu //:nvrtc_smoke //:cpu_e2e //:wide_unit //:advanced_unit; build //:gnfs_native.
+  fused_gpu asserts audit scratch bounds at 8/64 points, row/column splits, --all --audit, and CSR shrinkage.
+MEASURED: executable SHA-256 2e866252b49e7d28be966474e9f0bab44be14167fb3901c44ce60bab464f13ef.
+  S3 1 tile --audit: 128 CPU chunks, peak 262144 points, RSS 348823552 B (historical 7d502d7: 854790144 B),
+  requested GPU peak 163030668 B; all 145 reports/certificates in identical order to the historical run.
+  --all --audit 8192x512: 16 CPU chunks, RSS 220512256 B, GPU requested/reserved 341592708/543281920 B,
+  64 verified reports. Artifacts and reproduction: validation/step5c/issue15-audit.json and executed/issue15-audit.ps1.
+NOT RUN: full-region --audit/--exact-audit, performance A/B for the added filtered-CSR synchronizations.
+
+2026-12-03 JST: #4 close-criteria verification on the final code (commit 7b032bf, //:gnfs_native SHA-256 2e866252...)
+CHANGE: none (source tree unchanged). Prototypes of the other dense-prime tests and of a stored reciprocal were built
+  as a separate binary (validation/step5c/executed/proto-tree-walk-recip.diff, SHA-256 d960669a...) and not adopted.
+TESTS (fresh, --nocache_test_results): PASS all 16 CPU CI targets of cpu.yml, //:nvrtc_smoke (18.2 s), build //:gnfs;
+  GPU PASS //:advanced_gpu (787.4 s, --exact-audit with prime powers, projective roots, special-q), //:gpu_e2e (172.5 s),
+  //:fused_gpu (46.9 s), run one at a time (--local_test_jobs=1).
+MEASURED (same session, master f645603 = 5ec7ec5d... vs final, alternating order, n=7 each, warm NVRTC cache):
+  S3 native wall 7.141 [7.044, 7.682] -> 6.999 [6.466, 7.541] s (0.980, permutation p=0.29, ranges overlap: NOT significant);
+  16K 6.128 [6.061, 6.550] -> 5.200 [5.071, 5.276] s (0.849, p=0.012, ranges disjoint). All 28 runs: relation sets and
+  certificates identical to master (S3 64153 unique, b7f0b222...; 16K 89485 unique, f7c29295...); 128-bit fixture relation
+  2,1:8000000b,80000407,800007d1,4000e58bb:25 for both binaries.
+  Dense test alone (same binary, GNFS_RESIEVE_COORD=0 trial division vs row congruence, n=7): S3 6.455 -> 6.745 s (p=0.15, no
+  difference), 16K 5.322 -> 5.174 s (-2.8%, p=0.012).
+  nsys 100-tile windows (S3 tiles 800-899, 16K 200-299; dense kernels incl. dense_prep and residual trial_hits): S3 13.49 -> 11.63 ms
+  (-14%), 16K 81.90 -> 40.73 ms (-50%). ncu (S3 tiles 0-2): dense kernels side 0 307.8 -> 136.8 us, side 1 326.3 -> 197.8 us;
+  warp instructions 253.7 -> 93.6 M and 265.6 -> 146.3 M; DRAM read a few MB per kernel in all variants; achieved occupancy 75-91%.
+  Side 1 dense tests per candidate went UP, 673 -> 1124 (16K 1227 -> 2039), while the cost per test fell ~198 -> ~64 thread
+  instructions; the gain is cost per test, not a smaller test count.
+  Alternatives (nsys, S3 / 16K ms): (a,b) congruence 14.29 / 83.27; per-row progression walk + candidate intersection 633.5 / 1787.3
+  (walk kernel, ~53x / ~43x the dense cost); two-level remainder tree 21.08 / 116.57. All three are slower than row congruence
+  (11.63 / 40.73) and than trial division (13.49 / 81.90). Stored reciprocal table (50.3 MiB):
+  strip 15.92 -> 17.62 ms on S3, 28.03 -> 28.27 on 16K, DRAM read x2.2: not adopted.
+  Per-candidate table (root walks, trial primes, congruence tests, fallback 0, duplicate rate 0.10-0.21%): README step5c, 追補2 E.
+PASS: --audit of one full 16K tile (16384x8192, 134,217,728 points): 362.8 s, RSS 184,279,040 B, GPU requested peak 478,484,068 B,
+  25,689 residual candidates, 282 verified relations identical to the master reference shard.
+GPU time (conservative wall incl. CPU-bound audits): 2895 s (48.3 min) of the 60 min budget (validation/step5c/gpu-time.csv, r4 rows).
+NOT COMPLETED: --exact-audit of one real S3 tile (8192x4096, B=6M): stopped at the 600 s time box, peak RSS 185,372,672 B, whole-device
+  GPU memory 2611 MiB (2042 MiB before start), 11,702 CPU-s; extrapolated from the same geometry at 8 rows (327.8 CPU-s per 65,536 points)
+  about 168,000 CPU-s, ~2.4 h on 20 threads. S3 end-to-end gain not confirmed. NOT RUN: Linux build.

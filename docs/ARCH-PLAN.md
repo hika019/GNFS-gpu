@@ -43,7 +43,7 @@
 | 1 | 16K幅でfused無効 | 順5bで対応（PRのマージ待ち。DRAM bytesは未計測） | `gpu.cpp:85` `w*4<=48*1024` |
 | 2 | 厳密ノルム二次評価 | 未解決 | `wnorm` の d(d+1) 回乗算 |
 | 3 | 内部同期・D2H | 未解決・**統合→#25** | `Dev::get` が毎回 `cuStreamSynchronize` |
-| 4 | resieve重複走査 | 未解決 | `gpu.cpp:208-213` 固定slot、overflow時にside全体を再実行 |
+| 4 | resieve重複走査 | 順5cで対応（side 0はsieveのbucketを再利用しroot walk 0、溢れた組だけ再処理、denseは格子の行合同式でkernel時間はS3 −14%・16K −50%、S3のwallは有意差なし。(a,b)合同式・候補行sparse intersection・batch remainder tree・FBのreciprocal・dedupは試作または測定して不採用。実サイズタイルのexact auditは600秒で完了せず、見積もり約2.4時間） | `resieve_side`・`dense_rows`（`gpu.cpp`/`wide_device.cuh`） |
 | 5 | ECM共通計算 | 未解決 | — |
 | 6 | 64bit補因子の片側短絡 | 未解決 | — |
 | 7 | FB格子変換の再利用 | 未解決・#16と共同設計 | `build_entries` がタイル毎 |
@@ -54,7 +54,7 @@
 | 12 | 再起動・全体走査の繰り返し | 未解決・#33/#38へ統合済み（Issue本文の方針） | — |
 | 13 | VRAMプール予約制限 | 未解決。**計測部分は#44で着手** | `gpu.cpp:46-53` 2冪・stream別・上限なし |
 | 14 | スコア・bucketの局所化 | 部分的（順5b: overflow行の救済、16Kの区間化。詰めたbucket・band・16bitは未実施） | — |
-| 15 | 固定resieve slot | 未解決 | `RESIEVE_SLOTS` |
+| 15 | 固定resieve slot | 順5cで対応（16 slot＋queue、CSRはslotバッファ内、32bit offset、bounded chunk。`--all`はS3全1760・16K全440タイルで完了。全領域の`--audit`/`--exact-audit`は実行不能） | `slots_inplace`・`GNFS_CANDIDATE_CHUNK`（診断用） |
 | 16 | FB・Entryの冗長フィールド | 未解決 | `sizeof(Entry)==32` |
 | 17 | 補因子・証明書の圧縮 | 未解決 | — |
 | 18 | bitmap rank・candidate表現 | 未解決 | `sizeof(Candidate)==24` |
@@ -320,3 +320,67 @@ graph TD
   cofactor約11%。次はbucket_walkのFK群のatomic、row_pre_mark、resieve（5c）が候補。
 
 証跡・再現手順・限界: `validation/step5b/README.md`。
+
+### 順5cの実施記録（2026-12-02 JST）
+
+- まずmasterで5bの後の時間配分を測り直した（nsys、100タイルの定常区間）。kernel時間のうちresieveはS3で32.0%、
+  16Kで34.5%（walk_fkとwalkが大部分）で、15%を大きく超えていたため実装に進んだ。
+- fused sieveのside 0はside 1の生存点だけをbucketに書く。最終候補はその部分集合なので、bucketのrecordと一緒に
+  素数も保存し、side 0のresieveはこれを走査するだけにした（side 0のroot walkは0）。このためside 0のbucketは
+  resieveまで残り、枠を1/8から1/32に小さくしてreserved peakの増加を抑えた。
+- 固定の64 slotをやめ、1候補16 slotと上限付きのqueueにした。溢れた組だけを置き直し、side全体の再実行は
+  queueが溢れたときだけにした。slotの領域は1候補あたり256 bytesから72 bytesに減った。
+  さらに256点に1 bitの粗い候補mapで、ほとんどのhitをbitmapを読む前に捨てる。
+- 同じセッションでmasterと交互に各3回。S3のnative中央値は7.091秒→6.286秒（一意relation/秒は1.13倍）、
+  16Kは6.433秒→5.217秒（1.23倍）。reserved peakの増加は約1%。全runで関係集合と証明書が一致した。
+  nsysではresieveのkernel時間がS3で−45%、16Kで−52%になり、割合は約21%に下がった。
+- 1候補のhit数はside 0で平均4.5・最大13、side 1で平均10.4・最大22。queueの作り直しは0回、重複hitは0.2%以下。
+  side 1もbucketから作る案はresieveが速くなるがVRAMが約2倍になるため採用しなかった。
+  count→scan→emit、slot 8以下、resieveのFK化、resieveのwalk_fkの1 entry 1 thread化も効果がないか遅かった。
+- #15は、大きな`--all`でのbounded chunkとCSR offsetの32bit化が残るため、完了条件を全部は満たしていない。
+  #4は、dense trialの削減、reciprocal、dedupが未実施。どちらもこのPRではRefsにとどめる。
+- 次の候補: sieve（bucket_walkとrow_pre_mark）が再び最大。S3ではGPUの空きが10%付近になったため、
+  #3/#25の再評価も候補になる。
+
+証跡・再現手順・限界: `validation/step5c/README.md`。
+
+### 順5cの追補（2026-12-03 JST）
+
+- 所有者の指示で、#15・#4の受入条件を一つずつ満たし直した（commit 7d502d7）。CSRはinline slotのバッファの中に
+  詰めて作り、slotと別のCSRを同時に持たない。filterの直後に両sideのCSRを詰め直し、cofactorの前に大きい方を解放する。
+  CSR offsetは、1候補のhit数の上限から32bitで足りると分かるときだけ32bitにし、書き込みのたびに上限を確かめる。
+  候補が2^21を超えるタイルは行で分割する（`--all`は篩う前に分割）。
+- denseの素数は、normの多倍長除算の代わりに、篩と同じ格子の行合同式を32bitで調べる。dense部分のkernel時間は
+  S3で13.75→8.65 ms/100タイル、同じバイナリの交互A/Bでwallは試し割りよりS3 6.88→6.37秒、16K 5.29→5.16秒。
+  (a,b)の合同式は速くならず採用しなかった。stripの除算は2倍にしても時間が変わらず、dedupで除ける仕事は0.2%程度
+  なので、FBへの逆数とdedupは採用しない。
+- `--all`はS3の全1760タイル（499秒、requested 2.04 GB、reserved 3.17 GB、RSS 175 MB）と16Kの全440タイル
+  （590秒、2.05 GB、3.15 GB、198 MB）で完了。chunkなしでは2タイルでreserved 14.2 GBだった。
+  `--audit`はCPUの参照篩が1タイル175秒（全領域で約86時間）、`--exact-audit`はさらに重く、全領域は実行できない。
+  auditの正しさはprime power・projective・special-qを含む試験で確認した。
+- masterと交互に各3回: S3 native 7.466→6.922秒（0.927）、16K 6.346→5.341秒（0.842）。全runで関係集合と証明書が一致。
+- 判定: #15は全領域のauditを除いて条件を満たす。#4は条件を満たす（exact auditは試験の範囲）。
+  Closeするかは所有者の判断（全領域のauditを条件に含めるかどうか）。
+
+証跡: `validation/step5c/README.md`の「追補」。
+
+### 順5cの追補2（2026-12-03 JST）
+
+- 最終コード7b032bfのまま、#4の受入条件を測定で確かめ直した（コードは変更していない）。テストはBazelのcacheを使わず、
+  CPU CIの16件、`//:nvrtc_smoke`、`//:gnfs`のbuild、GPUの`//:advanced_gpu`・`//:gpu_e2e`・`//:fused_gpu`を最終コードで実行した（結果は`validation/step5c/README.md`の追補2）。
+- dense判定のコスト（nsys、100タイル窓、masterと比較）: kernel時間はS3で13.49→11.63 ms（−14%、dense_prepと残りのtrial_hitsを含む）、
+  16Kで81.90→40.73 ms（−50%）。ncuでは1候補・1根あたりの命令が約198→約64に下がり、side 1のdense kernelは−39%、side 0は−56%。
+  side 1の判定の数は673→1,124（16Kは1,227→2,039）に増えており、判定数の削減ではなく1回あたりのコストの削減である。
+- end-to-endは、masterとの交互A/B（各7回）でS3は7.141→6.999秒（0.980、p=0.29、範囲が重なり有意差なし）、16Kは6.128→5.200秒
+  （0.849、p=0.012）。dense判定だけを切り分けた同じバイナリのA/B（各7回）でもS3は差なし（6.455→6.745秒、p=0.15）、16Kは5.322→5.174秒
+  （−2.8%）。S3ではdense判定がGPU busyの約4%にすぎず、end-to-endの改善は確認できなかった。
+- issueの代案: 行合同式を採用。(a,b)合同式、候補行のsparse intersection（dense判定の約53倍遅い）、batch remainder tree（試し割りの約1.5倍遅い）、
+  FBのreciprocal表（stripのDRAM readが約2.2倍、S3で+11%遅い、VRAM +50 MiB）は試作して測定し、不採用にした。各方式の正確さの条件
+  （根集合の完全性、projective・素数冪・special-q）はREADMEに記した。
+- 実サイズのS3タイル（B=6M、8192×4096）の`--exact-audit`は600秒の枠で完了せず（RSS 185 MB、CPU 11,702秒）、同じ幾何の8行からの見積もりは約2.4時間。
+  GPUはほぼ使わないCPU律速の処理で、完走させるコマンドをREADMEに残した。16Kの1タイル（1.34億点）の`--audit`は362.8秒で完走し、
+  282件の関係式がmasterの参照shardと一致した。
+- 判定: #4は、全方式の測定、候補ごとの指標、等価性（S3・16K・128 bit fixture）、kernel単位のコスト削減を満たす。未達は、実サイズタイルのexact audit
+  の完走と、S3のend-to-end wallの改善（確認できず）。Closeするかは所有者の判断。
+
+証跡: `validation/step5c/README.md`の「追補2」。

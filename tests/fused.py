@@ -1,5 +1,6 @@
 """Fused side gates must preserve exact relations: bucket spill, row segments,
-rare (non-FK) entries and both overflow fallbacks."""
+rare (non-FK) entries and both overflow fallbacks. The resieve (side-0 bucket
+capture, inline slots, bounded queue and its count+emit fallback) must too."""
 import argparse
 import os
 import re
@@ -24,6 +25,10 @@ with tempfile.TemporaryDirectory(prefix='gnfs-fused-') as temp:
              (10763, -13, 2, [0, -pow(13 * pow(2, -1, 10763) % 10763, 2, 10763), 0, 1])]
     used = 0
     rare = 0
+    spill0 = 0
+    queue_boundary = 0
+    inplace_queued = 0
+    filter_reduced = False
     for case, (n, y0, y1, c) in enumerate(pairs):
         poly = root / f'{case}.poly'
         poly.write_text(f'n: {n}\nY0: {y0}\nY1: {y1}\nskew: 1\n' +
@@ -39,8 +44,28 @@ with tempfile.TemporaryDirectory(prefix='gnfs-fused-') as temp:
                     ('rare', {'GNFS_FUSED_SIEVE': '1', 'GNFS_FK_MIN': '64'}),
                     ('rare-segments-spill', {'GNFS_FUSED_SIEVE': '1', 'GNFS_FK_MIN': '64', 'GNFS_FUSED_SEGMENT_BITS': '4', 'GNFS_FUSED_BUCKET_CAP': '1', 'GNFS_FUSED_SPILL_CAP': '100000'}),
                     ('bucket-overflow', {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_BUCKET_CAP': '1', 'GNFS_FUSED_SPILL_CAP': '1'}),
-                    ('list-overflow', {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_LIST_CAP': '1'})]
+                    ('list-overflow', {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_LIST_CAP': '1'}),
+                    # Resieve: walk instead of the side-0 capture, count+scan+emit, one inline
+                    # slot (almost every hit queued), and captured primes of spilled records.
+                    ('resieve-walk', {'GNFS_FUSED_SIEVE': '1', 'GNFS_RESIEVE_BUCKETS': '0'}),
+                    ('resieve-count', {'GNFS_FUSED_SIEVE': '1', 'GNFS_RESIEVE_SLOTS': '0'}),
+                    ('resieve-queue', {'GNFS_FUSED_SIEVE': '1', 'GNFS_RESIEVE_SLOTS': '1'}),
+                    ('resieve-spill', {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_BUCKET_CAP': '1', 'GNFS_FUSED_SPILL_CAP': '100000'}),
+                    # 2/4 inline slots: in-place CSR with queued pairs (or its fit fallback);
+                    # 64-bit offsets forced, and the 32-bit capacity check in the one-pass and
+                    # the count pass; bounded candidate chunks; trial division and (a,b) congruence
+                    # instead of the lattice-row congruence for the dense primes.
+                    ('resieve-slots2', {'GNFS_FUSED_SIEVE': '1', 'GNFS_RESIEVE_SLOTS': '2'}),
+                    ('resieve-slots4', {'GNFS_FUSED_SIEVE': '1', 'GNFS_RESIEVE_SLOTS': '4'}),
+                    ('csr-wide', {'GNFS_FUSED_SIEVE': '1', 'GNFS_RESIEVE_WIDE_CSR': '1'}),
+                    ('hit-cap', {'GNFS_FUSED_SIEVE': '1', 'GNFS_RESIEVE_HIT_CAP': '1'}),
+                    ('hit-cap-count', {'GNFS_FUSED_SIEVE': '1', 'GNFS_RESIEVE_HIT_CAP': '1', 'GNFS_RESIEVE_SLOTS': '0'}),
+                    ('chunks', {'GNFS_FUSED_SIEVE': '1', 'GNFS_CANDIDATE_CHUNK': '8'}),
+                    ('chunks-legacy', {'GNFS_FUSED_SIEVE': '0', 'GNFS_CANDIDATE_CHUNK': '8'}),
+                    ('dense-trial', {'GNFS_FUSED_SIEVE': '1', 'GNFS_RESIEVE_COORD': '0'}),
+                    ('dense-ab', {'GNFS_FUSED_SIEVE': '1', 'GNFS_RESIEVE_COORD': '1'})]
         expected = None
+        peak = 0
         for name, flags in variants:
             directory = root / f'{case}-{name}'
             cmd = [str(binary), str(n), '--poly-file', str(poly), '--B', '100', '--lp', '300',
@@ -55,7 +80,39 @@ with tempfile.TemporaryDirectory(prefix='gnfs-fused-') as temp:
                 expected = rows
             assert rows == expected, (case, name)
             counts = {k: int(v) for k, v in re.findall(r'profile count=(\w+) total=(\d+)', result.stderr)}
-            if name not in ('legacy', 'bucket-overflow', 'list-overflow'):
+            assert 'resieve_fallback' not in counts or name.startswith(('queue-cap', 'resieve-queue', 'resieve-slots', 'hit-cap')), (name, counts)
+            inplace_queued += counts.get('resieve_inplace_queued', 0)
+            before = counts.get('resieve_hits_before_filter', 0)
+            after = counts.get('resieve_hits_after_filter', 0)
+            assert after <= before, counts
+            filter_reduced |= after < before
+            if name == 'csr-wide':
+                assert counts['resieve_csr_wide0'] + counts['resieve_csr_wide1'] > 0 and counts.get('resieve_csr_wide1') == counts.get('fused_tiles'), counts
+            if name == 'hit-cap':
+                assert counts.get('resieve_fallback_hcap', 0) > 0, counts
+            if name == 'hit-cap-count':
+                assert counts.get('resieve_wide_fallback', 0) > 0, counts
+            if name.startswith('chunks'):
+                assert counts.get('candidate_chunk_splits', 0) > 0, counts
+                audits = re.findall(r'audit_reference chunks=(\d+) points_peak=(\d+) point_limit=(\d+)', result.stderr)
+                assert len(audits) == 3 and all(int(n) > 1 and 0 < int(peak) <= int(limit) == 8
+                                               for n, peak, limit in audits), result.stderr
+            if name == 'resieve-queue':
+                assert counts['resieve_queued0'] + counts['resieve_queued1'] > 0, counts
+                peak = max(counts['resieve_queue_peak0'], counts['resieve_queue_peak1'])
+                # The largest per-tile queue fits a queue of exactly that many pairs;
+                # one pair less sends that side to count+scan+emit.
+                if peak > 1:
+                    variants += [('queue-cap-exact', dict(flags, GNFS_RESIEVE_QUEUE_CAP=str(peak))),
+                                 ('queue-cap-short', dict(flags, GNFS_RESIEVE_QUEUE_CAP=str(peak - 1)))]
+            if name == 'queue-cap-exact':
+                assert 'resieve_fallback_queue' not in counts, counts
+            if name == 'queue-cap-short':
+                assert counts.get('resieve_fallback_queue', 0) > 0, counts
+                queue_boundary += 1
+            if name == 'resieve-spill':
+                spill0 += counts['fused_spilled0']
+            if name not in ('legacy', 'bucket-overflow', 'list-overflow', 'chunks', 'chunks-legacy'):
                 assert counts.get('fused_tiles') == 3 and 'fused_bucket_fallback' not in counts, (name, counts)
             if name == 'fused':
                 used += 1
@@ -70,6 +127,9 @@ with tempfile.TemporaryDirectory(prefix='gnfs-fused-') as temp:
         print(f'degree {len(c)-1}: fused, spill, segments, rare entries and both overflows match legacy per tile')
     assert used == len(pairs)
     assert rare > 0, 'no rare (non-FK) entry was exercised'
+    assert spill0 > 0, 'no spilled side-0 record was captured for the resieve'
+    assert queue_boundary > 0, 'the resieve queue boundary was not exercised'
+    assert inplace_queued > 0, 'no queued pair was placed into an in-place CSR'
     # Preserve the root modulo N while spanning FP32/FP64 coefficient limits.
     # Zero reports are valid here; --audit compares the entire candidate set
     # and residuals against independent integer CPU scoring/norm evaluation.
@@ -96,23 +156,43 @@ with tempfile.TemporaryDirectory(prefix='gnfs-fused-') as temp:
                 assert 'count=fused_tiles total=1' in result.stderr, result.stderr
         print(f'{exponent}-bit coefficient scale: exact CPU audit matches')
     # --all keeps the reference path; 16K rows (64 KiB of scores) use two segments.
+    blocks = 0
     for label, width, extra in [('all', 63, ['--all']), ('wide', 16384, []), ('default-small', 63, [])]:
         reference = None
-        for mode in ('0', '1'):
+        for mode in ('0', '1', 'chunk', 'blocks'):
+            if mode in ('chunk', 'blocks') and label == 'default-small':
+                continue
             directory = root / f'{label}-{mode}'
             cmd = [str(binary), '10763', '--poly-file', str(root / '0.poly'),
                    '--B', '100', '--lp', '300', '--width', str(width), '--height', '2',
                    '--tiles', '1', '--audit', '--sieve-only', '--relation-dir', str(directory), *extra]
-            flags = dict(env, GNFS_FUSED_SIEVE=mode)
+            flags = dict(env, GNFS_FUSED_SIEVE='0' if mode == '0' else '1')
             if label == 'default-small' and mode == '1':
                 flags.pop('GNFS_FUSED_SIEVE', None)
+            if mode == 'chunk':
+                flags['GNFS_CANDIDATE_CHUNK'] = '64'
+            if mode == 'blocks':
+                flags['GNFS_RESIEVE_SLOTS'] = '64'
             result = subprocess.run(cmd, env=flags,
                                     capture_output=True, text=True, timeout=120)
             assert result.returncode == 0, result.stderr
             rows = [line for line in (directory / 'tile-0.rels').read_text().splitlines()
                     if not line.startswith('#')]
-            assert ('count=fused_tiles' in result.stderr) == (label == 'wide' and mode == '1'), result.stderr
+            assert ('count=fused_tiles' in result.stderr) == (label == 'wide' and mode != '0'), result.stderr
+            counts = {k: int(v) for k, v in re.findall(r'profile count=(\w+) total=(\d+)', result.stderr)}
+            before = counts.get('resieve_hits_before_filter', 0)
+            after = counts.get('resieve_hits_after_filter', 0)
+            assert after <= before, counts
+            filter_reduced |= after < before
+            if mode == 'chunk':
+                assert counts.get('candidate_chunk_splits', 0) + counts.get('candidate_chunk_presplits', 0) > 0, counts
+                audits = re.findall(r'audit_reference chunks=(\d+) points_peak=(\d+) point_limit=(\d+)', result.stderr)
+                assert len(audits) == 1 and int(audits[0][0]) > 1 and 0 < int(audits[0][1]) <= 64, result.stderr
+            if mode == 'blocks':
+                blocks = max(blocks, counts.get('resieve_inplace_blocks', 0))
             if reference is None:
                 reference = rows
             assert rows == reference, label
-print('fused gates / exact norms / odd row widths / 16K segments / spill / rare / both overflow fallbacks OK')
+assert blocks > 1, 'the in-place CSR never used more than one block'
+assert filter_reduced, 'no CSR shrank after residual filtering'
+print('fused gates / exact norms / odd row widths / 16K segments / spill / rare / both overflow fallbacks / resieve queue OK')
