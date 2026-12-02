@@ -20,7 +20,7 @@ int main(){
   assert(a.creates==4);a.existing_algorithm_wait();t.drain();assert(a.reads==2);
   assert(t.stats["sieve/walk"].total_ms==2&&t.stats["cofactor/ecm"].total_ms==5);
   for(int i=0;i<1000;++i){x=t.begin("sieve","walk");a.clock+=.5;t.end(x);a.existing_algorithm_wait();t.drain();}
-  assert(a.creates==4&&t.pending_count()==0);x=t.begin("setup","failed");t.cancel(x);assert(t.stats["setup/failed"].dropped==1);
+  assert(a.creates==4&&t.pending_count()==0);x=t.begin("setup","failed");t.cancel(x);assert(t.stats["setup/failed"].dropped==1);a.existing_algorithm_wait();
  }
  assert(a.creates==a.destroys);
  {gnfs::KernelTiming<FakeEvents> t(a,3);for(int i=0;i<10;++i){auto x=t.begin("resieve","scan");a.clock+=1;t.end(x);a.existing_algorithm_wait();t.drain();}
