@@ -47,6 +47,48 @@ class WddmTest(unittest.TestCase):
         self.assertTrue(spawned[0].terminated)
         self.assertTrue(spawned[1].killed)
 
+    def run_stress(self,temp,sleep):
+        spawned=[]
+        class Child:
+            def __init__(self,args,**kwargs):
+                self.args=args;self.pid=100+len(spawned);self.returncode=None;self.killed=False;self.terminated=False
+                spawned.append(self)
+            def poll(self):return self.returncode
+            def kill(self):self.killed=True;self.returncode=-9
+            def terminate(self):self.terminated=True;self.returncode=0
+            def wait(self,timeout=None):return self.returncode
+        clock=[time.time()]
+        deadline=dt.datetime.fromtimestamp(clock[0]+.3,dt.timezone.utc).isoformat()
+        with patch.object(wddm_stress.subprocess,'Popen',side_effect=Child), \
+             patch.object(wddm_stress.bench,'manifest',return_value={}), \
+             patch.object(wddm_stress.time,'time',side_effect=lambda:clock[0]), \
+             patch.object(wddm_stress.time,'monotonic',side_effect=lambda:clock[0]), \
+             patch.object(wddm_stress.time,'sleep',side_effect=lambda seconds:sleep(clock,seconds)):
+            try:
+                code=wddm_stress.main(['--binary',sys.executable,'--poly',temp,'--wide-poly',temp,
+                    '--cache',temp,'--out',str(Path(temp)/'run'),'--deadline-utc',deadline])
+            except BaseException as error:
+                code=error
+        return code,spawned,json.loads((Path(temp)/'run'/'status.json').read_text())
+
+    def test_sampler_follows_gnfs_gpu_device(self):
+        with tempfile.TemporaryDirectory() as temp, patch.dict(wddm_stress.os.environ,GNFS_GPU_DEVICE='1'):
+            _,spawned,status=self.run_stress(temp,lambda clock,s:clock.__setitem__(0,clock[0]+s))
+        self.assertEqual(spawned[0].args[:3],['nvidia-smi','-i','1'])
+        self.assertEqual(status['sampled_gpu'],'1')
+        with patch.dict(wddm_stress.os.environ,GNFS_GPU_DEVICE='x'), self.assertRaises(ValueError):
+            wddm_stress.gpu_index()
+
+    def test_interrupted_stress_is_marked_failed(self):
+        def interrupt(clock,seconds):raise KeyboardInterrupt
+        with tempfile.TemporaryDirectory() as temp:
+            code,spawned,status=self.run_stress(temp,interrupt)
+        self.assertIsInstance(code,KeyboardInterrupt)
+        self.assertTrue(status['failed'])
+        self.assertTrue(status['error'].startswith('KeyboardInterrupt'))
+        self.assertTrue(status['end_utc'])
+        self.assertTrue(spawned[0].terminated and spawned[1].killed)
+
     def test_followup_expiry_does_not_launch_gpu_work(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(gpu_validation_followup.subprocess,'Popen') as spawn:
             self.assertEqual(gpu_validation_followup.main(['--stress-dir',temp,'--out',str(Path(temp)/'next'),
@@ -65,6 +107,15 @@ class WddmTest(unittest.TestCase):
         records[0]['certificate_matches']=True
         phase['end_utc']='2026-12-02T00:29:00+00:00'
         self.assertFalse(wddm_report.summarize(status,records)['application_stress_passed'])
+
+    def test_report_tolerates_run_without_final_time_record(self):
+        phase=dict(name='mixed',start_utc='2026-12-02T00:00:00+00:00',end_utc='2026-12-02T00:31:00+00:00')
+        status=dict(phases=[phase],end_utc=phase['end_utc'],failed=True,deadline_reached=False)
+        records=[dict(kind='s3',phase='mixed',exit_code=1)]
+        report=wddm_report.summarize(status,records)
+        self.assertIsNone(report['groups']['mixed/s3']['native_wall_seconds'])
+        self.assertFalse(report['checks']['all_native_exits_zero'])
+        self.assertFalse(report['application_stress_passed'])
 
     def test_power_trace_uses_explicit_timestamp_offset(self):
         with tempfile.TemporaryDirectory() as temp:

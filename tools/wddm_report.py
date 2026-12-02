@@ -75,7 +75,7 @@ def summarize(status,records):
                     s['samples_over_250_ms_lower_bound']+=int(k['max_ms']>250)
                     s['worst_run_p99_upper_ms']=max(s['worst_run_p99_upper_ms'],k['p99_upper_ms'])
             groups[phase+'/'+kind]=dict(runs=len(subset),
-                native_wall_seconds=distribution([r['wall_seconds'] for r in subset]),
+                native_wall_seconds=distribution([r['wall_seconds'] for r in subset if r.get('wall_seconds') is not None]),
                 process_wall_seconds=distribution([(dt.datetime.fromisoformat(r['end_utc'])-dt.datetime.fromisoformat(r['start_utc'])).total_seconds() for r in subset if r.get('start_utc') and r.get('end_utc')]),
                 peak_process_working_set_bytes=max((r.get('peak_rss_bytes') or 0) for r in subset),
                 kernels=kernels)

@@ -12,6 +12,7 @@ import subprocess
 import time
 from tools import bench
 from tools.timing_study import certificates
+from tools.wddm_stress import gpu_index
 
 
 def load_status(path):
@@ -28,9 +29,13 @@ def main(argv=None):
     p.add_argument('--deadline-utc',required=True)
     args=p.parse_args(argv)
     deadline=dt.datetime.fromisoformat(args.deadline_utc).timestamp()
+    try:
+        device=gpu_index()
+    except ValueError as error:
+        p.error(str(error))
     stress=args.stress_dir.resolve();output=args.out.resolve()
     output.mkdir(parents=True,exist_ok=False)
-    result=dict(deadline_utc=args.deadline_utc,runs=[],recovery={},complete=False)
+    result=dict(deadline_utc=args.deadline_utc,runs=[],recovery={},complete=False,sampled_gpu=device)
     status={}
     while time.time()<deadline:
         status=load_status(stress/'status.json')
@@ -76,7 +81,7 @@ def main(argv=None):
         return metrics
     try:
         trace=(output/'gpu.csv').open('wb')
-        sampler=subprocess.Popen(['nvidia-smi','-i','0',
+        sampler=subprocess.Popen(['nvidia-smi','-i',device,
           '--query-gpu=timestamp,power.draw,utilization.gpu,utilization.memory,clocks.current.sm,clocks.current.memory,temperature.gpu,memory.used,pstate',
           '--format=csv','-l','1'],stdout=trace,stderr=subprocess.STDOUT)
         recovery=output/'recovery';recovery.mkdir()

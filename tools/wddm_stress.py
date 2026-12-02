@@ -22,6 +22,14 @@ def utc():
     return dt.datetime.now(dt.timezone.utc).isoformat()
 
 
+def gpu_index():
+    """nvidia-smi index for the ordinal gnfs_native reads from GNFS_GPU_DEVICE (default 0)."""
+    value = os.environ.get('GNFS_GPU_DEVICE', '0')
+    if not (value.isascii() and value.isdigit()):
+        raise ValueError('GNFS_GPU_DEVICE must be a nonnegative integer')
+    return str(int(value))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', type=Path, required=True)
@@ -36,6 +44,10 @@ def main(argv=None):
     deadline = dt.datetime.fromisoformat(args.deadline_utc).timestamp()
     if deadline <= time.time() or args.solo_seconds < 1 or args.mixed_seconds < 1:
         parser.error('future UTC deadline and positive durations required')
+    try:
+        device = gpu_index()
+    except ValueError as error:
+        parser.error(str(error))
     binary, poly, wide_poly = args.binary.resolve(), args.poly.resolve(), args.wide_poly.resolve()
     output = args.out.resolve()
     output.mkdir(parents=True, exist_ok=False)
@@ -55,12 +67,12 @@ def main(argv=None):
                   manifest=bench.manifest(Path.cwd(), [str(binary)], 'bounded-wddm-stress'),
                   binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
                   expected_relation='2,1:8000000b,80000407,800007d1,4000e58bb:25',
-                  phases=[], completed_runs=0, failed=False, deadline_reached=False)
+                  phases=[], completed_runs=0, failed=False, deadline_reached=False, sampled_gpu=device)
     identities, active, serial = {}, {}, 0
     sampler = None
     trace = (output/'gpu.csv').open('wb')
     try:
-        sampler = subprocess.Popen(['nvidia-smi', '-i', '0',
+        sampler = subprocess.Popen(['nvidia-smi', '-i', device,
             '--query-gpu=timestamp,power.draw,power.limit,utilization.gpu,utilization.memory,clocks.current.sm,clocks.current.memory,temperature.gpu,memory.used,pstate',
             '--format=csv', '-l', '1'], stdout=trace, stderr=subprocess.STDOUT)
         with (output/'runs.jsonl').open('w', encoding='utf-8') as records:
@@ -117,6 +129,10 @@ def main(argv=None):
                 phase['end_utc']=utc()
                 if result['deadline_reached'] or result['failed']:
                     break
+    except BaseException as error:
+        result['failed'] = True  # an aborted session must never read as a clean finish
+        result['error'] = f'{type(error).__name__}: {error}'
+        raise
     finally:
         for proc,folder,log,stdout,_,_ in active.values():
             if proc.poll() is None:
