@@ -126,3 +126,39 @@ M2向けにはwide cofactorの分割・予算が別の優先候補となる。
   このPRでは#44をCloseしない。後段の既存工程ログは引き続き利用する。
 - CPUビルドと重なった最初の試行 `s3-all-events` は参考値のみ。
   最終結果はビルド・他の試験終了後の `s3-sampled-final`、`s3-full-distribution`、`wide128-full`。
+
+## 電力が低い場合の調査順
+
+消費電力を上げること自体を目標にはせず、同じ探索領域の証明書を維持したまま
+native/process wallとrelations/sを改善する。`nvidia-smi` のGPU使用率は
+カーネルが動いた時間の割合であり、SMの占有率や演算器の稼働率ではない。
+ボード全体の電力には背景アプリも含まれる。4090の電力上限との差だけで改善幅を見積もらない。
+並行実行中のevent区間には他ストリームやWDDMのスケジューリングの影響もあるため、
+区間の最大値を単一kernelの排他的な実行時間と解釈しない。
+
+順4の計測後、順5でまず同時inflight数を変え、GPUに仕事を供給する間隔と、
+検証・保存・queue待ちを比較する。供給待ちが支配的なら順8の #3/#25 に関わる部分を前倒しする。
+inflightを増やしても頭打ちなら、S3でGPU処理量の大きいsieve（#1/#14）と
+resieve（#15/#4）を先に調べる。SM occupancy、warp stall、実際のメモリ帯域等の
+カーネル内指標はNsight等で別途確認する必要があり、使用率や電力から断定しない。
+128bit補因子の長いdispatch（#46）は、効率化と並行して分割を検討する。
+
+### 上限付きWindows検証の再実行
+
+`tools.wddm_stress` はS3固定領域と既知128bit fixtureをそれぞれ単独で、
+続いて同時に実行する。`--deadline-utc` は必須で、期限には自分が起動した子だけを停止する。
+TDR設定の変更や他アプリの停止はしない。全件event計測は分布・安全性の確認用で、
+通常の性能値とは分ける。`tools.gpu_validation_followup` は成功終了を待って、
+プロセス強制終了からのshard再開と、計測offのinflight 1/3/6を各3回比較する。
+後者も同じ絶対期限を指定する。意図的なdriver resetは発生させない。
+
+```powershell
+py -m tools.wddm_stress --binary out/step4/gnfs_native.exe --poly polys/rsa129.poly --wide-poly validation/step4/wide128.poly --cache out/step4/s3-sampled-final/warm-cache --out out/my-wddm --mixed-seconds 1860 --deadline-utc '<将来のUTC日時、例 2026-12-03T02:00:00+00:00>'
+py -m tools.wddm_report --run-dir out/my-wddm --gpu-utc-offset-hours 9 --out out/my-wddm/report.json
+```
+
+プロセスメモリは別途 `tools/wddm_memory.ps1` でPDHのDedicated Usageを取得する。
+WDDMではNVMLのプロセス別used_gpu_memoryが利用できない。
+PDHの観測最大は生存期間全体のresident VRAM上限ではなく、短命プロセスを取り逃がす。
+`tools/wddm_events.ps1` はSystemのDisplay/nvlddmkmイベントを指定時刻から照会し、
+照会失敗と0件を区別する。0件でも、実際のdriver reset後の復旧を試したことにはならない。
