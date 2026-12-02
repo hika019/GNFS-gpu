@@ -1,0 +1,81 @@
+"""CPU-only checks for bounded GPU trial control and report interpretation."""
+import datetime as dt
+import json
+from pathlib import Path
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+from tools import wddm_stress,wddm_report,gpu_validation_followup
+
+
+class WddmTest(unittest.TestCase):
+    def test_expired_deadline_never_starts_a_child(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(wddm_stress.subprocess,'Popen') as spawn:
+            with self.assertRaises(SystemExit):
+                wddm_stress.main(['--binary',sys.executable,'--poly',temp,'--wide-poly',temp,
+                    '--cache',temp,'--out',str(Path(temp)/'run'),'--deadline-utc','2000-01-01T00:00:00+00:00'])
+            spawn.assert_not_called()
+
+    def test_absolute_deadline_stops_only_owned_children(self):
+        spawned=[]
+        class Child:
+            def __init__(self,args,**kwargs):
+                self.args=args;self.pid=100+len(spawned);self.returncode=None;self.killed=False;self.terminated=False
+                spawned.append(self)
+            def poll(self):return self.returncode
+            def kill(self):self.killed=True;self.returncode=-9
+            def terminate(self):self.terminated=True;self.returncode=0
+            def wait(self,timeout=None):return self.returncode
+        clock=[time.time()]
+        deadline=dt.datetime.fromtimestamp(clock[0]+.3,dt.timezone.utc).isoformat()
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(wddm_stress.subprocess,'Popen',side_effect=Child), \
+             patch.object(wddm_stress.bench,'manifest',return_value={}), \
+             patch.object(wddm_stress.time,'time',side_effect=lambda:clock[0]), \
+             patch.object(wddm_stress.time,'monotonic',side_effect=lambda:clock[0]), \
+             patch.object(wddm_stress.time,'sleep',side_effect=lambda seconds:clock.__setitem__(0,clock[0]+seconds)):
+            out=Path(temp)/'run'
+            result=wddm_stress.main(['--binary',sys.executable,'--poly',temp,'--wide-poly',temp,
+                '--cache',temp,'--out',str(out),'--deadline-utc',deadline])
+            self.assertEqual(result,1)
+            status=json.loads((out/'status.json').read_text())
+            self.assertTrue(status['deadline_reached'])
+            self.assertEqual(status['active_pids'],{})
+        self.assertEqual(len(spawned),2)  # sampler and this runner's single native child
+        self.assertTrue(spawned[0].terminated)
+        self.assertTrue(spawned[1].killed)
+
+    def test_followup_expiry_does_not_launch_gpu_work(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(gpu_validation_followup.subprocess,'Popen') as spawn:
+            self.assertEqual(gpu_validation_followup.main(['--stress-dir',temp,'--out',str(Path(temp)/'next'),
+                '--deadline-utc','2000-01-01T00:00:00+00:00']),2)
+            spawn.assert_not_called()
+
+    def test_report_requires_finished_30_minutes_and_matching_samples(self):
+        phase=dict(name='mixed',start_utc='2026-12-02T00:00:00+00:00',end_utc='2026-12-02T00:31:00+00:00')
+        status=dict(phases=[phase],end_utc=phase['end_utc'],failed=False,deadline_reached=False)
+        records=[dict(kind=kind,phase='mixed',wall_seconds=1,exit_code=0,
+            certificate_matches=True,expected_certificate_present=True,complete_samples=True,
+            gpu_timing_samples=5,gpu_timing_extra_syncs=0) for kind in ('s3','wide128')]
+        self.assertTrue(wddm_report.summarize(status,records)['application_stress_passed'])
+        records[0]['certificate_matches']=False
+        self.assertFalse(wddm_report.summarize(status,records)['application_stress_passed'])
+        records[0]['certificate_matches']=True
+        phase['end_utc']='2026-12-02T00:29:00+00:00'
+        self.assertFalse(wddm_report.summarize(status,records)['application_stress_passed'])
+
+    def test_power_trace_uses_explicit_timestamp_offset(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/'gpu.csv'
+            path.write_text('timestamp, power.draw [W], utilization.gpu [%]\n'
+                            '2026/12/02 09:00:01.000, 100 W, 90 %\n'
+                            '2026/12/02 09:00:02.000, 200 W, 100 %\n')
+            phases=[dict(name='mixed',start_utc='2026-12-02T00:00:00+00:00',end_utc='2026-12-02T00:00:03+00:00')]
+            report=wddm_report.power_by_phase(path,phases,9)
+            self.assertEqual(report['mixed']['power.draw']['mean'],150)
+            self.assertEqual(report['mixed']['utilization.gpu']['mean'],95)
+
+
+if __name__=='__main__':unittest.main()

@@ -45,6 +45,20 @@ py_binary(
 
 py_library(name = "timing_study_lib", srcs = ["//tools:timing_study.py"], deps = [":bench_lib"])
 
+py_library(
+    name = "wddm_lib",
+    srcs = ["//tools:wddm_stress.py", "//tools:wddm_report.py", "//tools:gpu_validation_followup.py"],
+    deps = [":bench_lib", ":timing_study_lib"],
+)
+
+py_test(
+    name = "wddm_unit",
+    srcs = ["tests/wddm_unit.py"],
+    main = "tests/wddm_unit.py",
+    deps = [":wddm_lib"],
+    python_version = "3.12",
+)
+
 py_test(
     name = "timing_study_unit",
     srcs = ["tests/timing_study_unit.py"],
