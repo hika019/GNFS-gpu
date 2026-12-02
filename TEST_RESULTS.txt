@@ -1162,3 +1162,36 @@ TESTS: PASS //:unit (new row_segment brute-force check) //:wide_unit //:cpu_e2e 
   CPU reference: spill, 16/8-column segments, rare entries, both overflow fallbacks, 16K two segments).
 GPU time: 1466.6 (about 24.4 min; the 808 s GPU test run is mostly CPU audit) s total wall of GPU runs incl. NVRTC compiles, tests and nsys (gpu-time.csv).
 Artifacts: validation/step5b/ (README, CSV/JSON, scripts, manifest).
+
+2026-12-02 JST: ARCH-PLAN step 5c, resieve slots and duplicate walks (#15, #4)
+Environment: Windows 11, RTX 4090 (WDDM, driver 617.42), NVRTC 13.0.2, Bazel. Base = origin/master f645603
+  (//:gnfs_native SHA-256 5ec7ec5d...), final = cc0e8e4 (ebd3a9eb...). Warm CUBIN cache, event timing off, inflight 6.
+STEP 0 (nsys, master, 100-tile steady windows): S3 tiles 800-899 kernel share sieve 54.0%, resieve 32.0%
+  (walk_fk 16.1, walk 8.6, strip 2.7, trial 2.2), cofactor 11.3%, GPU idle 5.0%; 16K tiles 200-299 sieve 59.0%,
+  resieve 34.5%, cofactor 5.7%, idle 3.2%. Resieve was well above the 15% stop threshold.
+CHANGE: side-0 resieve reads the gated fused side-0 buckets (bucket_walk stores each record's prime), so no
+  side-0 root is walked; side-0 bucket fraction 1/8 -> 1/32 (it now lives until the resieve); fixed 64 resieve
+  slots -> 16 inline slots + bounded (candidate, prime) queue of max(C,1024) pairs, only queued pairs are placed
+  again, full queue -> count+scan+emit; total and queue count read in one D2H; coarse 1-bit-per-256-points map
+  rejects most resieve hits before the L2 candidate bitmap.
+MEASURED (interleaved base/final, 3 runs each, medians [min,max]):
+  S3 8192x4096, 1760 tiles: native 7.091 [7.058,7.351] -> 6.286 [6.229,6.441] s (0.886); process 8.263 -> 7.401 s;
+  unique rel/s 9047 -> 10206 (x1.128); requested peak 0.716 -> 0.746 GB (run-to-run 0.63-0.75), reserved 1.341 -> 1.355 GB.
+  16K 16384x8192, 440 tiles: native 6.433 [6.414,6.493] -> 5.217 [5.187,5.546] s (0.811); process 7.652 -> 6.462 s;
+  unique rel/s 13910 -> 17153 (x1.233); requested 2.524 -> 2.522 GB, reserved 4.627 -> 4.655 GB.
+  All 12 runs: identical relation sets and certificate hashes (S3 64,153 / b7f0b222..., 16K 89,485 / f7c29295...).
+  nsys resieve kernel ms per 100 tiles: S3 221.9 -> 122.1 (share 21.7%), 16K 764.9 -> 367.5 (20.6%); S3 GPU idle 5.0 -> 10.1%.
+  Resieve metrics (GNFS_PROFILE, S3 220 / 16K 56 tiles): hits per candidate side0 mean 4.47 p95 7 max 13, side1
+  10.43/13/22 (16K 10.38/13/21); slot fill 28%/65%; queued pairs 652 (peak 10 per tile) / 553 (peak 22);
+  fallback 0; duplicate hits 0.10-0.21%; slot memory 256 -> 72 bytes per candidate per side.
+  128-bit fixture (validation/step4/wide128.*): expected relation recovered.
+NEGATIVE: one-thread-per-entry resieve walk_fk (no gain, reverted); count+scan+emit (+76% resieve time);
+  8/4 slots (queue overflow on every tile); all-FK resieve (much slower); capturing side 1 too (resieve -59% but
+  bucket_walk +17%, wall about equal, VRAM about x2; not adopted); dedup not implemented (duplicate rate <=0.21%).
+NOT DONE: dense trial (trial_hits) reduction, strip reciprocal, 32-bit CSR offsets, bounded chunks for large --all.
+NOT MEASURED: DRAM bytes / stalls (ncu unavailable); pipeline-run fallback counts; per-candidate root-walk counts.
+TESTS: PASS all 16 CPU CI targets of cpu.yml + //:nvrtc_smoke, build //:gnfs; GPU PASS //:advanced_gpu //:gpu_e2e
+  //:fused_gpu (new: walk vs capture, count+emit, 1 slot, queue cap exact/one short, spilled side-0 records; --audit).
+  An owner pause killed one GPU test run; it was rerun in full.
+GPU time: 1723 s (about 28.7 min) incl. the killed test run, NVRTC compiles, tests and nsys (gpu-time.csv).
+Artifacts: validation/step5c/ (README, CSV/JSON, scripts, manifest).

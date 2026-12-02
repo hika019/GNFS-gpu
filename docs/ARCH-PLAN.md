@@ -43,7 +43,7 @@
 | 1 | 16K幅でfused無効 | 順5bで対応（PRのマージ待ち。DRAM bytesは未計測） | `gpu.cpp:85` `w*4<=48*1024` |
 | 2 | 厳密ノルム二次評価 | 未解決 | `wnorm` の d(d+1) 回乗算 |
 | 3 | 内部同期・D2H | 未解決・**統合→#25** | `Dev::get` が毎回 `cuStreamSynchronize` |
-| 4 | resieve重複走査 | 未解決 | `gpu.cpp:208-213` 固定slot、overflow時にside全体を再実行 |
+| 4 | resieve重複走査 | 順5cで一部対応（side 0はsieveのbucketを再利用、溢れた組だけ再処理。dense trial・reciprocal・dedupは未実施） | `resieve_side`（`gpu.cpp`） |
 | 5 | ECM共通計算 | 未解決 | — |
 | 6 | 64bit補因子の片側短絡 | 未解決 | — |
 | 7 | FB格子変換の再利用 | 未解決・#16と共同設計 | `build_entries` がタイル毎 |
@@ -54,7 +54,7 @@
 | 12 | 再起動・全体走査の繰り返し | 未解決・#33/#38へ統合済み（Issue本文の方針） | — |
 | 13 | VRAMプール予約制限 | 未解決。**計測部分は#44で着手** | `gpu.cpp:46-53` 2冪・stream別・上限なし |
 | 14 | スコア・bucketの局所化 | 部分的（順5b: overflow行の救済、16Kの区間化。詰めたbucket・band・16bitは未実施） | — |
-| 15 | 固定resieve slot | 未解決 | `RESIEVE_SLOTS` |
+| 15 | 固定resieve slot | 順5cで一部対応（16 slot＋上限付きqueue、slot領域72%減。大きな`--all`のbounded chunkとCSR offsetの32bit化は未実施） | `GNFS_RESIEVE_SLOTS`（診断用） |
 | 16 | FB・Entryの冗長フィールド | 未解決 | `sizeof(Entry)==32` |
 | 17 | 補因子・証明書の圧縮 | 未解決 | — |
 | 18 | bitmap rank・candidate表現 | 未解決 | `sizeof(Candidate)==24` |
@@ -320,3 +320,26 @@ graph TD
   cofactor約11%。次はbucket_walkのFK群のatomic、row_pre_mark、resieve（5c）が候補。
 
 証跡・再現手順・限界: `validation/step5b/README.md`。
+
+### 順5cの実施記録（2026-12-02 JST）
+
+- まずmasterで5bの後の時間配分を測り直した（nsys、100タイルの定常区間）。kernel時間のうちresieveはS3で32.0%、
+  16Kで34.5%（walk_fkとwalkが大部分）で、15%を大きく超えていたため実装に進んだ。
+- fused sieveのside 0はside 1の生存点だけをbucketに書く。最終候補はその部分集合なので、bucketのrecordと一緒に
+  素数も保存し、side 0のresieveはこれを走査するだけにした（side 0のroot walkは0）。このためside 0のbucketは
+  resieveまで残り、枠を1/8から1/32に小さくしてreserved peakの増加を抑えた。
+- 固定の64 slotをやめ、1候補16 slotと上限付きのqueueにした。溢れた組だけを置き直し、side全体の再実行は
+  queueが溢れたときだけにした。slotの領域は1候補あたり256 bytesから72 bytesに減った。
+  さらに256点に1 bitの粗い候補mapで、ほとんどのhitをbitmapを読む前に捨てる。
+- 同じセッションでmasterと交互に各3回。S3のnative中央値は7.091秒→6.286秒（一意relation/秒は1.13倍）、
+  16Kは6.433秒→5.217秒（1.23倍）。reserved peakの増加は約1%。全runで関係集合と証明書が一致した。
+  nsysではresieveのkernel時間がS3で−45%、16Kで−52%になり、割合は約21%に下がった。
+- 1候補のhit数はside 0で平均4.5・最大13、side 1で平均10.4・最大22。queueの作り直しは0回、重複hitは0.2%以下。
+  side 1もbucketから作る案はresieveが速くなるがVRAMが約2倍になるため採用しなかった。
+  count→scan→emit、slot 8以下、resieveのFK化、resieveのwalk_fkの1 entry 1 thread化も効果がないか遅かった。
+- #15は、大きな`--all`でのbounded chunkとCSR offsetの32bit化が残るため、完了条件を全部は満たしていない。
+  #4は、dense trialの削減、reciprocal、dedupが未実施。どちらもこのPRではRefsにとどめる。
+- 次の候補: sieve（bucket_walkとrow_pre_mark）が再び最大。S3ではGPUの空きが10%付近になったため、
+  #3/#25の再評価も候補になる。
+
+証跡・再現手順・限界: `validation/step5c/README.md`。
