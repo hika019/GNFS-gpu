@@ -77,5 +77,67 @@
   "c6": "6bca770bdec234a55021a0b78d2f4de4a05eabf39a8cce98933445b389ed0b9a (device-side A,B without per-prime grouping: duplicate hits)",
   "diag4": "0b61d561870a7274d9957eabf2259a05dc3bf7dd876269d9d4e34f777bf9424a (strip with a second 64-bit division per prime)"
  },
- "interruption_redo": "The owner paused the redo once; the first full S3 --all run (gpu-time.csv all-s3-full, rc=1, 229.8 s) was killed and rerun from scratch (all-s3-full-rerun)."
+ "interruption_redo": "The owner paused the redo once; the first full S3 --all run (gpu-time.csv all-s3-full, rc=1, 229.8 s) was killed and rerun from scratch (all-s3-full-rerun).",
+ "round4_7b032bf": {
+  "source_commit": "7b032bff8b6963f4a1d5b56a08958a73492ef55b (HEAD of arch/5c-resieve, not changed in this round)",
+  "base_binary": {
+   "source_commit": "f645603 (origin/master)",
+   "sha256": "5ec7ec5d58b61c071b8ba0b5c945c7baf9576774032843a1ce6f8c688e8a6e96",
+   "staged": "out/step5c/base"
+  },
+  "final_binary": {
+   "sha256": "2e866252b49e7d28be966474e9f0bab44be14167fb3901c44ce60bab464f13ef",
+   "staged": "out/step5c/final3",
+   "note": "bazel build //:gnfs_native at 7b032bf; same SHA-256 as validation/step5c/issue15-audit.json"
+  },
+  "prototype_binary": {
+   "sha256": "d960669a7495896dc26d692f9c6a3136aba6b488faf928f78e0ebba091f03972",
+   "staged": "out/step5c/proto",
+   "diff": "executed/proto-tree-walk-recip.diff (against 7b032bf, then tools/generate_device.py); GNFS_RESIEVE_COORD=3 dense walk, 4 remainder tree, GNFS_STRIP_RECIP=1 reciprocal table; not committed to src"
+  },
+  "nsys": {
+   "tool": "NVIDIA Nsight Systems 2026.3.2 (diagnostic only)",
+   "windows": "S3 tiles 800-899, 16K tiles 200-299, 14 windows, shard mismatches 0",
+   "reports": {
+    "out/step5c/nsys/r4-base-s3-800.nsys-rep": "6adc48beb22dff1bccf7f7aae1c2108967d330a669ff60f4ffaab0410c21432d",
+    "out/step5c/nsys/r4-final3-s3-800.nsys-rep": "c54ada84e51e049fb16f573c40a80d39997e25287da865c6331f0c1063a7d2ed",
+    "out/step5c/nsys/r4-base-k16-200.nsys-rep": "bcd1e7952ada6ac905e565e87dca8318c02582898a7c1000a8eea3b5836e2073",
+    "out/step5c/nsys/r4-final3-k16-200.nsys-rep": "145d98c62771d6d554437d67b13b85b2903489f793ceb30f0c0b45f260c5bf38"
+   }
+  },
+  "ncu": {
+   "tool": "NVIDIA Nsight Compute 2026.3.1 (diagnostic only)",
+   "command": "executed/ncu2.sh, S3 tiles 0-2, --launch-count 6 per kernel, --clock-control none, default cache control",
+   "note": "serializes kernels; no wall-time claims"
+  },
+  "ab": {
+   "master_vs_final": "7 rounds per region, alternating order, ab-runs-r4.csv / ab-summary-r4.json / ab-significance-r4.json",
+   "dense_trial_vs_row": "7 rounds per region, same binary, GNFS_RESIEVE_COORD=0 vs 2, dense-ab-r4-*.json/csv"
+  },
+  "exact_audit": {
+   "script": "executed/exact_audit.py",
+   "box_seconds": 600,
+   "result": "timed out, not completed; see README í«ï‚2 A"
+  },
+  "env": {
+   "CUDA_CACHE_DISABLE": "1",
+   "GNFS_NVRTC_CACHE": "out/step5c/warm-cache",
+   "GNFS_KERNEL_TIMING": "0",
+   "gpu_inflight": "6 (default)",
+   "driver": "617.42",
+   "background_apps": "not stopped",
+   "tdr_power_clock": "unchanged"
+  },
+  "references": {
+   "s3": {
+    "unique": 64153,
+    "certificate": "b7f0b222Åc"
+   },
+   "k16": {
+    "unique": 89485,
+    "certificate": "f7c29295Åc"
+   },
+   "wide128": "2,1:8000000b,80000407,800007d1,4000e58bb:25"
+  }
+ }
 }

@@ -1238,3 +1238,33 @@ MEASURED: executable SHA-256 2e866252b49e7d28be966474e9f0bab44be14167fb3901c44ce
   --all --audit 8192x512: 16 CPU chunks, RSS 220512256 B, GPU requested/reserved 341592708/543281920 B,
   64 verified reports. Artifacts and reproduction: validation/step5c/issue15-audit.json and executed/issue15-audit.ps1.
 NOT RUN: full-region --audit/--exact-audit, performance A/B for the added filtered-CSR synchronizations.
+
+2026-12-03 JST: #4 close-criteria verification on the final code (commit 7b032bf, //:gnfs_native SHA-256 2e866252...)
+CHANGE: none (source tree unchanged). Prototypes of the other dense-prime tests and of a stored reciprocal were built
+  as a separate binary (validation/step5c/executed/proto-tree-walk-recip.diff, SHA-256 d960669a...) and not adopted.
+TESTS (fresh, --nocache_test_results): PASS all 16 CPU CI targets of cpu.yml, //:nvrtc_smoke (18.2 s), build //:gnfs;
+  GPU PASS //:advanced_gpu (787.4 s, --exact-audit with prime powers, projective roots, special-q), //:gpu_e2e (172.5 s),
+  //:fused_gpu (46.9 s), run one at a time (--local_test_jobs=1).
+MEASURED (same session, master f645603 = 5ec7ec5d... vs final, alternating order, n=7 each, warm NVRTC cache):
+  S3 native wall 7.141 [7.044, 7.682] -> 6.999 [6.466, 7.541] s (0.980, permutation p=0.29, ranges overlap: NOT significant);
+  16K 6.128 [6.061, 6.550] -> 5.200 [5.071, 5.276] s (0.849, p=0.012, ranges disjoint). All 28 runs: relation sets and
+  certificates identical to master (S3 64153 unique, b7f0b222...; 16K 89485 unique, f7c29295...); 128-bit fixture relation
+  2,1:8000000b,80000407,800007d1,4000e58bb:25 for both binaries.
+  Dense test alone (same binary, GNFS_RESIEVE_COORD=0 trial division vs row congruence, n=7): S3 6.455 -> 6.745 s (p=0.15, no
+  difference), 16K 5.322 -> 5.174 s (-2.8%, p=0.012).
+  nsys 100-tile windows (S3 tiles 800-899, 16K 200-299; dense kernels incl. dense_prep and residual trial_hits): S3 13.49 -> 11.63 ms
+  (-14%), 16K 81.90 -> 40.73 ms (-50%). ncu (S3 tiles 0-2): dense kernels side 0 307.8 -> 136.8 us, side 1 326.3 -> 197.8 us;
+  warp instructions 253.7 -> 93.6 M and 265.6 -> 146.3 M; DRAM read a few MB per kernel in all variants; achieved occupancy 75-91%.
+  Side 1 dense tests per candidate went UP, 673 -> 1124 (16K 1227 -> 2039), while the cost per test fell ~198 -> ~64 thread
+  instructions; the gain is cost per test, not a smaller test count.
+  Alternatives (nsys, S3 / 16K ms): (a,b) congruence 14.29 / 83.27; per-row progression walk + candidate intersection 633.5 / 1787.3
+  (walk kernel, ~53x / ~43x the dense cost); two-level remainder tree 21.08 / 116.57. All three are slower than row congruence
+  (11.63 / 40.73) and than trial division (13.49 / 81.90). Stored reciprocal table (50.3 MiB):
+  strip 15.92 -> 17.62 ms on S3, 28.03 -> 28.27 on 16K, DRAM read x2.2: not adopted.
+  Per-candidate table (root walks, trial primes, congruence tests, fallback 0, duplicate rate 0.10-0.21%): README step5c, 追補2 E.
+PASS: --audit of one full 16K tile (16384x8192, 134,217,728 points): 362.8 s, RSS 184,279,040 B, GPU requested peak 478,484,068 B,
+  25,689 residual candidates, 282 verified relations identical to the master reference shard.
+GPU time (conservative wall incl. CPU-bound audits): 2895 s (48.3 min) of the 60 min budget (validation/step5c/gpu-time.csv, r4 rows).
+NOT COMPLETED: --exact-audit of one real S3 tile (8192x4096, B=6M): stopped at the 600 s time box, peak RSS 185,372,672 B, whole-device
+  GPU memory 2611 MiB (2042 MiB before start), 11,702 CPU-s; extrapolated from the same geometry at 8 rows (327.8 CPU-s per 65,536 points)
+  about 168,000 CPU-s, ~2.4 h on 20 threads. S3 end-to-end gain not confirmed. NOT RUN: Linux build.

@@ -1,0 +1,89 @@
+diff --git a/src/gpu.cpp b/src/gpu.cpp
+index 66cc29c..44596c5 100644
+--- a/src/gpu.cpp
++++ b/src/gpu.cpp
+@@ -90,7 +90,7 @@ static std::mutex& resident_mutex(){static auto* m=new std::mutex;return *m;} //
+ // every point of its lattice: it is never walked, its weight is a constant score
+ // bias and q joins the trial-division list.
+ struct Group{V lo,hi;bool dense;bool cooperative=false;bool fk=false;};
+-struct SideEntries{std::unique_ptr<Dev<Entry>> es;std::vector<Group> groups;std::unique_ptr<Dev<V>> trial,roots;std::unique_ptr<Dev<U>> recip,rrecip;V ntrial=0,nroots=0,bias=0;double density=0,bucket_density=0;}; // recip: Barrett constants floor((2^64-1)/p) of the trial primes; density: sum of 1/mod over sparse roots (expected hits per point)
++struct SideEntries{std::unique_ptr<Dev<Entry>> es;std::vector<Group> groups;std::unique_ptr<Dev<V>> trial,roots,gstart,gprod;std::unique_ptr<Dev<U>> grecip;V ngroups=0;std::unique_ptr<Dev<U>> recip,rrecip;V ntrial=0,nroots=0,bias=0;double density=0,bucket_density=0;}; // recip: Barrett constants floor((2^64-1)/p) of the trial primes; density: sum of 1/mod over sparse roots (expected hits per point)
+ static constexpr V WALK_CHUNK=64;
+ // Resieve output of walk/walk_fk/trial_hits/bucket_hits (layout shared with the device).
+ struct HitOut{CUdeviceptr bits=0,rank=0,cnt=0,off=0,primes=0,queue=0,state=0,coarse=0;V stride=0,qcap=0,hcap=0;int mode=0,wide=0;};
+@@ -123,7 +123,7 @@ static SideEntries build_entries(int side,Tile t,const std::vector<FBRoot>& base
+  if(nx){Dev<FBRoot> x(nx);x.upload(extra.data());K(make_entries,nx,x.p,nx,t,s.es->p+U(nb)*sizeof(Entry),error.p);}
+  std::vector<V> tp,rt;U det=tile_q(t);if(side==1&&det>UINT32_MAX)s.bias+=weight(det);
+  auto add=[&](const std::vector<FBRoot>& v,V offset){V nv=V(v.size()),dense=V(std::lower_bound(v.begin(),v.end(),t.w,[](const FBRoot& z,V w){return z.mod<w;})-v.begin());
+-  for(V i=0;i<dense;i++){tp.push_back(v[i].p);if(v[i].mod!=v[i].p||!resieve_coord())continue;if(resieve_coord()==1){rt.push_back(v[i].p);rt.push_back(v[i].r);rt.push_back(v[i].projective!=0);continue;}
++  for(V i=0;i<dense;i++){if(resieve_coord()!=3)tp.push_back(v[i].p);if(v[i].mod!=v[i].p||!resieve_coord()||resieve_coord()>2)continue;if(resieve_coord()==1){rt.push_back(v[i].p);rt.push_back(v[i].r);rt.push_back(v[i].projective!=0);continue;}
+    rt.push_back(v[i].p);rt.push_back(offset+i);}V fm=fk_min(t);auto density=[&]{double d=0;for(auto at=std::lower_bound(v.begin(),v.end(),fm,[](const FBRoot& z,V m){return z.mod<m;});at!=v.end();++at)d+=1.0/at->mod;return d;};
+   if(&v==&base){if(r.density_min!=fm){r.density=density();r.density_min=fm;}s.density+=r.density;}else s.density+=density();
+   auto bucket_density=[&]{double d=0;for(auto at=v.begin()+dense;at!=v.end();++at)d+=1.0/at->mod;return d;};
+@@ -143,12 +143,14 @@ static SideEntries build_entries(int side,Tile t,const std::vector<FBRoot>& base
+    std::vector<V> idx(s.nroots),gs;for(V i=0;i<s.nroots;i++){idx[i]=pr[i].second;if(!i||pr[i].first!=pr[i-1].first)gs.push_back(i);}gs.push_back(s.nroots);
+    Dev<V> di(idx.size()),dg(gs.size());di.upload(idx.data());dg.upload(gs.data());K(dense_prep,gs.size()-1,s.es->p,di.p,dg.p,V(gs.size()-1),t,s.roots->p);}
+   else s.roots->upload(rt.data());if(rw==3){std::vector<U> rr(s.nroots);for(V i=0;i<s.nroots;i++)rr[i]=UINT64_MAX/rt[3*i];s.rrecip=std::make_unique<Dev<U>>(rr.size());s.rrecip->upload(rr.data());}}
++ if(resieve_coord()==4&&!tp.empty()){std::vector<V> gs,gp;U prod=1;for(size_t i=0;i<tp.size();i++){if(i==0||prod*tp[i]>UINT32_MAX){gs.push_back(V(i));if(i)gp.push_back(V(prod));prod=1;}prod*=tp[i];}gp.push_back(V(prod));gs.push_back(V(tp.size()));s.ngroups=V(gp.size());
++  s.gstart=std::make_unique<Dev<V>>(gs.size());s.gstart->upload(gs.data());s.gprod=std::make_unique<Dev<V>>(gp.size());s.gprod->upload(gp.data());std::vector<U> gr(gp.size());for(size_t i=0;i<gp.size();i++)gr[i]=UINT64_MAX/gp[i];s.grecip=std::make_unique<Dev<U>>(gr.size());s.grecip->upload(gr.data());}
+  s.ntrial=V(tp.size());s.trial=std::make_unique<Dev<V>>(tp.size());s.trial->upload(tp.data());
+  std::vector<U> rp(tp.size());for(size_t i=0;i<tp.size();i++)rp[i]=UINT64_MAX/tp[i];s.recip=std::make_unique<Dev<U>>(rp.size());s.recip->upload(rp.data());
+  return s;}
+-static void walk_all(const SideEntries& s,Tile t,CUdeviceptr score,HitOut h){
++static void walk_all(const SideEntries& s,Tile t,CUdeviceptr score,HitOut h,bool dense_only=false,bool dense_too=false){
+  int mode=h.mode;
+- for(auto g:s.groups){if(g.lo==g.hi||(mode!=0&&g.dense))continue;V ne=g.hi-g.lo,chunk=g.dense?1:WALK_CHUNK;U tasks=U(ne)*((t.h+chunk-1)/chunk);CUdeviceptr es=s.es->p+U(g.lo)*sizeof(Entry);
++ for(auto g:s.groups){if(g.lo==g.hi||(mode!=0&&g.dense&&!dense_too)||(dense_only&&!g.dense))continue;V ne=g.hi-g.lo,chunk=g.dense?1:WALK_CHUNK;U tasks=U(ne)*((t.h+chunk-1)/chunk);CUdeviceptr es=s.es->p+U(g.lo)*sizeof(Entry);
+   if(mode==0&&g.cooperative){for(U base=0;base<tasks;){U count=std::min<U>(tasks-base,U(1)<<19);K(walk_small,count*32,es,ne,t,base,count,score);base+=count;}continue;}
+   auto t0=std::chrono::steady_clock::now();
+   if(g.fk){U n=U(ne)*((t.h+63)/64);K(walk_fk,n,es,ne,t,n,score,h);}
+@@ -253,8 +255,8 @@ static void resieve_stats(int side,const SideEntries& e,const Captured* cap,Tile
+  fprintf(stderr,"%sprofile resieve_tile side=%d candidates=%u sparse_roots_walked=%llu lattice_points_enumerated=%llu bucket_records_scanned=%llu trial_primes=%u coordinate_roots=%u hits=%llu\n",log_stamp().c_str(),side,nc,(unsigned long long)roots,(unsigned long long)visits,(unsigned long long)records,e.ntrial,e.nroots,(unsigned long long)off[nc]);}
+ static U resieve_side(int side,const SideEntries& e,const Captured* cap,Tile t,V nc,V L,CUdeviceptr cs,CUdeviceptr res,CUdeviceptr bits,CUdeviceptr rank,CUdeviceptr coarse,Csr& out,U prev,U prev_master){
+  V S=resieve_slots(),hcap=resieve_hcap(L),qcap=S?std::max<V>(1,env_v("GNFS_RESIEVE_QUEUE_CAP",std::max<V>(nc,1024))):0,queued=0;bool wide=resieve_wide()||U(nc)*hcap>UINT32_MAX,exact=false;U live=0;
+- auto emit=[&](HitOut h){if(cap)K(bucket_hits,U(cap->keys)*32,cap->keys,cap->nseg,t,cap->buckets.p,cap->bcount.p,cap->hp.p,cap->cap,cap->spill.p,cap->hs.p,cap->state.p,cap->scap,h);else walk_all(e,t,0,h);
+-  if(e.nroots){if(e.rrecip)K(dense_hits,U(nc)*32,nc,cs,e.roots->p,e.rrecip->p,e.nroots,h);else K(dense_rows,U(nc)*32,nc,cs,t.w,e.roots->p,e.nroots,L,res,side,h);}if(e.ntrial)K(trial_hits,U(nc)*32,nc,L,res,side,e.trial->p,e.recip->p,e.ntrial,h);};
++ auto emit=[&](HitOut h){if(cap)K(bucket_hits,U(cap->keys)*32,cap->keys,cap->nseg,t,cap->buckets.p,cap->bcount.p,cap->hp.p,cap->cap,cap->spill.p,cap->hs.p,cap->state.p,cap->scap,h);if(cap&&resieve_coord()==3)walk_all(e,t,0,h,true,true);if(!cap)walk_all(e,t,0,h,false,resieve_coord()==3);
++  if(e.nroots){if(e.rrecip)K(dense_hits,U(nc)*32,nc,cs,e.roots->p,e.rrecip->p,e.nroots,h);else K(dense_rows,U(nc)*32,nc,cs,t.w,e.roots->p,e.nroots,L,res,side,h);}if(e.ntrial){if(e.ngroups)K(dense_tree,U(nc)*32,nc,L,res,side,e.trial->p,e.recip->p,e.gstart->p,e.gprod->p,e.grecip->p,e.ngroups,h);else K(trial_hits,U(nc)*32,nc,L,res,side,e.trial->p,e.recip->p,e.ntrial,h);}};
+  // offsets [0,nc] then state[3]; total and state come back in one copy
+  auto start=[&](Dev<V>& cnt){out.off=std::make_unique<Dev<V>>(size_t(nc+1)*(wide?2:1)+3);out.off->zero();cnt.zero();return out.off->p+(U(nc)+1)*(wide?8:4);};
+  auto finish=[&](Dev<V>& cnt,V* st,bool fits){if(wide)scan<U>(cnt.p,out.off->p,nc+1);else scan<V>(cnt.p,out.off->p,nc+1);if(fits)K(csr_fits,U(nc)+1,nc,S,out.off->p,int(wide),out.off->p+(U(nc)+1)*(wide?8:4));
+@@ -273,6 +275,7 @@ static U resieve_side(int side,const SideEntries& e,const Captured* cap,Tile t,V
+  // master held 64 slots, 64-bit counts and offsets and the CSR together (plus the other side's CSR)
+  if(driver().profile)resieve_stats(side,e,cap,t,nc,S,queued,out,live,prev_master+U(nc)*64*4+2*(U(nc)+1)*8+out.hits*4);
+  return out.hits;}
++static Dev<U>& strip_table(){static std::mutex m;static std::unique_ptr<Dev<U>> t;std::lock_guard<std::mutex> l(m);if(!t){const V n=6291456;t=std::make_unique<Dev<U>>(n);K(fill_inv,n,t->p,n);driver().synchronize_stream();}return *t;}
+ struct ChunkSplit{};
+ static V candidate_chunk(){static V c=std::max<V>(1,env_v("GNFS_CANDIDATE_CHUNK",1u<<21));return c;}
+ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot>*,2>& base,const std::array<std::vector<FBRoot>,2>& extra,Options o,WideSpec sp,const std::vector<V>& coeff,const std::vector<V>& signs,const std::vector<V>& bound){
+@@ -317,7 +320,7 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
+  std::array<Csr,2> csr;
+  for(int side=0;side<2;side++){
+    U hits=resieve_side(side,ent[side],side?nullptr:captured.get(),t,nc,L,cs.p,res.p,bits.p,rank.p,coarse.p,csr[side],side?csr[0].bytes():0,side?(U(nc)+1)*8+csr[0].hits*4:0);
+-   if(!side)captured.reset();driver().count(side?"hits1":"hits0",hits);if(hits)K(wide_strip_csr,nc,L,nc,res.p,side,csr[side].o(),int(csr[side].wide),csr[side].primes->p);
++   if(!side)captured.reset();driver().count(side?"hits1":"hits0",hits);if(hits){if(env_v("GNFS_STRIP_RECIP",0)){auto& tb=strip_table();K(wide_strip_tab,nc,L,nc,res.p,side,csr[side].o(),int(csr[side].wide),csr[side].primes->p,tb.p,V(tb.n));}else K(wide_strip_csr,nc,L,nc,res.p,side,csr[side].o(),int(csr[side].wide),csr[side].primes->p);}
+  }
+  if(tile_q(t)>UINT32_MAX)K(wide_strip_special,nc,nc,L,res.p,tile_q(t));
+  rank.release();bits.release();coarse.release();for(auto& e:ent){e.es.reset();e.trial.reset();e.recip.reset();}if(error.get(0))throw std::logic_error("GPU limb bound overflow");
+diff --git a/src/wide_device.cuh b/src/wide_device.cuh
+index 8d76d1f..ba68c54 100644
+--- a/src/wide_device.cuh
++++ b/src/wide_device.cuh
+@@ -276,6 +276,17 @@ extern "C" __global__ void dense_rows(V nc,const Candidate* cs,V w,const V* root
+  auto red=[](V v,V m,V M){V r=v-__umulhi(v,M)*m;return r>=m?r-m:r;};
+  for(V k=lane;k<nr;k+=32){const V* q=roots+4*k;V m=q[0],M=q[3];if(M==1||(M?red(q[1]*y+q[2],m,M)!=red(x,m,M):brem(n,m,~U(0)/m,len)!=0))continue;if(h.mode==1)local++;else hit_emit(h,V(i),m);}
+  if(h.mode==1){for(V s=16;s;s>>=1)local+=__shfl_down_sync(0xffffffffu,local,s);if(lane==0&&local)hit_slot(h,V(i),V(local));}}
++// PROTOTYPE (not adopted): dense primes by a two-level remainder tree. gs[g]..gs[g+1] index the
++// primes of group g, whose product gp[g] < 2^32: one norm reduction per group, then one 32-bit
++// reduction per prime.
++extern "C" __global__ void dense_tree(V nc,V L,const V* norms,int side,const V* primes,const U* recip,const V* gs,const V* gp,const U* gr,V ng,HitOut h){
++ U i=(U(blockIdx.x)*blockDim.x+threadIdx.x)>>5;V lane=threadIdx.x&31;if(i>=nc)return;const V* n=norms+(i*2+side)*L;V len=wlen(n,L);U local=0;
++ for(V g=lane;g<ng;g+=32){V r=brem(n,gp[g],gr[g],len);for(V k=gs[g];k<gs[g+1];k++){U rr;bdivmod(U(r),primes[k],recip[k],rr);if(rr)continue;if(h.mode==1)local++;else hit_emit(h,V(i),primes[k]);}}
++ if(h.mode==1){for(V s=16;s;s>>=1)local+=__shfl_down_sync(0xffffffffu,local,s);if(lane==0&&local)hit_slot(h,V(i),V(local));}}
++// PROTOTYPE (not adopted): strip with the reciprocal read from a table indexed by the prime.
++extern "C" __global__ void fill_inv(U* inv,V n){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n)inv[i]=i>=2?~U(0)/i:0;}
++extern "C" __global__ void wide_strip_tab(V L,V nc,V* residuals,int side,const void* off,int wide,const V* primes,const U* inv,V ninv){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc)return;V* n=residuals+(U(i)*2+side)*L;
++ for(U j=off_at(off,wide,i),e=off_at(off,wide,i+1);j<e;j++){V p=primes[j];U m=p<ninv?inv[p]:~U(0)/p;V len=wlen(n,L);while(!brem(n,p,m,len)){bdiv(n,p,m,len);len=wlen(n,len);}}}
+ // The CSR is built in the slot buffer: candidate j's inline hits move from j*stride to
+ // off[j]. csr_fits flags state[2] unless off[j] <= j*stride for every j <= nc; then a
+ // write never reaches the slots of a later candidate. Each block stages its tile of

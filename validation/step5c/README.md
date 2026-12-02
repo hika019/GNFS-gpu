@@ -33,6 +33,172 @@ RSS peakは348,823,552 B（過去の7d502d7は854,790,144 B）、GPU requested p
 GPU requested/reserved peak 341,592,708 / 543,281,920 B、64件を検証した。
 比較元は別の過去runなので性能A/Bではない。全領域のauditは未実行。
 
+## 追補2: #4の完了条件の最終確認（最終コード7b032bf、2026-12-03 JST）
+
+コードは7b032bf（`//:gnfs_native` SHA-256 `2e866252…`、`out/step5c/final3`）のまま変更していない。比較の基準は
+origin/master f645603（`5ec7ec5d…`、`out/step5c/base`）。代案の試作（下のC・D）は別バイナリ
+（`executed/proto-tree-walk-recip.diff`、SHA-256 `d960669a…`）で測り、最終コードには入れていない。
+すべて同じセッションで測った。背景アプリは停止していない。TDR・電力・clockは変更していない。
+GPU時間はこの追補で2,895秒（約48.3分）（`gpu-time.csv`の`r4:`行。中断なし）。
+
+### A. 最終コードでのテストとexact audit
+
+- Bazelのcacheを使わず（`--nocache_test_results`）、最終コードで実行した。CPU CIの16件、`//:nvrtc_smoke`、`//:gnfs`のbuildは成功。
+  GPUは1件ずつ（`--local_test_jobs=1`）実行し、すべて成功した: `//:advanced_gpu`（787.4秒、`--exact-audit`、prime power・projective・special-q）、`//:gpu_e2e`（172.5秒）、`//:fused_gpu`（46.9秒）、`//:nvrtc_smoke`（18.2秒）。ソースは7b032bfのまま（`git status`で`src/`に差分なし）。
+- 実サイズのS3 1タイル（8192×4096、q 1000000..1003000、q-tiles 8、tile 0）の`--exact-audit`を
+  `executed/exact_audit.py`で600秒の枠を付けて実行した。**完了しなかった**。停止時点（600.08秒）でRSS peak 185,372,672 B、
+  GPUのメモリ使用はデバイス全体で2,611 MiB（開始前2,042 MiB、他のアプリを含む）、プロセスのCPU時間11,702秒（約19.5スレッド）。
+  `--exact-audit`は途中経過を出さないため、進み具合は同じ幾何の8行（65,536点）を完走させて測った（42.6秒、host 20.96秒、
+  CPU 327.8秒、exact=1・backend=1・both=1）。CPU 327.8秒/65,536点から全タイル（33,554,432点）は約168,000 CPU秒で、
+  約19.5スレッドなら約2.4時間（見積もり）。枠の600秒は全体の約7%に当たる。GPUは最初の数秒しか使わないCPU律速の処理で、
+  実行できないわけではないが、この回のGPU予算（60分）と枠の指定を超えるため完走していない。
+  完走させる場合: `py -I validation/step5c/executed/exact_audit.py out/step5c/final3/gnfs_native.exe out/step5c/exact-full 4096 0`。
+  prime power・projective・special-qを含むexact auditの比較は、`//:advanced_gpu`と`//:fused_gpu`（小領域）で行った。
+
+### B. dense判定のコスト（最終ビルド対master）
+
+nsysは100タイル（S3 tile 800〜899、16K tile 200〜299）、warm CUBIN cache、各窓1回。値は100タイルでのkernel時間（ms）。
+全14窓で関係のshardはmasterの参照と一致（不一致0）。同じkernelでも窓ごとに±3%程度ばらつく（stripの同一kernelが15.7〜16.5 ms）。
+`executed/nsysall.sh`、`nsys-dense-r4.json`、`nsys-r4/`。
+
+| 領域 | 版 | dense判定 | strip | resieve工程 | GPU busy ms/タイル |
+|---|---|---:|---:|---:|---:|
+| S3 | master | trial_hits 13.49 | 19.05 | 221.1 | 3.875 |
+| S3 | 最終 | dense_rows 8.74＋dense_prep 1.23＋trial_hits 1.66＝**11.63** | 15.92 | 118.1 | 3.335 |
+| 16K | master | trial_hits 81.90 | 31.21 | 762.8 | 13.136 |
+| 16K | 最終 | dense_rows 34.62＋dense_prep 3.19＋trial_hits 2.92＝**40.73** | 28.03 | 322.3 | 10.765 |
+
+追補の以前の記述（S3 13.75→8.65 ms）はdense_prepと残りのtrial_hitsを含んでいなかった。全部含めるとS3は13.49→11.63 ms（−14%）、
+16Kは81.90→40.73 ms（−50%）。同じバイナリで試し割り（`GNFS_RESIEVE_COORD=0`）にすると、S3 14.03 ms、16K 77.50 msだった。
+
+ncu（Nsight Compute 2026.3.1、S3の先頭3タイル、kernelごとに別のrunで実行、clock固定なし、replayごとにcacheをflush）。
+kernelをserializeするのでwall時間には使わない。`executed/ncu2.sh`、`ncu-summary-r4.json`、`ncu-r4/*.csv`。3タイルの合計
+（stallは各launchの`warp_issue_stalled_*_per_warp_active`の範囲、%）:
+
+| side | 版・kernel | kernel時間 µs | warp命令 M | DRAM read MB | achieved occupancy | long scoreboard | wait | math pipe |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 0 | master trial_hits（1,028素数） | 307.8 | 253.7 | 5.23 | 74.6〜90.9% | 5〜8 | 21〜25 | 21〜22 |
+| 0 | 最終 dense_rows（1,028根） | 136.8 | 93.6 | 6.31 | 77.7〜90.8% | 29〜42 | 19〜22 | 3〜6 |
+| 1 | master trial_hits（673素数） | 326.3 | 265.6 | 5.99 | 74.4〜88.5% | 4〜6 | 22〜24 | 23〜24 |
+| 1 | 最終 dense_rows（1,123根） | 169.3 | 127.2 | 6.66 | 76.9〜90.0% | 16〜31 | 22〜23 | 7〜13 |
+| 1 | 最終 trial_hits（1素数、q） | 28.5 | 19.1 | 3.93 | 67.8〜83.0% | 27〜33 | 22 | 11〜12 |
+
+DRAM readは数MBで、kernel時間（100〜300 µs）に対し帯域（約1 TB/s）で数µs分にすぎず、dense判定は帯域律速ではない。
+cacheをflushした初回アクセス分なので、最終は根の表の分だけmasterよりわずかに多い。masterは多倍長のBarrett剰余の命令とmath pipe、
+最終は根の表の読み（long scoreboard）が主なstall。achieved occupancyはどちらも75〜91%。
+候補1個・根1個あたりのwarp命令×32（thread命令に相当）は、masterでside 0が約125、side 1が約198、最終で48〜65。
+
+**side 1のdense判定は数が増え、コストは下がった**: masterの試し割りは673素数（1候補あたり673回の多倍長剰余）、最終は行合同式が
+1,123根＋試し割り1素数＝1,124回（16Kは1,227→2,038＋1）。判定の数は増えたが、1回あたりの命令が約198→約64に下がり、
+side 1のdense kernel（dense_rows＋trial_hits）はncuで326.3→197.8 µs（−39%）、warp命令は265.6→146.3 M（−45%）。
+side 0は判定数が同じ（1,028）でkernelが307.8→136.8 µs（−56%）。nsys（両side合計、dense_prepを含む）ではS3 −14%、16K −50%。
+このPRは判定数の削減ではなく、判定1回のコストの削減である。
+
+wallの交互A/B（同じセッション、master対最終、各7回、順序AB・BA交互、warm cache、event計測off、inflight 6、
+`ab-runs-r4.csv`、`ab-summary-r4.json`、`ab-significance-r4.json`。pは中央値の差の並べ替え検定の両側）:
+
+| 領域 | 指標 | master 中央値 [min,max] | 最終 中央値 [min,max] | 比 | p | 範囲 |
+|---|---|---:|---:|---:|---:|---|
+| S3 | native wall 秒 | 7.141 [7.044, 7.682] | 6.999 [6.466, 7.541] | 0.980 | 0.289 | 重なる |
+| S3 | process wall 秒 | 8.218 [8.185, 8.792] | 8.119 [7.577, 8.667] | 0.988 | 0.289 | 重なる |
+| 16K | native wall 秒 | 6.128 [6.061, 6.550] | 5.200 [5.071, 5.276] | 0.849 | 0.012 | 重ならない |
+| 16K | process wall 秒 | 7.357 [7.186, 7.677] | 6.318 [6.164, 6.482] | 0.859 | 0.012 | 重ならない |
+
+**S3では最終版のend-to-endの差は有意ではない**（中央値は2%短いが、範囲が重なりp=0.29）。16Kは15%短く有意。
+dense判定だけを分けるため、同じバイナリで`GNFS_RESIEVE_COORD=0`（試し割り）と既定（行合同式）を交互に各7回測った
+（`executed/abenvn.sh`、`dense-ab-r4-summary.json`、`dense-ab-r4-runs.csv`。CSVのbaseが試し割り、rowが行合同式）:
+S3 6.455 [6.410, 7.359] → 6.745 [6.407, 7.318]秒（p=0.15、差なし。中央値は+4.5%だが最小値は同じで、外れ値の有無の差）、
+16K 5.322 [5.292, 5.395] → 5.174 [5.127, 5.197]秒（−2.8%、p=0.012、範囲は重ならない）。
+S3でdense判定が使うのはGPU busy 3.4 ms/タイルのうち約0.13 ms（約4%）で、dense判定を無料にしても上限は約4%。これは測定のばらつき
+（3〜5%）と同程度で、実際に節約した約0.02 ms/タイル（busyの約0.6%）はend-to-endでは測れない。
+したがって「コスト削減」は、dense kernelでは測定できた（S3 −14%、16K −50%、ncuで−39〜−56%）が、end-to-endでは16Kだけで確認でき、
+S3では確認できなかった。
+
+### C. issueの3つの代案（試作と測定）
+
+issueの3方式のうち、座標合同式は行合同式（採用）と(a,b)合同式（`GNFS_RESIEVE_COORD=1`）、残りの2つを試作した
+（`executed/proto-tree-walk-recip.diff`、`GNFS_RESIEVE_COORD=3`と`4`。最終コードには入れていない）。どちらも結果は同じ候補・同じ関係に
+なる（S3の220タイルで一意7,988件、証明書が一致）が、遅い。nsysの同じ100タイル窓（kernel時間 ms）:
+
+| 方式 | S3 | 16K | 判定 |
+|---|---:|---:|---|
+| 試し割り（master、`COORD=0`） | 13.49 / 14.03 | 81.90 / 77.50 | 基準 |
+| 行合同式（採用、`COORD=2`） | 11.63（8.74＋1.23＋1.66） | 40.73 | 採用 |
+| (a,b)合同式（`COORD=1`） | 14.29（13.16＋1.13） | 83.27（80.08＋3.19） | 遅く不採用 |
+| 候補行のsparse intersection（`COORD=3`） | walk 633.5（最終のwalkは19.3、増分614） | walk 1,787.3（最終48.5、増分1,739） | dense判定の約53倍・約43倍遅く不採用 |
+| batch remainder tree（`COORD=4`） | 21.08 | 116.57 | 試し割りより遅く不採用 |
+
+- **候補行のsparse intersection**（各dense根について、その行の等差数列を歩いて候補bitmapと突き合わせる）: dense根は法がw未満なので、
+  根1個が1行に約w/p個の格子点を持つ。タイルで歩く点の数は w×h×Σ1/mod ≈ 33.5M×約2.9（1 side、素数の逆数和に素数冪を足した見積もり）で
+  約1億点。候補が1個ずつ根を調べる方式は候補数×根数＝約7,300×1,123＝約820万回で、12倍違う。行ごとに「歩く」か「候補を調べる」かの
+  小さい方を選ぶ混合でも、候補は1行に平均1.78個なので歩く方が安いのはp>w/1.78の根だけで、全4,096行×全根の組を触る固定費もかかる。
+  試作（既存の`walk`kernelをdense groupにも使い、side 0はbucket走査に加えてdense groupを歩く）の測定は上表のとおり
+  （resieve工程はS3 118→766 ms、16K 322→2,132 ms）。
+  正確さの条件: 根集合が完全であること（projective根、p|主係数の素数、素数冪の根、divisor>1の根を含む）。素数冪の根はpの根と
+  重複して同じ素数を2回記録し得る（stripが全冪を除くので無害）。special-qはskip entryとして別に試し割りへ入れる。
+- **batch remainder tree**: 素数の積が2^32未満になる組（S3で約2.3素数/組）にまとめ、候補のnormを組ごとに1回だけ剰余し、
+  その剰余を各素数で調べる2段。normは約190 bitなので、積がnorm以上の節ではN mod P = Nとなり何も削れず、
+  64 bit以上の節は多倍長の剰余が要る。32 bitの節（2段）が最良で、これを試作した。ncuの合計はkernel時間がside 0 479 µs・side 1 458 µsで
+  試し割りの1.56倍・1.40倍、warp命令は404 M・379 M（試し割り254 M・266 M）。組内のlaneの分岐、素数ごとの64 bit mulhi、組表の読みが
+  剰余の削減を上回った。正確さの条件: **根集合は不要**（normを実際に割る素数を調べるので、projective根、素数冪、special-qも、
+  素数のリストに入っていれば取りこぼさない）。ただしnormの読みと、全dense素数のリストが要る。
+- 行合同式は判定1回の命令が最小（48〜65）で、normをほとんど読まない（divisor>1の根だけ）。上の3つは、これを上回る条件を測定で示せなかった。
+
+### D. reciprocalをfactor-base metadataに持つ変種（試作と測定）
+
+stripの`~U(0)/p`（64 bit除算）を、素数で引く事前計算表`inv[p]`（`GNFS_STRIP_RECIP=1`、`wide_strip_tab`、6,291,456要素×8 B＝50.3 MiBを一度だけ作る）
+の読みに置き換えた。pが表の範囲を超えるときは従来の除算に戻る。結果は同一（S3 220タイルで証明書一致）。
+
+| 項目 | 最終（除算） | 変種（表） |
+|---|---:|---:|
+| strip kernel S3（nsys、100タイル） | 15.92 ms | 17.62 ms（+10.7%） |
+| strip kernel 16K（同） | 28.03 ms | 28.27 ms（+0.9%） |
+| ncu kernel時間（S3先頭3タイル、side 0 / side 1） | 71.5 / 193.7 µs | 71.2 / 188.4 µs |
+| ncu warp命令（同） | 10.91 / 38.01 M | 10.02 / 36.44 M（−8% / −4%） |
+| ncu DRAM read（同） | 4.44 / 6.44 MB | 9.79 / 14.27 MB（約2.2倍） |
+| 追加VRAM | 0 | 50.3 MiB |
+
+除算は律速ではなく（命令は4〜8%減るがstallはlong scoreboardとwaitで、kernel時間は変わらない）、表の読みでDRAM readが約2.2倍になり、
+nsysではS3が遅くなった。**採用しない**。正確さの条件: 表は`~U(0)/p`そのものなので結果は変わらない（pが範囲外なら除算に戻る）。
+以前の「stripで除算を2回にする」実験（`diag4`）とは別の変種で、今回が「事前計算して持つ」案そのもの。
+
+### E. 候補ごとの指標（最終コード、GNFS_PROFILE、S3 220タイル / 16K 56タイル、side別）
+
+`resieve-metrics-7b032bf.json`、`experiments-7b032bf.csv`（`COORD=0`の同じ区間も`final3coord0-*`として含む）。値は平均（p95、max）。
+
+| 指標 | S3 side 0 | S3 side 1 | 16K side 0 | 16K side 1 |
+|---|---|---|---|---|
+| root walk（sparse根/候補） | 0 | 115.6 | 0 | 14.7 |
+| walkした格子点/候補 | 0 | 5,252 | 0 | 2,296 |
+| bucket record走査/候補 | 4.74 | 0 | 3.75 | 0 |
+| dense判定の数（master: trial素数 → 最終: 合同式の根＋trial素数） | 1,028 → 1,028＋0 | **673 → 1,123＋1（1,124）** | 1,900 → 1,900＋0 | **1,227 → 2,038＋1（2,039）** |
+| hit数（平均/p95/max） | 4.47 / 7 / 13 | 10.43 / 13 / 22 | 4.47 / 7 / 13 | 10.38 / 13 / 21 |
+| dense素数のhit/候補 | 2.84 | 7.14 | 3.02 | 7.43 |
+| resieve fallback（作り直し） | 0 | 0 | 0 | 0 |
+| 重複hitの率 | 0.145% | 0.208% | 0.101% | 0.139% |
+| slot充填率 / queue peak（タイル） | 28.0% / 0 | 65.2% / 10 | 27.9% / 0 | 64.9% / 22 |
+
+残余の一致: hostは公開する全証明書でGPU残余とCPUの再計算を照合し、不一致なら例外にする。全28 A/B run、dense A/Bの28 run、
+全profile runが完走し、証明書がmasterと一致した。`--audit`（CPUの全点参照）はS3の1タイルで同じバイナリ（`2e866252…`）が145件の関係式・
+証明書を順序まで一致させた（`issue15-audit.json`）。16Kも1タイル（16384×8192、tile 0、1.34億点）を`--audit`で完走した（`executed/exact_audit.py`、362.8秒、RSS peak 184,279,040 B、GPU requested peak 478,484,068 B・reserved 782,853,376 B、残余候補25,689、検証した関係式282件、終了コード0、`audit-k16.json`）。その関係式のshardはmasterの参照shardと一致した。
+
+side 1のdense判定は**数が673→1,124に増えた**（16Kは1,227→2,039）。kernel時間が下がったのは、1回あたりの命令数が約198→約64に下がり、
+normをほとんど読まないため（Bの表）で、判定数の削減ではない。
+
+### F. 等価性
+
+- S3（一意64,153、証明書 b7f0b222…）と16K（一意89,485、証明書 f7c29295…）: master対最終の交互A/B 28 runと、
+  試し割り対行合同式の28 runの全部で、関係集合と証明書が一致。nsysの14窓もshard不一致0。
+- 128 bit fixture（`validation/step4/wide128.*`、`executed/wide128.sh`）: master・最終とも `2,1:8000000b,80000407,800007d1,4000e58bb:25`。
+- 試作（COORD=3・4、STRIP_RECIP=1）もS3の220タイルで証明書が一致（採用していない）。
+- この追補でコードは変更していないので、追加の等価性の確認は不要。
+
+### 判定と残り
+
+- 採用は行合同式のみ。ほかの案（(a,b)合同式、候補行のsparse intersection、batch remainder tree、FBのreciprocal）は測定して不採用。
+- **残り（未達）**: (1) 実サイズのS3タイルの`--exact-audit`の完走（約2.4時間のCPU見積もり、600秒の枠では約7%）、
+  (2) S3のend-to-end wallの改善（確認できず。dense判定の寄与はGPU busyの約4%以下）。
+
 ## 初回測定（cc0e8e4）
 
 RTX 4090 / WDDM / driver 617.42、NVRTC 13.0.2、Bazel。比較は同じセッション内で
@@ -147,7 +313,7 @@ S3 native 6.880 [6.408, 7.225] → 6.370 [6.307, 6.687]秒、16K 5.292 [5.268, 5
 
 ### 未計測・限界（追補）
 
-- ncuは使えるようになったが、GPU予算の都合で今回は実行していない（DRAM bytes・occupancy・stallは未計測）。
+- ncuは使えるようになったが、この追補の時点ではGPU予算の都合で実行していない（追補2で測定した）。
 - `--audit`/`--exact-audit`の全領域は上記のとおり実行不能。`--exact-audit`は大きいタイルでは1枚も実行していない（演算量の見積もりのみ）。
 - 分割のしきい値（2^21候補）と`--all`の事前分割（点の0.61が候補）は、メモリの上限を決めるための値で、
   他の領域での速度は測っていない。
@@ -329,4 +495,12 @@ executed/seg.sh s3 final-s3-0800 final 800 100 6 && py -I validation/step5-entry
 | resieve-metrics.json | #15/#4の指標（hit分布、充填率、queue、CSR bytes、重複率、fallback） |
 | nsys-*.json | nsysの集計（base/final × S3/16K） |
 | executed/ | 実際に使ったスクリプトと診断変種のdiff |
+| ab-runs-r4.csv / ab-summary-r4.json / ab-significance-r4.json | 追補2: master対最終の交互A/B（各7回）と並べ替え検定 |
+| dense-ab-r4-summary.json / dense-ab-r4-runs.csv | 追補2: 同じバイナリの試し割り対行合同式（CSVのbaseが試し割り、rowが行合同式） |
+| nsys-dense-r4.json、nsys-r4/ | 追補2: 100タイル窓のdense・strip kernel時間（master、最終、試作） |
+| ncu-summary-r4.json、ncu-r4/ | 追補2: ncuのDRAM bytes・stall・occupancy（`executed/ncu2.sh`） |
+| resieve-metrics-7b032bf.json、experiments-7b032bf.csv | 追補2: 最終コードの候補ごとの指標 |
+| exact-audit-s3-tile0-box600.json、exact-audit-s3-h8-rate.json、audit-k16.json | 追補2: S3タイルのexact audit（600秒の枠）、8行の完走（速度）、16K 1タイルの`--audit` |
+| executed/proto-tree-walk-recip.diff | 追補2: 試作（COORD=3 walk、4 remainder tree、STRIP_RECIP=1）。7b032bfに当て、`tools/generate_device.py`を再実行する |
+| executed/nsysall.sh、abn.sh、abenvn.sh、ncu2.sh、exact_audit.py、wide128.sh、cert.py、ksum2.py、ncusum.py、significance.py | 追補2の測定・集計スクリプト |
 | gpu-time.csv、manifest.json | GPU時間、来歴 |

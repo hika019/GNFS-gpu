@@ -1,0 +1,49 @@
+{
+ "binary_sha256": "2e866252b49e7d28be966474e9f0bab44be14167fb3901c44ce60bab464f13ef",
+ "arguments": [
+  "114381625757888867669235779976146612010218296721242362562561842935706935245733897830597123563958705058989075147599290026879543541",
+  "--poly-file",
+  "C:\\Users\\hikar\\develop\\GNFS-gpu\\polys\\rsa129.poly",
+  "--B",
+  "6000000",
+  "--lp",
+  "268435456",
+  "--k",
+  "2",
+  "--q-min",
+  "1000000",
+  "--q-max",
+  "1003000",
+  "--width",
+  "16384",
+  "--height",
+  "8192",
+  "--q-tiles",
+  "2",
+  "--tiles",
+  "1",
+  "--audit",
+  "--log-every",
+  "1",
+  "--relation-dir",
+  "out\\step5c\\r4\\audit-k16\\rels"
+ ],
+ "timed_out": false,
+ "timeout_seconds": 800.0,
+ "elapsed_seconds": 362.76,
+ "exit_code": 0,
+ "peak_rss_bytes": 184279040,
+ "process_cpu_seconds_last_sample": 373.4,
+ "gpu_memory_used_mib_baseline_before_start": 2008,
+ "gpu_memory_used_mib_peak_whole_device": 3249,
+ "exact_audit_lines": [],
+ "gpu_memory": [
+  "gpu_memory requested_peak=478484068 reserved_peak=782853376 live_bucket_peak=689050624 allocs=50 cache_hits=65 trims=0 h2d_bytes=13247148 d2h_bytes=5463988"
+ ],
+ "stderr_tail": [
+  "[2026-12-03 03:39:54.855+09:00] tile=0 first_tile=0 batch_tiles=1 q=1000037:148408 limbs=9 points=134217728 residual_candidates=25689 rejected=32609 gpu_cofactor_sides=51378 gpu_rejected_sides=45783 cpu_cofactor_sides=0 verified=282 total=282 backend_seconds=0.275349 audit_verify_seconds=360.31 rels_per_sec=0.78166",
+  "[2026-12-03 03:39:54.856+09:00] time backend_seconds=0.275349 host_seconds=360.31 wall_seconds=360.772 progress_log_seconds=4.22e-05 progress_lines=1 verify_seconds=0.0168759 commit_seconds=0.0118434 queue_wait_seconds=0.275431 host_other_seconds=360.281",
+  "[2026-12-03 03:39:54.857+09:00] gpu_memory requested_peak=478484068 reserved_peak=782853376 live_bucket_peak=689050624 allocs=50 cache_hits=65 trims=0 h2d_bytes=13247148 d2h_bytes=5463988",
+  "[2026-12-03 03:39:54.857+09:00] sieve-only: new relations=282 duplicates_skipped=0 dedup=exact factorization=not_attempted"
+ ]
+}

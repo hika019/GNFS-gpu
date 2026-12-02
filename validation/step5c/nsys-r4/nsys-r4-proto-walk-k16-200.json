@@ -1,0 +1,741 @@
+{
+ "report": "out/step5c/nsys/r4-proto-walk-k16-200.sqlite",
+ "depth": 6,
+ "tile_threads": 100,
+ "skipped_tiles": 20,
+ "native_log": {
+  "host_seconds": 0.359645,
+  "wall_seconds": 2.6386,
+  "verify_seconds": 0.113312,
+  "commit_seconds": 0.233935,
+  "queue_wait_seconds": 2.23186
+ },
+ "window_ms": 1778.569135,
+ "window_tiles_submitted": 80,
+ "gpu_busy_fraction": 0.9887060707370253,
+ "gpu_idle_fraction": 0.011293929262974678,
+ "kernel_busy_fraction": 0.9868371335478056,
+ "gpu_busy_ms_per_tile": 21.981026262500002,
+ "idle_gaps": {
+  "count": 1224,
+  "total_ms": 20.087034,
+  "median_us": 7.104,
+  "histogram": {
+   "0-10us": {
+    "count": 723,
+    "ms": 2.2491499999999975
+   },
+   "10-50us": {
+    "count": 429,
+    "ms": 8.990626000000004
+   },
+   "50-200us": {
+    "count": 65,
+    "ms": 5.311669
+   },
+   "200-1000us": {
+    "count": 7,
+    "ms": 3.535589
+   },
+   "1000-infus": {
+    "count": 0,
+    "ms": 0.0
+   }
+  }
+ },
+ "idle_attribution": {
+  "samples": 10135,
+  "mean_alive_tile_threads": 5.5139615194869265,
+  "fraction_pipeline_below_depth": 0.2499259990133202,
+  "exclusive_first_match": {
+   "submit": 0.7637888505180069,
+   "sync": 0.2227923038973853,
+   "alloc": 0.009274790330537741,
+   "host_code": 0.004144055254070054
+  },
+  "thread_time_share": {
+   "submit": 0.44182592513062774,
+   "sync": 0.4480710042230334,
+   "alloc": 0.04566602247512705,
+   "host_code": 0.061609763080667096,
+   "other_api": 0.0028272850905447
+  }
+ },
+ "window_attribution": {
+  "samples": 88928,
+  "mean_alive_tile_threads": 5.71323992443325,
+  "fraction_pipeline_below_depth": 0.13940491183879095,
+  "exclusive_first_match": {
+   "sync": 0.7769094098596617,
+   "submit": 0.20562702410939188,
+   "alloc": 0.017418585822238215,
+   "host_code": 4.49802087081684e-05
+  },
+  "thread_time_share": {
+   "sync": 0.8818679426138678,
+   "other_api": 0.0007341551409558189,
+   "submit": 0.084543967626317,
+   "host_code": 0.006739268639766015,
+   "alloc": 0.02611466597909331
+  }
+ },
+ "concurrent_kernels_time_share": {
+  "0": 0.013162866452194449,
+  "1": 0.5613484234898747,
+  "2": 0.2964100256918042,
+  "3": 0.0952231766914138,
+  "4": 0.023815351434174077,
+  "5": 0.007681992075050824,
+  "6": 0.0023581641654880064
+ },
+ "mean_concurrent_kernels_when_busy": 1.6088352394531085,
+ "static_warp_fill_upper_bound_time_avg": 0.9176680222169348,
+ "per_tile_chain": {
+  "tiles": 80,
+  "life_ms": 128.7949586125,
+  "exec_ms": 36.3551476875,
+  "queued_ms": 73.5288172125,
+  "host_gap_ms": 18.910993712499998,
+  "host_gap_share_of_life": 0.14683023245806315,
+  "queued_share_of_life": 0.5708982556819097,
+  "exec_share_of_life": 0.28227151186002714
+ },
+ "api_per_tile": {
+  "cuMemcpyDtoHAsync_v2": {
+   "calls": 25.32,
+   "ms": 106.00682064999992
+  },
+  "cuLaunchKernel": {
+   "calls": 100.17,
+   "ms": 12.164433549999925
+  },
+  "cuMemAlloc_v2": {
+   "calls": 3.47,
+   "ms": 8.701155429999998
+  },
+  "cuMemsetD8Async": {
+   "calls": 26.31,
+   "ms": 3.77061652
+  },
+  "cuStreamSynchronize": {
+   "calls": 26.34,
+   "ms": 2.2128600799999973
+  },
+  "cuMemcpyHtoDAsync_v2": {
+   "calls": 10.02,
+   "ms": 0.8065796399999994
+  },
+  "cuCtxSetCurrent": {
+   "calls": 1.01,
+   "ms": 0.10715199999999997
+  },
+  "cuModuleLoadData": {
+   "calls": 0.01,
+   "ms": 0.01779101
+  },
+  "cuStreamCreate": {
+   "calls": 0.06,
+   "ms": 0.00200747
+  }
+ },
+ "transfers_total": {
+  "h2d": {
+   "count": 1002,
+   "bytes": 13275864,
+   "gpu_ms": 1.709227999999987
+  },
+  "d2h": {
+   "count": 2532,
+   "bytes": 267923428,
+   "gpu_ms": 26.15852100000007
+  }
+ },
+ "stage_kernel_ms_all_tiles": {
+  "setup": 21.601,
+  "sieve": 1276.506,
+  "resieve": 2131.674,
+  "certificate": 148.484
+ },
+ "kernels": [
+  {
+   "kernel": "walk",
+   "launches": 690,
+   "gpu_ms": 1787.306,
+   "share": 0.4995,
+   "median_us": 1271.32,
+   "max_us": 8178.7,
+   "median_grid_blocks": 41487.0,
+   "block_threads": 128,
+   "registers_per_thread": 32,
+   "shared_bytes": 0,
+   "local_bytes_per_thread": 0,
+   "theoretical_occupancy": 1.0,
+   "median_wave_fill": 1.0,
+   "stage_ms": {
+    "resieve": 1787.306
+   }
+  },
+  {
+   "kernel": "bucket_walk",
+   "launches": 800,
+   "gpu_ms": 705.792,
+   "share": 0.1972,
+   "median_us": 655.46,
+   "max_us": 5565.57,
+   "median_grid_blocks": 1442.5,
+   "block_threads": 128,
+   "registers_per_thread": 40,
+   "shared_bytes": 0,
+   "local_bytes_per_thread": 0,
+   "theoretical_occupancy": 1.0,
+   "median_wave_fill": 0.939,
+   "stage_ms": {
+    "sieve": 705.792
+   }
+  },
+  {
+   "kernel": "row_pre_mark",
+   "launches": 200,
+   "gpu_ms": 547.377,
+   "share": 0.153,
+   "median_us": 3171.63,
+   "max_us": 4925.07,
+   "median_grid_blocks": 16384.0,
+   "block_threads": 512,
+   "registers_per_thread": 56,
+   "shared_bytes": 32768,
+   "local_bytes_per_thread": 0,
+   "theoretical_occupancy": 0.667,
+   "median_wave_fill": 1.0,
+   "stage_ms": {
+    "sieve": 547.377
+   }
+  },
+  {
+   "kernel": "walk_fk",
+   "launches": 324,
+   "gpu_ms": 234.959,
+   "share": 0.0657,
+   "median_us": 629.78,
+   "max_us": 2984.92,
+   "median_grid_blocks": 184542.5,
+   "block_threads": 128,
+   "registers_per_thread": 34,
+   "shared_bytes": 0,
+   "local_bytes_per_thread": 0,
+   "theoretical_occupancy": 1.0,
+   "median_wave_fill": 1.0,
+   "stage_ms": {
+    "resieve": 234.959
+   }
+  },
+  {
+   "kernel": "cof_coop",
+   "launches": 100,
+   "gpu_ms": 112.211,
+   "share": 0.0314,
+   "median_us": 1081.34,
+   "max_us": 2014.71,
+   "median_grid_blocks": 876.5,
+   "block_threads": 896,
+   "registers_per_thread": 72,
+   "shared_bytes": 1056,
+   "local_bytes_per_thread": 0,
+   "theoretical_occupancy": 0.583,
+   "median_wave_fill": 1.0,
+   "stage_ms": {
+    "certificate": 112.211
+   }
+  },
+  {
+   "kernel": "wide_strip_csr",
+   "launches": 200,
+   "gpu_ms": 43.208,
+   "share": 0.0121,
+   "median_us": 156.79,
+   "max_us": 1298.34,
+   "median_grid_blocks": 367.0,
+   "block_threads": 128,
+   "registers_per_thread": 32,
+   "shared_bytes": 0,
+   "local_bytes_per_thread": 0,
+   "theoretical_occupancy": 1.0,
+   "median_wave_fill": 0.239,
+   "stage_ms": {
+    "resieve": 43.208
+   }
+  },
+  {
+   "kernel": "wide_pack",
+   "launches": 100,
+   "gpu_ms": 21.623,
+   "share": 0.006,
+   "median_us": 188.84,
+   "max_us": 1324.58,
+   "median_grid_blocks": 367.0,
+   "block_threads": 128,
+   "registers_per_thread": 48,
+   "shared_bytes": 0,
+   "local_bytes_per_thread": 0,
+   "theoretical_occupancy": 0.833,
+   "median_wave_fill": 0.287,
+   "stage_ms": {
+    "resieve": 21.623
+   }
+  },
+  {
+   "kernel": "make_entries",
+   "launches": 200,
+   "gpu_ms": 21.601,
+   "share": 0.006,
+   "median_us": 72.59,
+   "max_us": 420.36,
+   "median_grid_blocks": 3227.5,
+   "block_threads": 128,
+   "registers_per_thread": 38,
+   "shared_bytes": 0,
+   "local_bytes_per_thread": 0,
+   "theoretical_occupancy": 1.0,
+   "median_wave_fill": 1.0,
+   "stage_ms": {
+    "setup": 21.601
+   }
+  },
+  {
+   "kernel": "cof_quick",
+   "launches": 100,
+   "gpu_ms": 20.45,
+   "share": 0.0057,
+   "median_us": 154.17,
+   "max_us": 733.4,
+   "median_grid_blocks": 322.0,
+   "block_threads": 128,
+   "registers_per_thread": 43,
+   "shared_bytes": 0,
+   "local_bytes_per_thread": 0,
+   "theoretical_occupancy": 0.833,
+   "median_wave_fill": 0.252,
+   "stage_ms": {
+    "certificate": 20.45
+   }
+  },
+  {
+   "kernel": "scan_block32",
+   "launches": 1866,
+   "gpu_ms": 18.764,
+   "share": 0.0052,
+   "median_us": 2.14,
+   "max_us": 577.39,
+   "median_grid_blocks": 3.0,
+   "block_threads": 128,
+   "registers_per_thread": 16,
+   "shared_bytes": 512,
+   "local_bytes_per_thread": 0,
+   "theoretical_occupancy": 1.0,
+   "median_wave_fill": 0.002,
+   "stage_ms": {
+    "sieve": 11.842,
+    "resieve": 5.106,
+    "certificate": 1.816
+   }
+  },
+  {
+   "kernel": "slots_inplace",
+   "launches": 168,
+   "gpu_ms": 15.586,
+   "share": 0.0044,
+   "median_us": 63.63,
+   "max_us": 419.24,
+   "median_grid_blocks": 92.0,
+   "block_threads": 512,
+   "registers_per_thread": 24,
+   "shared_bytes": 32784,
+   "local_bytes_per_thread": 0,
+   "theoretical_occupancy": 1.0,
+   "median_wave_fill": 0.24,
+   "stage_ms": {
+    "resieve": 15.586
+   }
+  },
+  {
+   "kernel": "scan_add32",
+   "launches": 1234,
+   "gpu_ms": 7.583,
+   "share": 0.0021,
+   "median_us": 1.22,
+   "max_us": 152.32,
+   "median_grid_blocks": 100.0,
+   "block_threads": 128,
+   "registers_per_thread": 16,
+   "shared_bytes": 0,
+   "local_bytes_per_thread": 0,
+   "theoretical_occupancy": 1.0,
+   "median_wave_fill": 0.065,
+   "stage_ms": {
+    "sieve": 5.574,
+    "resieve": 1.426,
+    "certificate": 0.583
+   }
+  },
+  {
+   "kernel": "trial_hits",
+   "launches": 162,
+   "gpu_ms": 7.476,
+   "share": 0.0021,
+   "median_us": 24.21,
+   "max_us": 312.9,
+   "median_grid_blocks": 11760.5,
+   "block_threads": 128,
+   "registers_per_thread": 40,
+   "shared_bytes": 0,
+   "local_bytes_per_thread": 0,
+   "theoretical_occupancy": 1.0,
+   "median_wave_fill": 1.0,
+   "stage_ms": {
+    "resieve": 7.476
+   }
+  },
+  {
+   "kernel": "hit_compact",
+   "launches": 400,
+   "gpu_ms": 4.978,
+   "share": 0.0014,
+   "median_us": 6.4,
+   "max_us": 190.15,
+   "median_grid_blocks": 200.5,
+   "block_threads": 128,
+   "registers_per_thread": 26,
+   "shared_bytes": 0,
+   "local_bytes_per_thread": 0,
+   "theoretical_occupancy": 1.0,
+   "median_wave_fill": 0.131,
+   "stage_ms": {
+    "certificate": 4.978
+   }
+  },
+  {
+   "kernel": "bits_list",
+   "launches": 100,
+   "gpu_ms": 4.498,
+   "share": 0.0013,
+   "median_us": 33.14,
+   "max_us": 140.07,
+   "median_grid_blocks": 32768.0,
+   "block_threads": 128,
+   "registers_per_thread": 16,
+   "shared_bytes": 0,
+   "local_bytes_per_thread": 0,
+   "theoretical_occupancy": 1.0,
+   "median_wave_fill": 1.0,
+   "stage_ms": {
+    "resieve": 4.498
+   }
+  },
+  {
+   "kernel": "bit_counts",
+   "launches": 100,
+   "gpu_ms": 4.219,
+   "share": 0.0012,
+   "median_us": 35.11,
+   "max_us": 131.36,
+   "median_grid_blocks": 32769.0,
+   "block_threads": 128,
+   "registers_per_thread": 16,
+   "shared_bytes": 0,
+   "local_bytes_per_thread": 0,
+   "theoretical_occupancy": 1.0,
+   "median_wave_fill": 1.0,
+   "stage_ms": {
+    "sieve": 4.219
+   }
+  },
+  {
+   "kernel": "bucket_hits",
+   "launches": 102,
+   "gpu_ms": 2.863,
+   "share": 0.0008,
+   "median_us": 18.18,
+   "max_us": 128.16,
+   "median_grid_blocks": 4096.0,
+   "block_threads": 128,
+   "registers_per_thread": 22,
+   "shared_bytes": 0,
+   "local_bytes_per_thread": 0,
+   "theoretical_occupancy": 1.0,
+   "median_wave_fill": 1.0,
+   "stage_ms": {
+    "resieve": 2.863
+   }
+  },
+  {
+   "kernel": "coarse_bits",
+   "launches": 100,
+   "gpu_ms": 2.631,
+   "share": 0.0007,
+   "median_us": 27.31,
+   "max_us": 74.31,
+   "median_grid_blocks": 4096.0,
+   "block_threads": 128,
+   "registers_per_thread": 21,
+   "shared_bytes": 0,
+   "local_bytes_per_thread": 0,
+   "theoretical_occupancy": 1.0,
+   "median_wave_fill": 1.0,
+   "stage_ms": {
+    "resieve": 2.631
+   }
+  },
+  {
+   "kernel": "wide_filter",
+   "launches": 100,
+   "gpu_ms": 2.115,
+   "share": 0.0006,
+   "median_us": 8.91,
+   "max_us": 255.34,
+   "median_grid_blocks": 367.0,
+   "block_threads": 128,
+   "registers_per_thread": 16,
+   "shared_bytes": 0,
+   "local_bytes_per_thread": 0,
+   "theoretical_occupancy": 1.0,
+   "median_wave_fill": 0.239,
+   "stage_ms": {
+    "resieve": 2.115
+   }
+  },
+  {
+   "kernel": "scan_block64",
+   "launches": 502,
+   "gpu_ms": 2.093,
+   "share": 0.0006,
+   "median_us": 2.05,
+   "max_us": 80.13,
+   "median_grid_blocks": 2.0,
+   "block_threads": 128,
+   "registers_per_thread": 16,
+   "shared_bytes": 1024,
+   "local_bytes_per_thread": 0,
+   "theoretical_occupancy": 1.0,
+   "median_wave_fill": 0.001,
+   "stage_ms": {
+    "certificate": 2.093
+   }
+  },
+  {
+   "kernel": "wide_output",
+   "launches": 100,
+   "gpu_ms": 1.745,
+   "share": 0.0005,
+   "median_us": 12.93,
+   "max_us": 92.74,
+   "median_grid_blocks": 367.0,
+   "block_threads": 128,
+   "registers_per_thread": 24,
+   "shared_bytes": 0,
+   "local_bytes_per_thread": 0,
+   "theoretical_occupancy": 1.0,
+   "median_wave_fill": 0.239,
+   "stage_ms": {
+    "resieve": 1.745
+   }
+  },
+  {
+   "kernel": "exact_side_list",
+   "launches": 100,
+   "gpu_ms": 1.702,
+   "share": 0.0005,
+   "median_us": 11.44,
+   "max_us": 81.89,
+   "median_grid_blocks": 492.5,
+   "block_threads": 128,
+   "registers_per_thread": 40,
+   "shared_bytes": 0,
+   "local_bytes_per_thread": 0,
+   "theoretical_occupancy": 1.0,
+   "median_wave_fill": 0.321,
+   "stage_ms": {
+    "sieve": 1.702
+   }
+  },
+  {
+   "kernel": "cof_wide_skip",
+   "launches": 400,
+   "gpu_ms": 1.578,
+   "share": 0.0004,
+   "median_us": 1.47,
+   "max_us": 55.14,
+   "median_grid_blocks": 322.0,
+   "block_threads": 128,
+   "registers_per_thread": 16,
+   "shared_bytes": 0,
+   "local_bytes_per_thread": 0,
+   "theoretical_occupancy": 1.0,
+   "median_wave_fill": 0.21,
+   "stage_ms": {
+    "certificate": 1.578
+   }
+  },
+  {
+   "kernel": "hit_sizes",
+   "launches": 400,
+   "gpu_ms": 1.519,
+   "share": 0.0004,
+   "median_us": 1.66,
+   "max_us": 102.11,
+   "median_grid_blocks": 200.5,
+   "block_threads": 128,
+   "registers_per_thread": 16,
+   "shared_bytes": 0,
+   "local_bytes_per_thread": 0,
+   "theoretical_occupancy": 1.0,
+   "median_wave_fill": 0.131,
+   "stage_ms": {
+    "certificate": 1.519
+   }
+  },
+  {
+   "kernel": "cof_wide_select",
+   "launches": 400,
+   "gpu_ms": 1.012,
+   "share": 0.0003,
+   "median_us": 1.28,
+   "max_us": 25.44,
+   "median_grid_blocks": 161.5,
+   "block_threads": 128,
+   "registers_per_thread": 16,
+   "shared_bytes": 0,
+   "local_bytes_per_thread": 0,
+   "theoretical_occupancy": 1.0,
+   "median_wave_fill": 0.105,
+   "stage_ms": {
+    "certificate": 1.012
+   }
+  },
+  {
+   "kernel": "scan_add64",
+   "launches": 302,
+   "gpu_ms": 0.642,
+   "share": 0.0002,
+   "median_us": 1.12,
+   "max_us": 54.02,
+   "median_grid_blocks": 74.0,
+   "block_threads": 128,
+   "registers_per_thread": 16,
+   "shared_bytes": 0,
+   "local_bytes_per_thread": 0,
+   "theoretical_occupancy": 1.0,
+   "median_wave_fill": 0.048,
+   "stage_ms": {
+    "certificate": 0.642
+   }
+  },
+  {
+   "kernel": "queue_csr",
+   "launches": 167,
+   "gpu_ms": 0.566,
+   "share": 0.0002,
+   "median_us": 2.08,
+   "max_us": 39.49,
+   "median_grid_blocks": 1,
+   "block_threads": 128,
+   "registers_per_thread": 16,
+   "shared_bytes": 0,
+   "local_bytes_per_thread": 0,
+   "theoretical_occupancy": 1.0,
+   "median_wave_fill": 0.001,
+   "stage_ms": {
+    "resieve": 0.566
+   }
+  },
+  {
+   "kernel": "csr_fits",
+   "launches": 200,
+   "gpu_ms": 0.565,
+   "share": 0.0002,
+   "median_us": 1.2,
+   "max_us": 24.61,
+   "median_grid_blocks": 367.0,
+   "block_threads": 128,
+   "registers_per_thread": 16,
+   "shared_bytes": 0,
+   "local_bytes_per_thread": 0,
+   "theoretical_occupancy": 1.0,
+   "median_wave_fill": 0.239,
+   "stage_ms": {
+    "resieve": 0.565
+   }
+  },
+  {
+   "kernel": "cof_finish",
+   "launches": 100,
+   "gpu_ms": 0.558,
+   "share": 0.0002,
+   "median_us": 3.15,
+   "max_us": 62.3,
+   "median_grid_blocks": 322.0,
+   "block_threads": 128,
+   "registers_per_thread": 16,
+   "shared_bytes": 0,
+   "local_bytes_per_thread": 0,
+   "theoretical_occupancy": 1.0,
+   "median_wave_fill": 0.21,
+   "stage_ms": {
+    "certificate": 0.558
+   }
+  },
+  {
+   "kernel": "cof_select",
+   "launches": 100,
+   "gpu_ms": 0.398,
+   "share": 0.0001,
+   "median_us": 1.54,
+   "max_us": 44.64,
+   "median_grid_blocks": 322.0,
+   "block_threads": 128,
+   "registers_per_thread": 16,
+   "shared_bytes": 0,
+   "local_bytes_per_thread": 0,
+   "theoretical_occupancy": 1.0,
+   "median_wave_fill": 0.21,
+   "stage_ms": {
+    "certificate": 0.398
+   }
+  },
+  {
+   "kernel": "cof_wide_quick",
+   "launches": 100,
+   "gpu_ms": 0.327,
+   "share": 0.0001,
+   "median_us": 1.39,
+   "max_us": 18.91,
+   "median_grid_blocks": 322.0,
+   "block_threads": 128,
+   "registers_per_thread": 60,
+   "shared_bytes": 0,
+   "local_bytes_per_thread": 0,
+   "theoretical_occupancy": 0.667,
+   "median_wave_fill": 0.314,
+   "stage_ms": {
+    "certificate": 0.327
+   }
+  },
+  {
+   "kernel": "cof_keep",
+   "launches": 100,
+   "gpu_ms": 0.319,
+   "share": 0.0001,
+   "median_us": 1.15,
+   "max_us": 32.42,
+   "median_grid_blocks": 161.5,
+   "block_threads": 128,
+   "registers_per_thread": 16,
+   "shared_bytes": 0,
+   "local_bytes_per_thread": 0,
+   "theoretical_occupancy": 1.0,
+   "median_wave_fill": 0.105,
+   "stage_ms": {
+    "certificate": 0.319
+   }
+  }
+ ]
+}

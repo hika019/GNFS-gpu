@@ -43,7 +43,7 @@
 | 1 | 16K幅でfused無効 | 順5bで対応（PRのマージ待ち。DRAM bytesは未計測） | `gpu.cpp:85` `w*4<=48*1024` |
 | 2 | 厳密ノルム二次評価 | 未解決 | `wnorm` の d(d+1) 回乗算 |
 | 3 | 内部同期・D2H | 未解決・**統合→#25** | `Dev::get` が毎回 `cuStreamSynchronize` |
-| 4 | resieve重複走査 | 順5cで対応（side 0はsieveのbucketを再利用しroot walk 0、溢れた組だけ再処理、denseは格子の行合同式。dedup・reciprocalは測定して不採用。大領域のexact auditは実行不能） | `resieve_side`・`dense_rows`（`gpu.cpp`/`wide_device.cuh`） |
+| 4 | resieve重複走査 | 順5cで対応（side 0はsieveのbucketを再利用しroot walk 0、溢れた組だけ再処理、denseは格子の行合同式でkernel時間はS3 −14%・16K −50%、S3のwallは有意差なし。(a,b)合同式・候補行sparse intersection・batch remainder tree・FBのreciprocal・dedupは試作または測定して不採用。実サイズタイルのexact auditは600秒で完了せず、見積もり約2.4時間） | `resieve_side`・`dense_rows`（`gpu.cpp`/`wide_device.cuh`） |
 | 5 | ECM共通計算 | 未解決 | — |
 | 6 | 64bit補因子の片側短絡 | 未解決 | — |
 | 7 | FB格子変換の再利用 | 未解決・#16と共同設計 | `build_entries` がタイル毎 |
@@ -363,3 +363,24 @@ graph TD
   Closeするかは所有者の判断（全領域のauditを条件に含めるかどうか）。
 
 証跡: `validation/step5c/README.md`の「追補」。
+
+### 順5cの追補2（2026-12-03 JST）
+
+- 最終コード7b032bfのまま、#4の受入条件を測定で確かめ直した（コードは変更していない）。テストはBazelのcacheを使わず、
+  CPU CIの16件、`//:nvrtc_smoke`、`//:gnfs`のbuild、GPUの`//:advanced_gpu`・`//:gpu_e2e`・`//:fused_gpu`を最終コードで実行した（結果は`validation/step5c/README.md`の追補2）。
+- dense判定のコスト（nsys、100タイル窓、masterと比較）: kernel時間はS3で13.49→11.63 ms（−14%、dense_prepと残りのtrial_hitsを含む）、
+  16Kで81.90→40.73 ms（−50%）。ncuでは1候補・1根あたりの命令が約198→約64に下がり、side 1のdense kernelは−39%、side 0は−56%。
+  side 1の判定の数は673→1,124（16Kは1,227→2,039）に増えており、判定数の削減ではなく1回あたりのコストの削減である。
+- end-to-endは、masterとの交互A/B（各7回）でS3は7.141→6.999秒（0.980、p=0.29、範囲が重なり有意差なし）、16Kは6.128→5.200秒
+  （0.849、p=0.012）。dense判定だけを切り分けた同じバイナリのA/B（各7回）でもS3は差なし（6.455→6.745秒、p=0.15）、16Kは5.322→5.174秒
+  （−2.8%）。S3ではdense判定がGPU busyの約4%にすぎず、end-to-endの改善は確認できなかった。
+- issueの代案: 行合同式を採用。(a,b)合同式、候補行のsparse intersection（dense判定の約53倍遅い）、batch remainder tree（試し割りの約1.5倍遅い）、
+  FBのreciprocal表（stripのDRAM readが約2.2倍、S3で+11%遅い、VRAM +50 MiB）は試作して測定し、不採用にした。各方式の正確さの条件
+  （根集合の完全性、projective・素数冪・special-q）はREADMEに記した。
+- 実サイズのS3タイル（B=6M、8192×4096）の`--exact-audit`は600秒の枠で完了せず（RSS 185 MB、CPU 11,702秒）、同じ幾何の8行からの見積もりは約2.4時間。
+  GPUはほぼ使わないCPU律速の処理で、完走させるコマンドをREADMEに残した。16Kの1タイル（1.34億点）の`--audit`は362.8秒で完走し、
+  282件の関係式がmasterの参照shardと一致した。
+- 判定: #4は、全方式の測定、候補ごとの指標、等価性（S3・16K・128 bit fixture）、kernel単位のコスト削減を満たす。未達は、実サイズタイルのexact audit
+  の完走と、S3のend-to-end wallの改善（確認できず）。Closeするかは所有者の判断。
+
+証跡: `validation/step5c/README.md`の「追補2」。
