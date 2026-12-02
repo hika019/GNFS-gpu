@@ -84,6 +84,9 @@ HD inline SparseRows sparse_rows(Entry e,Tile t){U m=e.step,a=mul(e.slope,e.rowc
 HD inline U sparse_prefix(SparseRows s,V n){return floor_sum(n,s.m,s.a,s.b+s.m)-floor_sum(n,s.m,s.a,s.b+s.m-s.w);}
 // Select the row containing the k-th hit, given k < sparse_prefix(s,s.h).
 HD inline V sparse_select(SparseRows s,U k,V lo){V hi=s.h;while(lo<hi){V mid=lo+(hi-lo)/2;if(sparse_prefix(s,mid+1)>k)hi=mid;else lo=mid+1;}return lo;}
+// Hits of a row inside the column segment [x0,x1), first relative to x0. Fused
+// sieving splits rows wider than its shared-memory budget into such segments.
+HD inline Row row_segment(Row r,V x0,V x1){if(!r.count||r.first>=x1)return {0,1,0};V k0=r.first>=x0?0:(x0-r.first+r.step-1)/r.step,k1=(x1-r.first+r.step-1)/r.step;if(k1>r.count)k1=r.count;if(k0>=k1)return {0,1,0};return {r.first+k0*r.step-x0,r.step,k1-k0};}
 HD inline bool hit(Entry e,Tile t,V pos){Row r=row(e,t,pos/t.w);V x=pos%t.w;return r.count&&x>=r.first&&(x-r.first)%r.step==0;}
 HD inline bool times(I a,I b,I &r){U x=mag(a),y=mag(b);if(y&&x>U(INT64_MAX)/y)return false;r=a*b;return true;}
 HD inline bool plus(I a,I b,I &r){if((b>0&&a>INT64_MAX-b)||(b<0&&a<INT64_MIN-b))return false;r=a+b;return true;}

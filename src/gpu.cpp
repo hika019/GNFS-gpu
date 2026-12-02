@@ -94,10 +94,15 @@ static constexpr V WALK_CHUNK=64,RESIEVE_SLOTS=64;
 static V env_v(const char* k,V d){auto v=std::getenv(k);return v&&*v?V(std::stoul(v)):d;}
 // The fused path wins for large rows; the measured 2048-wide RSA100 region
 // did not benefit and stays on the legacy path unless explicitly forced.
-static bool fused_enabled(Tile t){return U(t.w)*4<=48*1024&&!std::getenv("GNFS_NO_GATHER")&&env_v("GNFS_FUSED_SIEVE",t.w>=4096);}
+static bool fused_enabled(Tile t){return !std::getenv("GNFS_NO_GATHER")&&env_v("GNFS_FUSED_SIEVE",t.w>=4096);}
+// Fused rows wider than 48 KB of shared 32-bit scores are scored in 8192-column
+// segments (one block each); the logical tile, positions and gates are unchanged.
+static V segment_shift(Tile t){V b=env_v("GNFS_FUSED_SEGMENT_BITS",0);return b?std::min<V>(b,31):U(t.w)*4<=48*1024?31:13;}
 static V coop_max(){static V c=env_v("GNFS_COOP_MAX",512);return c;} // warp-per-entry below this modulus
 // Resieve (modes 1-3) uses FK above this modulus; below it the row walk is as fast.
-static V fk_min(Tile t){static V f=env_v("GNFS_FK_MIN",0);return f?f:V(std::min<U>(U(t.w)*128,UINT32_MAX));} // measured on RSA-129, w=8192: 1M is the joint optimum of score + resieve
+// RSA-129: w*128 was the joint optimum of the legacy score and resieve; with the
+// warp-aggregated fused bucket walk it moved to about w*32 (w=8192 and 16384).
+static V fk_min(Tile t){static V f=env_v("GNFS_FK_MIN",0);return f?f:V(std::min<U>(U(t.w)*(fused_enabled(t)?32:128),UINT32_MAX));}
 static SideEntries build_entries(int side,Tile t,const std::vector<FBRoot>& base,const std::vector<FBRoot>& extra,Dev<V>& error){
  auto& r=resident()[size_t(side)];std::lock_guard<std::mutex> resident_lock(resident_mutex());
  // A replacement waits for every stream (other tiles may still read the old base), and
@@ -148,30 +153,39 @@ static void score_side(const SideEntries& s,Tile t,CUdeviceptr score){
  Dev<V> rg(ranges.size());rg.upload(ranges.data());
  driver().launch_shared("row_sieve",t.h,256,t.w*4,s.es->p,rg.p,V(ranges.size()/3),t,buckets.p,bcount.p,cap,score);
  if(driver().profile){auto& p=driver().profile_time["score_side"];p.first+=std::chrono::duration<double>(std::chrono::steady_clock::now()-t0).count();p.second++;}}
-// All sparse hits are bucketed, so a row can finish both scoring and the
+// All sparse hits are bucketed, so a row segment can finish both scoring and the
 // conservative norm test without a global per-point score array. Proven side 1
-// marks gate side 0's bucket writes and norm work. Overflow reruns the old path.
+// marks gate side 0's bucket writes and norm work. Full buckets spill into a bounded
+// pool; only an exhausted pool, rare list or candidate list reruns the old path.
 static bool fused_mark(Tile t,WideSpec sp,const std::array<SideEntries,2>& ent,CUdeviceptr co,CUdeviceptr signs,CUdeviceptr dc,CUdeviceptr fc,U margin,int shift0,int shift1,int coeff_shift0,int coeff_shift1,CUdeviceptr bits,CUdeviceptr error){
  if(!fused_enabled(t))return false;
  V n=t.w*t.h,nw=V((U(n)+31)/32),capacity=env_v("GNFS_FUSED_LIST_CAP",std::max<V>(n/16,1024));
  capacity=std::max<V>(1,std::min(capacity,n));
+ V shift=segment_shift(t),seg=V(std::min<U>(t.w,U(1)<<shift)),nseg=V((U(t.w)+seg-1)/seg),keys=t.h*nseg,nch=(t.h+63)/64;
  static const V max_threads=[](){int m=0;auto& d=driver();d.check(d.cuFuncGetAttribute(&m,0,d.function("row_pre_mark")),"row_pre_mark max threads");return V(m);}();
  V threads=std::max<V>(32,std::min(env_v("GNFS_FUSED_THREADS",512),max_threads)/32*32);
- Dev<V> gate(nw),positions(capacity),scores(capacity),count(1);gate.zero();
+ V scap=std::max<V>(1,env_v("GNFS_FUSED_SPILL_CAP",8*t.w)),rcap=256;
+ Dev<V> gate(nw),positions(capacity),scores(capacity);gate.zero();
  for(int side:{1,0}){
   const auto& e=ent[side];
   double fraction=side?1.0:0.125;
-  V cap=std::max<V>(1,V(std::min<double>(t.w,double(t.w)*e.bucket_density*fraction*1.25+256)));
-  cap=std::min<V>(t.w,std::max<V>(1,env_v("GNFS_FUSED_BUCKET_CAP",cap)));
-  Dev<V> buckets(size_t(t.h)*cap),bcount(t.h),overflow(1);bcount.zero();overflow.zero();count.zero();
-  CUdeviceptr mask=side?0:gate.p;std::vector<V> ranges;
+  V cap=std::max<V>(1,V(std::min<double>(seg,double(seg)*e.bucket_density*fraction*1.25+256)));
+  cap=std::min<V>(seg,std::max<V>(1,env_v("GNFS_FUSED_BUCKET_CAP",cap)));
+  V ngroups=0;for(auto g:e.groups)ngroups+=g.lo!=g.hi&&!g.dense&&g.fk;
+  Dev<V> buckets(size_t(keys)*cap),bcount(keys),spill(2*size_t(scap)),state(3+ngroups),rare(size_t(rcap)*ngroups);bcount.zero();state.zero();
+  CUdeviceptr mask=side?0:gate.p;std::vector<V> ranges;V fkg=0;
+  auto walk=[&](CUdeviceptr es,V ne,int kind,U tasks,CUdeviceptr list,CUdeviceptr nlist){for(U base=0;base<tasks;){U amount=std::min<U>(tasks-base,U(1)<<24);K(bucket_walk,amount,es,ne,t,base,amount,kind,mask,buckets.p,bcount.p,cap,nseg,shift,spill.p,scap,list,rcap,nlist,state.p);base+=amount;}};
   for(auto g:e.groups){if(g.lo==g.hi)continue;if(g.dense){ranges.push_back(g.lo);ranges.push_back(g.hi);ranges.push_back(g.cooperative);continue;}
-   V ne=g.hi-g.lo;U tasks=U(ne)*((t.h+63)/64);CUdeviceptr es=e.es->p+U(g.lo)*sizeof(Entry);
-   for(U base=0;base<tasks;){U amount=std::min<U>(tasks-base,U(1)<<24);K(bucket_walk,amount,es,ne,t,base,amount,g.fk,mask,buckets.p,bcount.p,cap,overflow.p);base+=amount;}}
+   V ne=g.hi-g.lo;CUdeviceptr es=e.es->p+U(g.lo)*sizeof(Entry);
+   if(!g.fk){walk(es,ne,0,U((ne+31)/32)*32*nch,0,0);continue;}
+   CUdeviceptr list=rare.p+U(fkg)*rcap*sizeof(V),nlist=state.p+U(3+fkg)*sizeof(V);fkg++;walk(es,ne,1,ne,list,nlist);walk(es,ne,2,U(rcap)*nch,list,nlist);}
   Dev<V> rg(ranges.size());rg.upload(ranges.data());V first=side?2:0,degree=side?sp.degree:1;
-  driver().launch_shared("row_pre_mark",t.h,threads,t.w*4,e.es->p,rg.p,V(ranges.size()/3),t,buckets.p,bcount.p,cap,mask,overflow.p,dc+U(first)*sizeof(double),fc+U(first)*sizeof(float),degree,e.bias,margin,side?shift1:shift0,side?coeff_shift1:coeff_shift0,positions.p,scores.p,count.p,capacity,side?gate.p:CUdeviceptr(0));
-  if(overflow.get(0)){driver().count("fused_bucket_fallback",1);return false;}
-  V amount=count.get(0);driver().count(side?"fused_side1_uncertain":"fused_side0_kept",amount);
+  driver().launch_shared("row_pre_mark",keys,threads,seg*4,e.es->p,rg.p,V(ranges.size()/3),t,nseg,shift,buckets.p,bcount.p,cap,spill.p,scap,mask,state.p,dc+U(first)*sizeof(double),fc+U(first)*sizeof(float),degree,e.bias,margin,side?shift1:shift0,side?coeff_shift1:coeff_shift0,positions.p,scores.p,capacity,side?gate.p:CUdeviceptr(0));
+  std::vector<V> st(3+ngroups);dtoh(st.data(),state.p,st.size()*sizeof(V));
+  if(driver().profile){std::vector<V> bc(keys);dtoh(bc.data(),bcount.p,bc.size()*sizeof(V));U records=0,stored=0,full=0;V most=0;for(V x:bc){records+=x;stored+=std::min(x,cap);full+=x>cap;most=std::max(most,x);}U rare_n=0;for(V g=0;g<ngroups;g++)rare_n+=st[3+g];
+   driver().count(side?"fused_bucket_records1":"fused_bucket_records0",records);driver().count(side?"fused_bucket_slots1":"fused_bucket_slots0",U(keys)*cap);driver().count(side?"fused_bucket_stored1":"fused_bucket_stored0",stored);driver().count(side?"fused_bucket_full_keys1":"fused_bucket_full_keys0",full);driver().count(side?"fused_spilled1":"fused_spilled0",st[1]);driver().count(side?"fused_rare1":"fused_rare0",rare_n);driver().count(side?"fused_bucket_max_fill1_permille_sum":"fused_bucket_max_fill0_permille_sum",U(most)*1000/cap);}
+  if(st[0]){driver().count("fused_bucket_fallback",1);return false;}
+  V amount=st[2];driver().count(side?"fused_side1_uncertain":"fused_side0_kept",amount);
   if(amount>capacity){driver().count("fused_list_fallback",1);return false;}
   K(exact_side_list,amount,amount,positions.p,scores.p,t,sp,co+U(first)*sp.limbs*sizeof(V),signs+U(first)*sizeof(V),degree,e.bias,margin,side==0,side?gate.p:bits,error);
  }
