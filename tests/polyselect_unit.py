@@ -66,7 +66,7 @@ class PolynomialTest(unittest.TestCase):
     def test_selected_polynomial_cache_detects_damage_and_wrong_job(self):
         import hashlib
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+            root = Path(temp).resolve()
             selected = root / 'candidate-0.poly'
             selected.write_text(PAIR)
             settings = dict(degree=3, width=64, height=16, q_min=0, lp=300)
@@ -83,7 +83,7 @@ class PolynomialTest(unittest.TestCase):
     def test_native_validation_can_reject_highest_scored_candidate(self):
         from types import SimpleNamespace
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+            root = Path(temp).resolve()
             seed, size_log = root / 'seed.poly', root / 'previous-size.log'
             seed.write_text(PAIR)
             size_log.write_text('')
@@ -113,7 +113,7 @@ class PolynomialTest(unittest.TestCase):
     def test_large_fresh_job_selects_before_gpu_bootstrap(self):
         n = str((1 << 256) + 17)
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+            root = Path(temp).resolve()
             selected = root / 'best.poly'
             selected.write_text(PAIR)
             settings = dict(degree=5, width=8192, height=4096, q_min=250000, lp=268435456, k=2, mfb0=128, mfb1=128)

@@ -3,6 +3,7 @@ import json
 import math
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,11 +17,14 @@ def main():
     n = 1000000016000000063
     with tempfile.TemporaryDirectory(prefix='msieve-e2e-') as temp:
         root = Path(temp)
-        # Replace PATH entirely: any attempted Docker launch fails even on a
-        # developer's machine with Docker installed. Binaries are runfiles.
-        empty_path = root / 'empty-path'
-        empty_path.mkdir()
-        env = dict(os.environ, PATH=str(empty_path))
+        # Hide Docker while retaining the interpreter needed by the POSIX
+        # Bazel launcher's /usr/bin/env python3 shebang. Binaries are runfiles.
+        runtime_path = root / 'runtime-path'
+        runtime_path.mkdir()
+        if os.name != 'nt':
+            (runtime_path / 'python3').symlink_to(Path(sys.executable).resolve())
+        env = dict(os.environ, PATH=str(runtime_path))
+        assert shutil.which('docker', path=env['PATH']) is None
         rels, work = root / 'rels', root / 'rels.work'
         poly = root / 'job.poly'
         settings = ['--B', '3000', '--lp', '60000', '--width', '256', '--height', '128',

@@ -22,6 +22,7 @@ from tools.tune import relation_stats
 from tools import gnfs as cli
 from tools import finish
 from tools import msieve
+from tools import tune
 
 
 class HandoffTest(unittest.TestCase):
@@ -71,7 +72,7 @@ class HandoffTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()
         self.rels = self.root / 'rels'
         self.rels.mkdir()
         self.work = self.root / 'work'
@@ -90,6 +91,12 @@ class HandoffTest(unittest.TestCase):
                       '# Total 2 reports [0s/r, 2r/sq]\n')
         self.shard = self.rels / 'tile-0.rels'
         self.shard.write_text(self.valid)
+
+    def test_tuning_script_help_outside_repository(self):
+        result = subprocess.run([sys.executable, str(Path(tune.__file__).resolve()), '--help'],
+                                cwd=self.root, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('--filter', result.stdout)
 
     @staticmethod
     def windows_lock_error(code):
