@@ -1,5 +1,6 @@
 """Fused side gates must preserve exact relations: bucket spill, row segments,
-rare (non-FK) entries and both overflow fallbacks."""
+rare (non-FK) entries and both overflow fallbacks. The resieve (side-0 bucket
+capture, inline slots, bounded queue and its count+emit fallback) must too."""
 import argparse
 import os
 import re
@@ -24,6 +25,8 @@ with tempfile.TemporaryDirectory(prefix='gnfs-fused-') as temp:
              (10763, -13, 2, [0, -pow(13 * pow(2, -1, 10763) % 10763, 2, 10763), 0, 1])]
     used = 0
     rare = 0
+    spill0 = 0
+    queue_boundary = 0
     for case, (n, y0, y1, c) in enumerate(pairs):
         poly = root / f'{case}.poly'
         poly.write_text(f'n: {n}\nY0: {y0}\nY1: {y1}\nskew: 1\n' +
@@ -39,8 +42,15 @@ with tempfile.TemporaryDirectory(prefix='gnfs-fused-') as temp:
                     ('rare', {'GNFS_FUSED_SIEVE': '1', 'GNFS_FK_MIN': '64'}),
                     ('rare-segments-spill', {'GNFS_FUSED_SIEVE': '1', 'GNFS_FK_MIN': '64', 'GNFS_FUSED_SEGMENT_BITS': '4', 'GNFS_FUSED_BUCKET_CAP': '1', 'GNFS_FUSED_SPILL_CAP': '100000'}),
                     ('bucket-overflow', {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_BUCKET_CAP': '1', 'GNFS_FUSED_SPILL_CAP': '1'}),
-                    ('list-overflow', {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_LIST_CAP': '1'})]
+                    ('list-overflow', {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_LIST_CAP': '1'}),
+                    # Resieve: walk instead of the side-0 capture, count+scan+emit, one inline
+                    # slot (almost every hit queued), and captured primes of spilled records.
+                    ('resieve-walk', {'GNFS_FUSED_SIEVE': '1', 'GNFS_RESIEVE_BUCKETS': '0'}),
+                    ('resieve-count', {'GNFS_FUSED_SIEVE': '1', 'GNFS_RESIEVE_SLOTS': '0'}),
+                    ('resieve-queue', {'GNFS_FUSED_SIEVE': '1', 'GNFS_RESIEVE_SLOTS': '1'}),
+                    ('resieve-spill', {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_BUCKET_CAP': '1', 'GNFS_FUSED_SPILL_CAP': '100000'})]
         expected = None
+        peak = 0
         for name, flags in variants:
             directory = root / f'{case}-{name}'
             cmd = [str(binary), str(n), '--poly-file', str(poly), '--B', '100', '--lp', '300',
@@ -55,6 +65,22 @@ with tempfile.TemporaryDirectory(prefix='gnfs-fused-') as temp:
                 expected = rows
             assert rows == expected, (case, name)
             counts = {k: int(v) for k, v in re.findall(r'profile count=(\w+) total=(\d+)', result.stderr)}
+            assert 'resieve_fallback' not in counts or name.startswith('queue-cap'), (name, counts)
+            if name == 'resieve-queue':
+                assert counts['resieve_queued0'] + counts['resieve_queued1'] > 0, counts
+                peak = max(counts['resieve_queue_peak0'], counts['resieve_queue_peak1'])
+                # The largest per-tile queue fits a queue of exactly that many pairs;
+                # one pair less sends that side to count+scan+emit.
+                if peak > 1:
+                    variants += [('queue-cap-exact', dict(flags, GNFS_RESIEVE_QUEUE_CAP=str(peak))),
+                                 ('queue-cap-short', dict(flags, GNFS_RESIEVE_QUEUE_CAP=str(peak - 1)))]
+            if name == 'queue-cap-exact':
+                assert 'resieve_fallback' not in counts, counts
+            if name == 'queue-cap-short':
+                assert counts.get('resieve_fallback', 0) > 0, counts
+                queue_boundary += 1
+            if name == 'resieve-spill':
+                spill0 += counts['fused_spilled0']
             if name not in ('legacy', 'bucket-overflow', 'list-overflow'):
                 assert counts.get('fused_tiles') == 3 and 'fused_bucket_fallback' not in counts, (name, counts)
             if name == 'fused':
@@ -70,6 +96,8 @@ with tempfile.TemporaryDirectory(prefix='gnfs-fused-') as temp:
         print(f'degree {len(c)-1}: fused, spill, segments, rare entries and both overflows match legacy per tile')
     assert used == len(pairs)
     assert rare > 0, 'no rare (non-FK) entry was exercised'
+    assert spill0 > 0, 'no spilled side-0 record was captured for the resieve'
+    assert queue_boundary > 0, 'the resieve queue boundary was not exercised'
     # Preserve the root modulo N while spanning FP32/FP64 coefficient limits.
     # Zero reports are valid here; --audit compares the entire candidate set
     # and residuals against independent integer CPU scoring/norm evaluation.
@@ -115,4 +143,4 @@ with tempfile.TemporaryDirectory(prefix='gnfs-fused-') as temp:
             if reference is None:
                 reference = rows
             assert rows == reference, label
-print('fused gates / exact norms / odd row widths / 16K segments / spill / rare / both overflow fallbacks OK')
+print('fused gates / exact norms / odd row widths / 16K segments / spill / rare / both overflow fallbacks / resieve queue OK')
