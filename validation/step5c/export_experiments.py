@@ -26,8 +26,8 @@ def certificates(directory):
     return digest.hexdigest()
 
 
-def distribution(counts, side):
-    hist = {int(k.split('_')[1]): v for k, v in counts.items() if k.startswith(f'rh{side}_')}
+def distribution(counts, side, prefix='rh'):
+    hist = {int(k.split('_')[1]): v for k, v in counts.items() if k.startswith(f'{prefix}{side}_')}
     total = sum(hist.values())
     if not total:
         return None
@@ -40,7 +40,8 @@ def distribution(counts, side):
     return {'candidates': total, 'mean': round(mean, 3), 'p95': p95, 'max': max(hist)}
 
 
-RESIEVE = ('walk', 'walk_fk', 'trial_hits', 'wide_strip_csr', 'slots_csr', 'queue_csr', 'bucket_hits', 'wide_pack', 'bits_list', 'coarse_bits')
+RESIEVE = ('walk', 'walk_fk', 'trial_hits', 'wide_strip_csr', 'slots_csr', 'queue_csr', 'bucket_hits', 'wide_pack', 'bits_list', 'coarse_bits',
+           'dense_hits', 'dense_rows', 'dense_prep', 'csr_fits', 'slots_inplace')
 out, rows, metrics = Path(sys.argv[1]), [], {}
 for run in sorted(Path(sys.argv[2]).iterdir()):
     bench = run / 'bench.json'
@@ -63,20 +64,35 @@ for run in sorted(Path(sys.argv[2]).iterdir()):
     row.update({'k:' + k: v for k, v in kernels.items()})
     row.update({'c:' + k: v for k, v in counts.items() if not k.startswith('rh')})
     rows.append(row)
-    if 'resieve_candidates0' in counts:
+    if 'resieve_candidates0' in counts and 'fused_tiles' in counts:
         m = {}
         for side in (0, 1):
             s = str(side)
             nc = counts['resieve_candidates' + s]
             hits = counts.get('hits' + s, 0)
             slots = counts.get('resieve_slot_total' + s, 0)
-            m['side' + s] = {'hits_per_candidate': distribution(counts, side), 'hits': hits,
+            tiles = [dict((k, int(v)) for k, v in re.findall(r'(\w+)=(\d+)', line)) for line in re.findall(r'profile resieve_tile (side=%d .*)' % side, log)]
+            def spread(values):
+                values = sorted(values)
+                return {'mean': round(sum(values) / len(values), 3), 'p95': round(values[min(len(values) - 1, int(0.95 * len(values)))], 3), 'max': round(values[-1], 3)} if values else None
+            per_tile = {'tiles': len(tiles),
+                        'sparse_roots_walked_per_candidate': spread([t['sparse_roots_walked'] / t['candidates'] for t in tiles if t['candidates']]),
+                        'lattice_points_enumerated_per_candidate': spread([t['lattice_points_enumerated'] / t['candidates'] for t in tiles if t['candidates']]),
+                        'bucket_records_scanned_per_candidate': spread([t['bucket_records_scanned'] / t['candidates'] for t in tiles if t['candidates']]),
+                        'dense_tests_per_candidate (trial primes + congruence roots, identical for every candidate)': spread([t['trial_primes'] + t['coordinate_roots'] for t in tiles]),
+                        'trial_primes_per_candidate': spread([t['trial_primes'] for t in tiles]), 'congruence_roots_per_candidate': spread([t['coordinate_roots'] for t in tiles])} if tiles else None
+            m['side' + s] = {'hits_per_candidate': distribution(counts, side), 'dense_hits_per_candidate (distinct dense primes)': distribution(counts, side, 'rd'),
+                             'sparse_hits_per_candidate (root walks landing on it)': distribution(counts, side, 'rs'), 'per_tile': per_tile,
+                             'csr_wide_tiles': counts.get('resieve_csr_wide' + s), 'live_bytes_sum': counts.get('resieve_live_bytes' + s), 'live_bytes_peak': counts.get('resieve_live_peak' + s),
+                             'master_layout_live_bytes_sum': counts.get('resieve_live_master_bytes' + s), 'master_layout_live_bytes_peak': counts.get('resieve_live_master_peak' + s), 'hits': hits,
                              'duplicate_hits': counts.get('resieve_dup' + s), 'duplicate_rate': round(counts.get('resieve_dup' + s, 0) / hits, 5) if hits else None,
                              'slot_fill_rate': round(counts.get('resieve_slot_used' + s, 0) / slots, 4) if slots else None,
                              'queued_pairs': counts.get('resieve_queued' + s), 'queue_peak_per_tile': counts.get('resieve_queue_peak' + s),
                              'csr_bytes_per_tile': round(counts.get('resieve_csr_bytes' + s, 0) / counts['fused_tiles'], 1) if counts.get('fused_tiles') else None,
                              'bucket_records_scanned_per_candidate': round(counts['fused_bucket_records0'] / nc, 3) if side == 0 and 'k:bucket_hits' in ''.join('k:' + k for k in kernels) else None}
         m['resieve_fallback'] = counts.get('resieve_fallback', 0)
+        m['resieve_fallback_kinds'] = {k: v for k, v in counts.items() if k.startswith('resieve_fallback_') or k == 'resieve_wide_fallback'}
+        m['inplace_blocks_peak'] = counts.get('resieve_inplace_blocks')
         m['tiles'] = counts.get('fused_tiles')
         m['candidates_per_tile'] = round(counts['marked'] / counts['fused_tiles'], 1) if counts.get('fused_tiles') else None
         metrics[run.name] = m

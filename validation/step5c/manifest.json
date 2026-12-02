@@ -39,8 +39,16 @@
   "gpu_inflight": "6 (default)"
  },
  "references": {
-  "s3": {"unique_relations": 64153, "unique_sha256": "6e739e248aa71cb673b98db914c94c9d1b614bc25289d1fb4dd1c278984c9400", "certificate_sha256": "b7f0b2224c038864244e74cabd9667af11aa9fe8261f12584df53cca0f12931d"},
-  "k16": {"unique_relations": 89485, "unique_sha256": "43ac025888d910e5b295aef802d3f137d78142924938f04043adbe8a4f9861b3", "certificate_sha256": "f7c29295dd01b90897dec28fe9b86374b7dbb961c06747eda9076261a447b1f3"},
+  "s3": {
+   "unique_relations": 64153,
+   "unique_sha256": "6e739e248aa71cb673b98db914c94c9d1b614bc25289d1fb4dd1c278984c9400",
+   "certificate_sha256": "b7f0b2224c038864244e74cabd9667af11aa9fe8261f12584df53cca0f12931d"
+  },
+  "k16": {
+   "unique_relations": 89485,
+   "unique_sha256": "43ac025888d910e5b295aef802d3f137d78142924938f04043adbe8a4f9861b3",
+   "certificate_sha256": "f7c29295dd01b90897dec28fe9b86374b7dbb961c06747eda9076261a447b1f3"
+  },
   "wide128_expected_relation": "2,1:8000000b,80000407,800007d1,4000e58bb:25"
  },
  "nsys": {
@@ -55,5 +63,19 @@
  },
  "interruption": "The owner paused the work at about 21:24 JST; the in-flight GPU test run (gpu-time.csv row test-gpu-all, rc=3) was killed and rerun in full (test-gpu-all-rerun). No benchmark was in flight.",
  "os": "Windows-11-10.0.26300-SP0",
- "gpu": "NVIDIA GeForce RTX 4090, driver 617.42, WDDM"
+ "gpu": "NVIDIA GeForce RTX 4090, driver 617.42, WDDM",
+ "redo_binary": {
+  "source_commit": "7d502d7 (In-place CSR, 32-bit offsets, chunks, dense rows)",
+  "sha256": "1685e5a0722d4571fd373d268e6066fde4f9f94522da896035de5f4240ac78ab",
+  "note": "bazel build //:gnfs_native at 7d502d7 reproduces this SHA-256 (staged as out/step5c/c7 and final2)"
+ },
+ "redo_intermediate_binaries": {
+  "c1": "4e7694e4b55795be2df9af4331110b6f31a845e3334f2647157de7bbee9f4a5a (single-block in-place, (a,b) congruence)",
+  "c2": "cb362dacc4899a86981d263ed20d159d539bc1d7cea6058b2f4dfc8128b5691e (multi-block in-place with an unordered counter: WRONG certificates in S3, fixed in c3)",
+  "c3": "2e1e0a116923e4dbbc73143f53a9dac07f901d0887245ee82352f39e58b7570a (ordered in-place; row congruence with host-side A,B)",
+  "c5": "aef02452407c17b950ab4fad4237cf64a78668acdf6132ba83c4cd58a234c0e6 (row congruence default, host-side A,B)",
+  "c6": "6bca770bdec234a55021a0b78d2f4de4a05eabf39a8cce98933445b389ed0b9a (device-side A,B without per-prime grouping: duplicate hits)",
+  "diag4": "0b61d561870a7274d9957eabf2259a05dc3bf7dd876269d9d4e34f777bf9424a (strip with a second 64-bit division per prime)"
+ },
+ "interruption_redo": "The owner paused the redo once; the first full S3 --all run (gpu-time.csv all-s3-full, rc=1, 229.8 s) was killed and rerun from scratch (all-s3-full-rerun)."
 }

@@ -1,4 +1,1674 @@
 {
+ "c1-prof-s3short": {
+  "side0": {
+   "hits_per_candidate": {
+    "candidates": 1601095,
+    "mean": 4.473,
+    "p95": 7,
+    "max": 13
+   },
+   "dense_hits_per_candidate (distinct dense primes)": {
+    "candidates": 1601095,
+    "mean": 2.84,
+    "p95": 5,
+    "max": 12
+   },
+   "sparse_hits_per_candidate (root walks landing on it)": {
+    "candidates": 1601095,
+    "mean": 1.633,
+    "p95": 3,
+    "max": 9
+   },
+   "per_tile": {
+    "tiles": 220,
+    "sparse_roots_walked_per_candidate": {
+     "mean": 0.0,
+     "p95": 0.0,
+     "max": 0.0
+    },
+    "lattice_points_enumerated_per_candidate": {
+     "mean": 0.0,
+     "p95": 0.0,
+     "max": 0.0
+    },
+    "bucket_records_scanned_per_candidate": {
+     "mean": 4.738,
+     "p95": 5.627,
+     "max": 6.146
+    },
+    "dense_tests_per_candidate (trial primes + congruence roots, identical for every candidate)": {
+     "mean": 1028.0,
+     "p95": 1028,
+     "max": 1028
+    },
+    "trial_primes_per_candidate": {
+     "mean": 1028.0,
+     "p95": 1028,
+     "max": 1028
+    },
+    "congruence_roots_per_candidate": {
+     "mean": 0.0,
+     "p95": 0,
+     "max": 0
+    }
+   },
+   "csr_wide_tiles": 0,
+   "live_bytes_sum": 128092336,
+   "live_bytes_peak": 2333940,
+   "master_layout_live_bytes_sum": 464147276,
+   "master_layout_live_bytes_peak": 8450204,
+   "hits": 7161479,
+   "duplicate_hits": 10409,
+   "duplicate_rate": 0.00145,
+   "slot_fill_rate": 0.2796,
+   "queued_pairs": 0,
+   "queue_peak_per_tile": 0,
+   "csr_bytes_per_tile": 159323.5,
+   "bucket_records_scanned_per_candidate": 4.227
+  },
+  "side1": {
+   "hits_per_candidate": {
+    "candidates": 1601095,
+    "mean": 10.431,
+    "p95": 13,
+    "max": 22
+   },
+   "dense_hits_per_candidate (distinct dense primes)": {
+    "candidates": 1601095,
+    "mean": 7.137,
+    "p95": 10,
+    "max": 18
+   },
+   "sparse_hits_per_candidate (root walks landing on it)": {
+    "candidates": 1601095,
+    "mean": 3.294,
+    "p95": 5,
+    "max": 14
+   },
+   "per_tile": {
+    "tiles": 220,
+    "sparse_roots_walked_per_candidate": {
+     "mean": 115.648,
+     "p95": 295.414,
+     "max": 419.055
+    },
+    "lattice_points_enumerated_per_candidate": {
+     "mean": 5252.046,
+     "p95": 13412.103,
+     "max": 19027.152
+    },
+    "bucket_records_scanned_per_candidate": {
+     "mean": 0.0,
+     "p95": 0.0,
+     "max": 0.0
+    },
+    "dense_tests_per_candidate (trial primes + congruence roots, identical for every candidate)": {
+     "mean": 673.0,
+     "p95": 673,
+     "max": 673
+    },
+    "trial_primes_per_candidate": {
+     "mean": 673.0,
+     "p95": 673,
+     "max": 673
+    },
+    "congruence_roots_per_candidate": {
+     "mean": 0.0,
+     "p95": 0,
+     "max": 0
+    }
+   },
+   "csr_wide_tiles": 0,
+   "live_bytes_sum": 236970316,
+   "live_bytes_peak": 4317788,
+   "master_layout_live_bytes_sum": 543764248,
+   "master_layout_live_bytes_peak": 9839676,
+   "hits": 16701613,
+   "duplicate_hits": 34795,
+   "duplicate_rate": 0.00208,
+   "slot_fill_rate": 0.6519,
+   "queued_pairs": 652,
+   "queue_peak_per_tile": 10,
+   "csr_bytes_per_tile": 332780.5,
+   "bucket_records_scanned_per_candidate": null
+  },
+  "resieve_fallback": 0,
+  "resieve_fallback_kinds": {},
+  "inplace_blocks_peak": null,
+  "tiles": 220,
+  "candidates_per_tile": 7277.7
+ },
+ "c1coord-prof-s3short": {
+  "side0": {
+   "hits_per_candidate": {
+    "candidates": 1601095,
+    "mean": 4.473,
+    "p95": 7,
+    "max": 13
+   },
+   "dense_hits_per_candidate (distinct dense primes)": {
+    "candidates": 1601095,
+    "mean": 2.84,
+    "p95": 5,
+    "max": 12
+   },
+   "sparse_hits_per_candidate (root walks landing on it)": {
+    "candidates": 1601095,
+    "mean": 1.633,
+    "p95": 3,
+    "max": 9
+   },
+   "per_tile": {
+    "tiles": 220,
+    "sparse_roots_walked_per_candidate": {
+     "mean": 0.0,
+     "p95": 0.0,
+     "max": 0.0
+    },
+    "lattice_points_enumerated_per_candidate": {
+     "mean": 0.0,
+     "p95": 0.0,
+     "max": 0.0
+    },
+    "bucket_records_scanned_per_candidate": {
+     "mean": 4.738,
+     "p95": 5.627,
+     "max": 6.146
+    },
+    "dense_tests_per_candidate (trial primes + congruence roots, identical for every candidate)": {
+     "mean": 1028.0,
+     "p95": 1028,
+     "max": 1028
+    },
+    "trial_primes_per_candidate": {
+     "mean": 0.0,
+     "p95": 0,
+     "max": 0
+    },
+    "congruence_roots_per_candidate": {
+     "mean": 1028.0,
+     "p95": 1028,
+     "max": 1028
+    }
+   },
+   "csr_wide_tiles": 0,
+   "live_bytes_sum": 128092336,
+   "live_bytes_peak": 2333940,
+   "master_layout_live_bytes_sum": 464147276,
+   "master_layout_live_bytes_peak": 8450204,
+   "hits": 7161479,
+   "duplicate_hits": 10409,
+   "duplicate_rate": 0.00145,
+   "slot_fill_rate": 0.2796,
+   "queued_pairs": 0,
+   "queue_peak_per_tile": 0,
+   "csr_bytes_per_tile": 159323.5,
+   "bucket_records_scanned_per_candidate": 4.227
+  },
+  "side1": {
+   "hits_per_candidate": {
+    "candidates": 1601095,
+    "mean": 10.431,
+    "p95": 13,
+    "max": 22
+   },
+   "dense_hits_per_candidate (distinct dense primes)": {
+    "candidates": 1601095,
+    "mean": 7.137,
+    "p95": 10,
+    "max": 18
+   },
+   "sparse_hits_per_candidate (root walks landing on it)": {
+    "candidates": 1601095,
+    "mean": 3.294,
+    "p95": 5,
+    "max": 14
+   },
+   "per_tile": {
+    "tiles": 220,
+    "sparse_roots_walked_per_candidate": {
+     "mean": 115.648,
+     "p95": 295.414,
+     "max": 419.055
+    },
+    "lattice_points_enumerated_per_candidate": {
+     "mean": 5252.046,
+     "p95": 13412.103,
+     "max": 19027.152
+    },
+    "bucket_records_scanned_per_candidate": {
+     "mean": 0.0,
+     "p95": 0.0,
+     "max": 0.0
+    },
+    "dense_tests_per_candidate (trial primes + congruence roots, identical for every candidate)": {
+     "mean": 1124.0,
+     "p95": 1124,
+     "max": 1124
+    },
+    "trial_primes_per_candidate": {
+     "mean": 1.0,
+     "p95": 1,
+     "max": 1
+    },
+    "congruence_roots_per_candidate": {
+     "mean": 1123.0,
+     "p95": 1123,
+     "max": 1123
+    }
+   },
+   "csr_wide_tiles": 0,
+   "live_bytes_sum": 236970316,
+   "live_bytes_peak": 4317788,
+   "master_layout_live_bytes_sum": 543764248,
+   "master_layout_live_bytes_peak": 9839676,
+   "hits": 16701613,
+   "duplicate_hits": 34795,
+   "duplicate_rate": 0.00208,
+   "slot_fill_rate": 0.6519,
+   "queued_pairs": 652,
+   "queue_peak_per_tile": 10,
+   "csr_bytes_per_tile": 332780.5,
+   "bucket_records_scanned_per_candidate": null
+  },
+  "resieve_fallback": 0,
+  "resieve_fallback_kinds": {},
+  "inplace_blocks_peak": null,
+  "tiles": 220,
+  "candidates_per_tile": 7277.7
+ },
+ "c2ab-prof-s3short": {
+  "side0": {
+   "hits_per_candidate": {
+    "candidates": 1601095,
+    "mean": 4.473,
+    "p95": 7,
+    "max": 13
+   },
+   "dense_hits_per_candidate (distinct dense primes)": {
+    "candidates": 1601095,
+    "mean": 2.84,
+    "p95": 5,
+    "max": 12
+   },
+   "sparse_hits_per_candidate (root walks landing on it)": {
+    "candidates": 1601095,
+    "mean": 1.633,
+    "p95": 3,
+    "max": 9
+   },
+   "per_tile": {
+    "tiles": 220,
+    "sparse_roots_walked_per_candidate": {
+     "mean": 0.0,
+     "p95": 0.0,
+     "max": 0.0
+    },
+    "lattice_points_enumerated_per_candidate": {
+     "mean": 0.0,
+     "p95": 0.0,
+     "max": 0.0
+    },
+    "bucket_records_scanned_per_candidate": {
+     "mean": 4.738,
+     "p95": 5.627,
+     "max": 6.146
+    },
+    "dense_tests_per_candidate (trial primes + congruence roots, identical for every candidate)": {
+     "mean": 1028.0,
+     "p95": 1028,
+     "max": 1028
+    },
+    "trial_primes_per_candidate": {
+     "mean": 0.0,
+     "p95": 0,
+     "max": 0
+    },
+    "congruence_roots_per_candidate": {
+     "mean": 1028.0,
+     "p95": 1028,
+     "max": 1028
+    }
+   },
+   "csr_wide_tiles": 0,
+   "live_bytes_sum": 128092336,
+   "live_bytes_peak": 2333940,
+   "master_layout_live_bytes_sum": 464147276,
+   "master_layout_live_bytes_peak": 8450204,
+   "hits": 7161479,
+   "duplicate_hits": 10409,
+   "duplicate_rate": 0.00145,
+   "slot_fill_rate": 0.2796,
+   "queued_pairs": 0,
+   "queue_peak_per_tile": 0,
+   "csr_bytes_per_tile": 159323.5,
+   "bucket_records_scanned_per_candidate": 4.227
+  },
+  "side1": {
+   "hits_per_candidate": {
+    "candidates": 1601095,
+    "mean": 10.431,
+    "p95": 13,
+    "max": 22
+   },
+   "dense_hits_per_candidate (distinct dense primes)": {
+    "candidates": 1601095,
+    "mean": 7.137,
+    "p95": 10,
+    "max": 18
+   },
+   "sparse_hits_per_candidate (root walks landing on it)": {
+    "candidates": 1601095,
+    "mean": 3.294,
+    "p95": 5,
+    "max": 14
+   },
+   "per_tile": {
+    "tiles": 220,
+    "sparse_roots_walked_per_candidate": {
+     "mean": 115.648,
+     "p95": 295.414,
+     "max": 419.055
+    },
+    "lattice_points_enumerated_per_candidate": {
+     "mean": 5252.046,
+     "p95": 13412.103,
+     "max": 19027.152
+    },
+    "bucket_records_scanned_per_candidate": {
+     "mean": 0.0,
+     "p95": 0.0,
+     "max": 0.0
+    },
+    "dense_tests_per_candidate (trial primes + congruence roots, identical for every candidate)": {
+     "mean": 1124.0,
+     "p95": 1124,
+     "max": 1124
+    },
+    "trial_primes_per_candidate": {
+     "mean": 1.0,
+     "p95": 1,
+     "max": 1
+    },
+    "congruence_roots_per_candidate": {
+     "mean": 1123.0,
+     "p95": 1123,
+     "max": 1123
+    }
+   },
+   "csr_wide_tiles": 0,
+   "live_bytes_sum": 236970316,
+   "live_bytes_peak": 4317788,
+   "master_layout_live_bytes_sum": 543764248,
+   "master_layout_live_bytes_peak": 9839676,
+   "hits": 16701613,
+   "duplicate_hits": 34816,
+   "duplicate_rate": 0.00208,
+   "slot_fill_rate": 0.6519,
+   "queued_pairs": 652,
+   "queue_peak_per_tile": 10,
+   "csr_bytes_per_tile": 332780.5,
+   "bucket_records_scanned_per_candidate": null
+  },
+  "resieve_fallback": 0,
+  "resieve_fallback_kinds": {},
+  "inplace_blocks_peak": null,
+  "tiles": 220,
+  "candidates_per_tile": 7277.7
+ },
+ "c2row-prof-s3short": {
+  "side0": {
+   "hits_per_candidate": {
+    "candidates": 1601095,
+    "mean": 4.473,
+    "p95": 7,
+    "max": 13
+   },
+   "dense_hits_per_candidate (distinct dense primes)": {
+    "candidates": 1601095,
+    "mean": 2.84,
+    "p95": 5,
+    "max": 12
+   },
+   "sparse_hits_per_candidate (root walks landing on it)": {
+    "candidates": 1601095,
+    "mean": 1.633,
+    "p95": 3,
+    "max": 9
+   },
+   "per_tile": {
+    "tiles": 220,
+    "sparse_roots_walked_per_candidate": {
+     "mean": 0.0,
+     "p95": 0.0,
+     "max": 0.0
+    },
+    "lattice_points_enumerated_per_candidate": {
+     "mean": 0.0,
+     "p95": 0.0,
+     "max": 0.0
+    },
+    "bucket_records_scanned_per_candidate": {
+     "mean": 4.738,
+     "p95": 5.627,
+     "max": 6.146
+    },
+    "dense_tests_per_candidate (trial primes + congruence roots, identical for every candidate)": {
+     "mean": 1028.0,
+     "p95": 1028,
+     "max": 1028
+    },
+    "trial_primes_per_candidate": {
+     "mean": 2.0,
+     "p95": 5,
+     "max": 5
+    },
+    "congruence_roots_per_candidate": {
+     "mean": 1026.0,
+     "p95": 1028,
+     "max": 1028
+    }
+   },
+   "csr_wide_tiles": 0,
+   "live_bytes_sum": 128092336,
+   "live_bytes_peak": 2333940,
+   "master_layout_live_bytes_sum": 464147276,
+   "master_layout_live_bytes_peak": 8450204,
+   "hits": 7161479,
+   "duplicate_hits": 10409,
+   "duplicate_rate": 0.00145,
+   "slot_fill_rate": 0.2796,
+   "queued_pairs": 0,
+   "queue_peak_per_tile": 0,
+   "csr_bytes_per_tile": 159323.5,
+   "bucket_records_scanned_per_candidate": 4.227
+  },
+  "side1": {
+   "hits_per_candidate": {
+    "candidates": 1601095,
+    "mean": 10.431,
+    "p95": 13,
+    "max": 22
+   },
+   "dense_hits_per_candidate (distinct dense primes)": {
+    "candidates": 1601095,
+    "mean": 7.137,
+    "p95": 10,
+    "max": 18
+   },
+   "sparse_hits_per_candidate (root walks landing on it)": {
+    "candidates": 1601095,
+    "mean": 3.295,
+    "p95": 5,
+    "max": 14
+   },
+   "per_tile": {
+    "tiles": 220,
+    "sparse_roots_walked_per_candidate": {
+     "mean": 115.648,
+     "p95": 295.414,
+     "max": 419.055
+    },
+    "lattice_points_enumerated_per_candidate": {
+     "mean": 5252.046,
+     "p95": 13412.103,
+     "max": 19027.152
+    },
+    "bucket_records_scanned_per_candidate": {
+     "mean": 0.0,
+     "p95": 0.0,
+     "max": 0.0
+    },
+    "dense_tests_per_candidate (trial primes + congruence roots, identical for every candidate)": {
+     "mean": 1118.145,
+     "p95": 1122,
+     "max": 1122
+    },
+    "trial_primes_per_candidate": {
+     "mean": 4.818,
+     "p95": 7,
+     "max": 8
+    },
+    "congruence_roots_per_candidate": {
+     "mean": 1113.327,
+     "p95": 1118,
+     "max": 1119
+    }
+   },
+   "csr_wide_tiles": 0,
+   "live_bytes_sum": 236970316,
+   "live_bytes_peak": 4317788,
+   "master_layout_live_bytes_sum": 543764248,
+   "master_layout_live_bytes_peak": 9839676,
+   "hits": 16701613,
+   "duplicate_hits": 34951,
+   "duplicate_rate": 0.00209,
+   "slot_fill_rate": 0.6519,
+   "queued_pairs": 652,
+   "queue_peak_per_tile": 10,
+   "csr_bytes_per_tile": 332780.5,
+   "bucket_records_scanned_per_candidate": null
+  },
+  "resieve_fallback": 0,
+  "resieve_fallback_kinds": {},
+  "inplace_blocks_peak": null,
+  "tiles": 220,
+  "candidates_per_tile": 7277.7
+ },
+ "c2t-prof-s3short": {
+  "side0": {
+   "hits_per_candidate": {
+    "candidates": 1601095,
+    "mean": 4.473,
+    "p95": 7,
+    "max": 13
+   },
+   "dense_hits_per_candidate (distinct dense primes)": {
+    "candidates": 1601095,
+    "mean": 2.84,
+    "p95": 5,
+    "max": 12
+   },
+   "sparse_hits_per_candidate (root walks landing on it)": {
+    "candidates": 1601095,
+    "mean": 1.633,
+    "p95": 3,
+    "max": 9
+   },
+   "per_tile": {
+    "tiles": 220,
+    "sparse_roots_walked_per_candidate": {
+     "mean": 0.0,
+     "p95": 0.0,
+     "max": 0.0
+    },
+    "lattice_points_enumerated_per_candidate": {
+     "mean": 0.0,
+     "p95": 0.0,
+     "max": 0.0
+    },
+    "bucket_records_scanned_per_candidate": {
+     "mean": 4.738,
+     "p95": 5.627,
+     "max": 6.146
+    },
+    "dense_tests_per_candidate (trial primes + congruence roots, identical for every candidate)": {
+     "mean": 1028.0,
+     "p95": 1028,
+     "max": 1028
+    },
+    "trial_primes_per_candidate": {
+     "mean": 1028.0,
+     "p95": 1028,
+     "max": 1028
+    },
+    "congruence_roots_per_candidate": {
+     "mean": 0.0,
+     "p95": 0,
+     "max": 0
+    }
+   },
+   "csr_wide_tiles": 0,
+   "live_bytes_sum": 128092336,
+   "live_bytes_peak": 2333940,
+   "master_layout_live_bytes_sum": 464147276,
+   "master_layout_live_bytes_peak": 8450204,
+   "hits": 7161479,
+   "duplicate_hits": 10409,
+   "duplicate_rate": 0.00145,
+   "slot_fill_rate": 0.2796,
+   "queued_pairs": 0,
+   "queue_peak_per_tile": 0,
+   "csr_bytes_per_tile": 159323.5,
+   "bucket_records_scanned_per_candidate": 4.227
+  },
+  "side1": {
+   "hits_per_candidate": {
+    "candidates": 1601095,
+    "mean": 10.431,
+    "p95": 13,
+    "max": 22
+   },
+   "dense_hits_per_candidate (distinct dense primes)": {
+    "candidates": 1601095,
+    "mean": 7.137,
+    "p95": 10,
+    "max": 18
+   },
+   "sparse_hits_per_candidate (root walks landing on it)": {
+    "candidates": 1601095,
+    "mean": 3.294,
+    "p95": 5,
+    "max": 14
+   },
+   "per_tile": {
+    "tiles": 220,
+    "sparse_roots_walked_per_candidate": {
+     "mean": 115.648,
+     "p95": 295.414,
+     "max": 419.055
+    },
+    "lattice_points_enumerated_per_candidate": {
+     "mean": 5252.046,
+     "p95": 13412.103,
+     "max": 19027.152
+    },
+    "bucket_records_scanned_per_candidate": {
+     "mean": 0.0,
+     "p95": 0.0,
+     "max": 0.0
+    },
+    "dense_tests_per_candidate (trial primes + congruence roots, identical for every candidate)": {
+     "mean": 673.0,
+     "p95": 673,
+     "max": 673
+    },
+    "trial_primes_per_candidate": {
+     "mean": 673.0,
+     "p95": 673,
+     "max": 673
+    },
+    "congruence_roots_per_candidate": {
+     "mean": 0.0,
+     "p95": 0,
+     "max": 0
+    }
+   },
+   "csr_wide_tiles": 0,
+   "live_bytes_sum": 236970316,
+   "live_bytes_peak": 4317788,
+   "master_layout_live_bytes_sum": 543764248,
+   "master_layout_live_bytes_peak": 9839676,
+   "hits": 16701613,
+   "duplicate_hits": 34795,
+   "duplicate_rate": 0.00208,
+   "slot_fill_rate": 0.6519,
+   "queued_pairs": 652,
+   "queue_peak_per_tile": 10,
+   "csr_bytes_per_tile": 332780.5,
+   "bucket_records_scanned_per_candidate": null
+  },
+  "resieve_fallback": 0,
+  "resieve_fallback_kinds": {},
+  "inplace_blocks_peak": null,
+  "tiles": 220,
+  "candidates_per_tile": 7277.7
+ },
+ "c3ab-prof-s3short": {
+  "side0": {
+   "hits_per_candidate": {
+    "candidates": 1601095,
+    "mean": 4.473,
+    "p95": 7,
+    "max": 13
+   },
+   "dense_hits_per_candidate (distinct dense primes)": {
+    "candidates": 1601095,
+    "mean": 2.84,
+    "p95": 5,
+    "max": 12
+   },
+   "sparse_hits_per_candidate (root walks landing on it)": {
+    "candidates": 1601095,
+    "mean": 1.633,
+    "p95": 3,
+    "max": 9
+   },
+   "per_tile": {
+    "tiles": 220,
+    "sparse_roots_walked_per_candidate": {
+     "mean": 0.0,
+     "p95": 0.0,
+     "max": 0.0
+    },
+    "lattice_points_enumerated_per_candidate": {
+     "mean": 0.0,
+     "p95": 0.0,
+     "max": 0.0
+    },
+    "bucket_records_scanned_per_candidate": {
+     "mean": 4.738,
+     "p95": 5.627,
+     "max": 6.146
+    },
+    "dense_tests_per_candidate (trial primes + congruence roots, identical for every candidate)": {
+     "mean": 1028.0,
+     "p95": 1028,
+     "max": 1028
+    },
+    "trial_primes_per_candidate": {
+     "mean": 0.0,
+     "p95": 0,
+     "max": 0
+    },
+    "congruence_roots_per_candidate": {
+     "mean": 1028.0,
+     "p95": 1028,
+     "max": 1028
+    }
+   },
+   "csr_wide_tiles": 0,
+   "live_bytes_sum": 128092336,
+   "live_bytes_peak": 2333940,
+   "master_layout_live_bytes_sum": 464147276,
+   "master_layout_live_bytes_peak": 8450204,
+   "hits": 7161479,
+   "duplicate_hits": 10409,
+   "duplicate_rate": 0.00145,
+   "slot_fill_rate": 0.2796,
+   "queued_pairs": 0,
+   "queue_peak_per_tile": 0,
+   "csr_bytes_per_tile": 159323.5,
+   "bucket_records_scanned_per_candidate": 4.227
+  },
+  "side1": {
+   "hits_per_candidate": {
+    "candidates": 1601095,
+    "mean": 10.431,
+    "p95": 13,
+    "max": 22
+   },
+   "dense_hits_per_candidate (distinct dense primes)": {
+    "candidates": 1601095,
+    "mean": 7.137,
+    "p95": 10,
+    "max": 18
+   },
+   "sparse_hits_per_candidate (root walks landing on it)": {
+    "candidates": 1601095,
+    "mean": 3.294,
+    "p95": 5,
+    "max": 14
+   },
+   "per_tile": {
+    "tiles": 220,
+    "sparse_roots_walked_per_candidate": {
+     "mean": 115.648,
+     "p95": 295.414,
+     "max": 419.055
+    },
+    "lattice_points_enumerated_per_candidate": {
+     "mean": 5252.046,
+     "p95": 13412.103,
+     "max": 19027.152
+    },
+    "bucket_records_scanned_per_candidate": {
+     "mean": 0.0,
+     "p95": 0.0,
+     "max": 0.0
+    },
+    "dense_tests_per_candidate (trial primes + congruence roots, identical for every candidate)": {
+     "mean": 1124.0,
+     "p95": 1124,
+     "max": 1124
+    },
+    "trial_primes_per_candidate": {
+     "mean": 1.0,
+     "p95": 1,
+     "max": 1
+    },
+    "congruence_roots_per_candidate": {
+     "mean": 1123.0,
+     "p95": 1123,
+     "max": 1123
+    }
+   },
+   "csr_wide_tiles": 0,
+   "live_bytes_sum": 236970316,
+   "live_bytes_peak": 4317788,
+   "master_layout_live_bytes_sum": 543764248,
+   "master_layout_live_bytes_peak": 9839676,
+   "hits": 16701613,
+   "duplicate_hits": 34795,
+   "duplicate_rate": 0.00208,
+   "slot_fill_rate": 0.6519,
+   "queued_pairs": 652,
+   "queue_peak_per_tile": 10,
+   "csr_bytes_per_tile": 332780.5,
+   "bucket_records_scanned_per_candidate": null
+  },
+  "resieve_fallback": 0,
+  "resieve_fallback_kinds": {},
+  "inplace_blocks_peak": null,
+  "tiles": 220,
+  "candidates_per_tile": 7277.7
+ },
+ "c3row-prof-s3short": {
+  "side0": {
+   "hits_per_candidate": {
+    "candidates": 1601095,
+    "mean": 4.473,
+    "p95": 7,
+    "max": 13
+   },
+   "dense_hits_per_candidate (distinct dense primes)": {
+    "candidates": 1601095,
+    "mean": 2.84,
+    "p95": 5,
+    "max": 12
+   },
+   "sparse_hits_per_candidate (root walks landing on it)": {
+    "candidates": 1601095,
+    "mean": 1.633,
+    "p95": 3,
+    "max": 9
+   },
+   "per_tile": {
+    "tiles": 220,
+    "sparse_roots_walked_per_candidate": {
+     "mean": 0.0,
+     "p95": 0.0,
+     "max": 0.0
+    },
+    "lattice_points_enumerated_per_candidate": {
+     "mean": 0.0,
+     "p95": 0.0,
+     "max": 0.0
+    },
+    "bucket_records_scanned_per_candidate": {
+     "mean": 4.738,
+     "p95": 5.627,
+     "max": 6.146
+    },
+    "dense_tests_per_candidate (trial primes + congruence roots, identical for every candidate)": {
+     "mean": 1028.0,
+     "p95": 1028,
+     "max": 1028
+    },
+    "trial_primes_per_candidate": {
+     "mean": 2.0,
+     "p95": 5,
+     "max": 5
+    },
+    "congruence_roots_per_candidate": {
+     "mean": 1026.0,
+     "p95": 1028,
+     "max": 1028
+    }
+   },
+   "csr_wide_tiles": 0,
+   "live_bytes_sum": 128092336,
+   "live_bytes_peak": 2333940,
+   "master_layout_live_bytes_sum": 464147276,
+   "master_layout_live_bytes_peak": 8450204,
+   "hits": 7161479,
+   "duplicate_hits": 10409,
+   "duplicate_rate": 0.00145,
+   "slot_fill_rate": 0.2796,
+   "queued_pairs": 0,
+   "queue_peak_per_tile": 0,
+   "csr_bytes_per_tile": 159323.5,
+   "bucket_records_scanned_per_candidate": 4.227
+  },
+  "side1": {
+   "hits_per_candidate": {
+    "candidates": 1601095,
+    "mean": 10.431,
+    "p95": 13,
+    "max": 22
+   },
+   "dense_hits_per_candidate (distinct dense primes)": {
+    "candidates": 1601095,
+    "mean": 7.137,
+    "p95": 10,
+    "max": 18
+   },
+   "sparse_hits_per_candidate (root walks landing on it)": {
+    "candidates": 1601095,
+    "mean": 3.294,
+    "p95": 5,
+    "max": 14
+   },
+   "per_tile": {
+    "tiles": 220,
+    "sparse_roots_walked_per_candidate": {
+     "mean": 115.648,
+     "p95": 295.414,
+     "max": 419.055
+    },
+    "lattice_points_enumerated_per_candidate": {
+     "mean": 5252.046,
+     "p95": 13412.103,
+     "max": 19027.152
+    },
+    "bucket_records_scanned_per_candidate": {
+     "mean": 0.0,
+     "p95": 0.0,
+     "max": 0.0
+    },
+    "dense_tests_per_candidate (trial primes + congruence roots, identical for every candidate)": {
+     "mean": 1118.145,
+     "p95": 1122,
+     "max": 1122
+    },
+    "trial_primes_per_candidate": {
+     "mean": 4.818,
+     "p95": 7,
+     "max": 8
+    },
+    "congruence_roots_per_candidate": {
+     "mean": 1113.327,
+     "p95": 1118,
+     "max": 1119
+    }
+   },
+   "csr_wide_tiles": 0,
+   "live_bytes_sum": 236970316,
+   "live_bytes_peak": 4317788,
+   "master_layout_live_bytes_sum": 543764248,
+   "master_layout_live_bytes_peak": 9839676,
+   "hits": 16701613,
+   "duplicate_hits": 34795,
+   "duplicate_rate": 0.00208,
+   "slot_fill_rate": 0.6519,
+   "queued_pairs": 652,
+   "queue_peak_per_tile": 10,
+   "csr_bytes_per_tile": 332780.5,
+   "bucket_records_scanned_per_candidate": null
+  },
+  "resieve_fallback": 0,
+  "resieve_fallback_kinds": {},
+  "inplace_blocks_peak": null,
+  "tiles": 220,
+  "candidates_per_tile": 7277.7
+ },
+ "c3t-prof-s3short": {
+  "side0": {
+   "hits_per_candidate": {
+    "candidates": 1601095,
+    "mean": 4.473,
+    "p95": 7,
+    "max": 13
+   },
+   "dense_hits_per_candidate (distinct dense primes)": {
+    "candidates": 1601095,
+    "mean": 2.84,
+    "p95": 5,
+    "max": 12
+   },
+   "sparse_hits_per_candidate (root walks landing on it)": {
+    "candidates": 1601095,
+    "mean": 1.633,
+    "p95": 3,
+    "max": 9
+   },
+   "per_tile": {
+    "tiles": 220,
+    "sparse_roots_walked_per_candidate": {
+     "mean": 0.0,
+     "p95": 0.0,
+     "max": 0.0
+    },
+    "lattice_points_enumerated_per_candidate": {
+     "mean": 0.0,
+     "p95": 0.0,
+     "max": 0.0
+    },
+    "bucket_records_scanned_per_candidate": {
+     "mean": 4.738,
+     "p95": 5.627,
+     "max": 6.146
+    },
+    "dense_tests_per_candidate (trial primes + congruence roots, identical for every candidate)": {
+     "mean": 1028.0,
+     "p95": 1028,
+     "max": 1028
+    },
+    "trial_primes_per_candidate": {
+     "mean": 1028.0,
+     "p95": 1028,
+     "max": 1028
+    },
+    "congruence_roots_per_candidate": {
+     "mean": 0.0,
+     "p95": 0,
+     "max": 0
+    }
+   },
+   "csr_wide_tiles": 0,
+   "live_bytes_sum": 128092336,
+   "live_bytes_peak": 2333940,
+   "master_layout_live_bytes_sum": 464147276,
+   "master_layout_live_bytes_peak": 8450204,
+   "hits": 7161479,
+   "duplicate_hits": 10409,
+   "duplicate_rate": 0.00145,
+   "slot_fill_rate": 0.2796,
+   "queued_pairs": 0,
+   "queue_peak_per_tile": 0,
+   "csr_bytes_per_tile": 159323.5,
+   "bucket_records_scanned_per_candidate": 4.227
+  },
+  "side1": {
+   "hits_per_candidate": {
+    "candidates": 1601095,
+    "mean": 10.431,
+    "p95": 13,
+    "max": 22
+   },
+   "dense_hits_per_candidate (distinct dense primes)": {
+    "candidates": 1601095,
+    "mean": 7.137,
+    "p95": 10,
+    "max": 18
+   },
+   "sparse_hits_per_candidate (root walks landing on it)": {
+    "candidates": 1601095,
+    "mean": 3.294,
+    "p95": 5,
+    "max": 14
+   },
+   "per_tile": {
+    "tiles": 220,
+    "sparse_roots_walked_per_candidate": {
+     "mean": 115.648,
+     "p95": 295.414,
+     "max": 419.055
+    },
+    "lattice_points_enumerated_per_candidate": {
+     "mean": 5252.046,
+     "p95": 13412.103,
+     "max": 19027.152
+    },
+    "bucket_records_scanned_per_candidate": {
+     "mean": 0.0,
+     "p95": 0.0,
+     "max": 0.0
+    },
+    "dense_tests_per_candidate (trial primes + congruence roots, identical for every candidate)": {
+     "mean": 673.0,
+     "p95": 673,
+     "max": 673
+    },
+    "trial_primes_per_candidate": {
+     "mean": 673.0,
+     "p95": 673,
+     "max": 673
+    },
+    "congruence_roots_per_candidate": {
+     "mean": 0.0,
+     "p95": 0,
+     "max": 0
+    }
+   },
+   "csr_wide_tiles": 0,
+   "live_bytes_sum": 236970316,
+   "live_bytes_peak": 4317788,
+   "master_layout_live_bytes_sum": 543764248,
+   "master_layout_live_bytes_peak": 9839676,
+   "hits": 16701613,
+   "duplicate_hits": 34795,
+   "duplicate_rate": 0.00208,
+   "slot_fill_rate": 0.6519,
+   "queued_pairs": 652,
+   "queue_peak_per_tile": 10,
+   "csr_bytes_per_tile": 332780.5,
+   "bucket_records_scanned_per_candidate": null
+  },
+  "resieve_fallback": 0,
+  "resieve_fallback_kinds": {},
+  "inplace_blocks_peak": null,
+  "tiles": 220,
+  "candidates_per_tile": 7277.7
+ },
+ "c6-prof-s3short": {
+  "side0": {
+   "hits_per_candidate": {
+    "candidates": 1601095,
+    "mean": 4.473,
+    "p95": 7,
+    "max": 13
+   },
+   "dense_hits_per_candidate (distinct dense primes)": {
+    "candidates": 1601095,
+    "mean": 2.84,
+    "p95": 5,
+    "max": 12
+   },
+   "sparse_hits_per_candidate (root walks landing on it)": {
+    "candidates": 1601095,
+    "mean": 1.633,
+    "p95": 3,
+    "max": 9
+   },
+   "per_tile": {
+    "tiles": 220,
+    "sparse_roots_walked_per_candidate": {
+     "mean": 0.0,
+     "p95": 0.0,
+     "max": 0.0
+    },
+    "lattice_points_enumerated_per_candidate": {
+     "mean": 0.0,
+     "p95": 0.0,
+     "max": 0.0
+    },
+    "bucket_records_scanned_per_candidate": {
+     "mean": 4.738,
+     "p95": 5.627,
+     "max": 6.146
+    },
+    "dense_tests_per_candidate (trial primes + congruence roots, identical for every candidate)": {
+     "mean": 1028.0,
+     "p95": 1028,
+     "max": 1028
+    },
+    "trial_primes_per_candidate": {
+     "mean": 0.0,
+     "p95": 0,
+     "max": 0
+    },
+    "congruence_roots_per_candidate": {
+     "mean": 1028.0,
+     "p95": 1028,
+     "max": 1028
+    }
+   },
+   "csr_wide_tiles": 0,
+   "live_bytes_sum": 128092336,
+   "live_bytes_peak": 2333940,
+   "master_layout_live_bytes_sum": 464147276,
+   "master_layout_live_bytes_peak": 8450204,
+   "hits": 7161479,
+   "duplicate_hits": 10409,
+   "duplicate_rate": 0.00145,
+   "slot_fill_rate": 0.2796,
+   "queued_pairs": 0,
+   "queue_peak_per_tile": 0,
+   "csr_bytes_per_tile": 159323.5,
+   "bucket_records_scanned_per_candidate": 4.227
+  },
+  "side1": {
+   "hits_per_candidate": {
+    "candidates": 1601095,
+    "mean": 11.317,
+    "p95": 15,
+    "max": 23
+   },
+   "dense_hits_per_candidate (distinct dense primes)": {
+    "candidates": 1601095,
+    "mean": 7.137,
+    "p95": 10,
+    "max": 18
+   },
+   "sparse_hits_per_candidate (root walks landing on it)": {
+    "candidates": 1601095,
+    "mean": 4.179,
+    "p95": 6,
+    "max": 15
+   },
+   "per_tile": {
+    "tiles": 220,
+    "sparse_roots_walked_per_candidate": {
+     "mean": 115.648,
+     "p95": 295.414,
+     "max": 419.055
+    },
+    "lattice_points_enumerated_per_candidate": {
+     "mean": 5252.046,
+     "p95": 13412.103,
+     "max": 19027.152
+    },
+    "bucket_records_scanned_per_candidate": {
+     "mean": 0.0,
+     "p95": 0.0,
+     "max": 0.0
+    },
+    "dense_tests_per_candidate (trial primes + congruence roots, identical for every candidate)": {
+     "mean": 1124.0,
+     "p95": 1124,
+     "max": 1124
+    },
+    "trial_primes_per_candidate": {
+     "mean": 1.0,
+     "p95": 1,
+     "max": 1
+    },
+    "congruence_roots_per_candidate": {
+     "mean": 1123.0,
+     "p95": 1123,
+     "max": 1123
+    }
+   },
+   "csr_wide_tiles": 0,
+   "live_bytes_sum": 236970316,
+   "live_bytes_peak": 4317788,
+   "master_layout_live_bytes_sum": 549434928,
+   "master_layout_live_bytes_peak": 9881576,
+   "hits": 18119283,
+   "duplicate_hits": 1452465,
+   "duplicate_rate": 0.08016,
+   "slot_fill_rate": 0.7069,
+   "queued_pairs": 11145,
+   "queue_peak_per_tile": 338,
+   "csr_bytes_per_tile": 358556.3,
+   "bucket_records_scanned_per_candidate": null
+  },
+  "resieve_fallback": 1,
+  "resieve_fallback_kinds": {
+   "resieve_fallback_fit": 1
+  },
+  "inplace_blocks_peak": 57,
+  "tiles": 220,
+  "candidates_per_tile": 7277.7
+ },
+ "c7-prof-k16short": {
+  "side0": {
+   "hits_per_candidate": {
+    "candidates": 2224359,
+    "mean": 4.465,
+    "p95": 7,
+    "max": 13
+   },
+   "dense_hits_per_candidate (distinct dense primes)": {
+    "candidates": 2224359,
+    "mean": 3.015,
+    "p95": 6,
+    "max": 12
+   },
+   "sparse_hits_per_candidate (root walks landing on it)": {
+    "candidates": 2224359,
+    "mean": 1.45,
+    "p95": 3,
+    "max": 9
+   },
+   "per_tile": {
+    "tiles": 56,
+    "sparse_roots_walked_per_candidate": {
+     "mean": 0.0,
+     "p95": 0.0,
+     "max": 0.0
+    },
+    "lattice_points_enumerated_per_candidate": {
+     "mean": 0.0,
+     "p95": 0.0,
+     "max": 0.0
+    },
+    "bucket_records_scanned_per_candidate": {
+     "mean": 3.75,
+     "p95": 4.462,
+     "max": 4.546
+    },
+    "dense_tests_per_candidate (trial primes + congruence roots, identical for every candidate)": {
+     "mean": 1900.0,
+     "p95": 1900,
+     "max": 1900
+    },
+    "trial_primes_per_candidate": {
+     "mean": 0.0,
+     "p95": 0,
+     "max": 0
+    },
+    "congruence_roots_per_candidate": {
+     "mean": 1900.0,
+     "p95": 1900,
+     "max": 1900
+    }
+   },
+   "csr_wide_tiles": 0,
+   "live_bytes_sum": 177949840,
+   "live_bytes_peak": 5188260,
+   "master_layout_live_bytes_sum": 644751100,
+   "master_layout_live_bytes_peak": 18796704,
+   "hits": 9931139,
+   "duplicate_hits": 10045,
+   "duplicate_rate": 0.00101,
+   "slot_fill_rate": 0.279,
+   "queued_pairs": 0,
+   "queue_peak_per_tile": 0,
+   "csr_bytes_per_tile": 868253.9,
+   "bucket_records_scanned_per_candidate": 3.604
+  },
+  "side1": {
+   "hits_per_candidate": {
+    "candidates": 2224359,
+    "mean": 10.382,
+    "p95": 13,
+    "max": 21
+   },
+   "dense_hits_per_candidate (distinct dense primes)": {
+    "candidates": 2224359,
+    "mean": 7.433,
+    "p95": 11,
+    "max": 17
+   },
+   "sparse_hits_per_candidate (root walks landing on it)": {
+    "candidates": 2224359,
+    "mean": 2.949,
+    "p95": 4,
+    "max": 12
+   },
+   "per_tile": {
+    "tiles": 56,
+    "sparse_roots_walked_per_candidate": {
+     "mean": 14.72,
+     "p95": 38.076,
+     "max": 41.869
+    },
+    "lattice_points_enumerated_per_candidate": {
+     "mean": 2296.229,
+     "p95": 5940.723,
+     "max": 6531.171
+    },
+    "bucket_records_scanned_per_candidate": {
+     "mean": 0.0,
+     "p95": 0.0,
+     "max": 0.0
+    },
+    "dense_tests_per_candidate (trial primes + congruence roots, identical for every candidate)": {
+     "mean": 2039.0,
+     "p95": 2039,
+     "max": 2039
+    },
+    "trial_primes_per_candidate": {
+     "mean": 1.0,
+     "p95": 1,
+     "max": 1
+    },
+    "congruence_roots_per_candidate": {
+     "mean": 2038.0,
+     "p95": 2038,
+     "max": 2038
+    }
+   },
+   "csr_wide_tiles": 0,
+   "live_bytes_sum": 329207148,
+   "live_bytes_peak": 9598280,
+   "master_layout_live_bytes_sum": 754920132,
+   "master_layout_live_bytes_peak": 21959772,
+   "hits": 23093428,
+   "duplicate_hits": 32148,
+   "duplicate_rate": 0.00139,
+   "slot_fill_rate": 0.6489,
+   "queued_pairs": 553,
+   "queue_peak_per_tile": 22,
+   "csr_bytes_per_tile": 1808417.4,
+   "bucket_records_scanned_per_candidate": null
+  },
+  "resieve_fallback": 0,
+  "resieve_fallback_kinds": {},
+  "inplace_blocks_peak": 127,
+  "tiles": 56,
+  "candidates_per_tile": 39720.7
+ },
+ "c7-prof-s3short": {
+  "side0": {
+   "hits_per_candidate": {
+    "candidates": 1601095,
+    "mean": 4.473,
+    "p95": 7,
+    "max": 13
+   },
+   "dense_hits_per_candidate (distinct dense primes)": {
+    "candidates": 1601095,
+    "mean": 2.84,
+    "p95": 5,
+    "max": 12
+   },
+   "sparse_hits_per_candidate (root walks landing on it)": {
+    "candidates": 1601095,
+    "mean": 1.633,
+    "p95": 3,
+    "max": 9
+   },
+   "per_tile": {
+    "tiles": 220,
+    "sparse_roots_walked_per_candidate": {
+     "mean": 0.0,
+     "p95": 0.0,
+     "max": 0.0
+    },
+    "lattice_points_enumerated_per_candidate": {
+     "mean": 0.0,
+     "p95": 0.0,
+     "max": 0.0
+    },
+    "bucket_records_scanned_per_candidate": {
+     "mean": 4.738,
+     "p95": 5.627,
+     "max": 6.146
+    },
+    "dense_tests_per_candidate (trial primes + congruence roots, identical for every candidate)": {
+     "mean": 1028.0,
+     "p95": 1028,
+     "max": 1028
+    },
+    "trial_primes_per_candidate": {
+     "mean": 0.0,
+     "p95": 0,
+     "max": 0
+    },
+    "congruence_roots_per_candidate": {
+     "mean": 1028.0,
+     "p95": 1028,
+     "max": 1028
+    }
+   },
+   "csr_wide_tiles": 0,
+   "live_bytes_sum": 128092336,
+   "live_bytes_peak": 2333940,
+   "master_layout_live_bytes_sum": 464147276,
+   "master_layout_live_bytes_peak": 8450204,
+   "hits": 7161479,
+   "duplicate_hits": 10409,
+   "duplicate_rate": 0.00145,
+   "slot_fill_rate": 0.2796,
+   "queued_pairs": 0,
+   "queue_peak_per_tile": 0,
+   "csr_bytes_per_tile": 159323.5,
+   "bucket_records_scanned_per_candidate": 4.227
+  },
+  "side1": {
+   "hits_per_candidate": {
+    "candidates": 1601095,
+    "mean": 10.431,
+    "p95": 13,
+    "max": 22
+   },
+   "dense_hits_per_candidate (distinct dense primes)": {
+    "candidates": 1601095,
+    "mean": 7.137,
+    "p95": 10,
+    "max": 18
+   },
+   "sparse_hits_per_candidate (root walks landing on it)": {
+    "candidates": 1601095,
+    "mean": 3.294,
+    "p95": 5,
+    "max": 14
+   },
+   "per_tile": {
+    "tiles": 220,
+    "sparse_roots_walked_per_candidate": {
+     "mean": 115.648,
+     "p95": 295.414,
+     "max": 419.055
+    },
+    "lattice_points_enumerated_per_candidate": {
+     "mean": 5252.046,
+     "p95": 13412.103,
+     "max": 19027.152
+    },
+    "bucket_records_scanned_per_candidate": {
+     "mean": 0.0,
+     "p95": 0.0,
+     "max": 0.0
+    },
+    "dense_tests_per_candidate (trial primes + congruence roots, identical for every candidate)": {
+     "mean": 1124.0,
+     "p95": 1124,
+     "max": 1124
+    },
+    "trial_primes_per_candidate": {
+     "mean": 1.0,
+     "p95": 1,
+     "max": 1
+    },
+    "congruence_roots_per_candidate": {
+     "mean": 1123.0,
+     "p95": 1123,
+     "max": 1123
+    }
+   },
+   "csr_wide_tiles": 0,
+   "live_bytes_sum": 236970316,
+   "live_bytes_peak": 4317788,
+   "master_layout_live_bytes_sum": 543764248,
+   "master_layout_live_bytes_peak": 9839676,
+   "hits": 16701613,
+   "duplicate_hits": 34795,
+   "duplicate_rate": 0.00208,
+   "slot_fill_rate": 0.6519,
+   "queued_pairs": 652,
+   "queue_peak_per_tile": 10,
+   "csr_bytes_per_tile": 332780.5,
+   "bucket_records_scanned_per_candidate": null
+  },
+  "resieve_fallback": 0,
+  "resieve_fallback_kinds": {},
+  "inplace_blocks_peak": 57,
+  "tiles": 220,
+  "candidates_per_tile": 7277.7
+ },
+ "c7t-prof-k16short": {
+  "side0": {
+   "hits_per_candidate": {
+    "candidates": 2224359,
+    "mean": 4.465,
+    "p95": 7,
+    "max": 13
+   },
+   "dense_hits_per_candidate (distinct dense primes)": {
+    "candidates": 2224359,
+    "mean": 3.015,
+    "p95": 6,
+    "max": 12
+   },
+   "sparse_hits_per_candidate (root walks landing on it)": {
+    "candidates": 2224359,
+    "mean": 1.45,
+    "p95": 3,
+    "max": 9
+   },
+   "per_tile": {
+    "tiles": 56,
+    "sparse_roots_walked_per_candidate": {
+     "mean": 0.0,
+     "p95": 0.0,
+     "max": 0.0
+    },
+    "lattice_points_enumerated_per_candidate": {
+     "mean": 0.0,
+     "p95": 0.0,
+     "max": 0.0
+    },
+    "bucket_records_scanned_per_candidate": {
+     "mean": 3.75,
+     "p95": 4.462,
+     "max": 4.546
+    },
+    "dense_tests_per_candidate (trial primes + congruence roots, identical for every candidate)": {
+     "mean": 1900.0,
+     "p95": 1900,
+     "max": 1900
+    },
+    "trial_primes_per_candidate": {
+     "mean": 1900.0,
+     "p95": 1900,
+     "max": 1900
+    },
+    "congruence_roots_per_candidate": {
+     "mean": 0.0,
+     "p95": 0,
+     "max": 0
+    }
+   },
+   "csr_wide_tiles": 0,
+   "live_bytes_sum": 177949840,
+   "live_bytes_peak": 5188260,
+   "master_layout_live_bytes_sum": 644751100,
+   "master_layout_live_bytes_peak": 18796704,
+   "hits": 9931139,
+   "duplicate_hits": 10045,
+   "duplicate_rate": 0.00101,
+   "slot_fill_rate": 0.279,
+   "queued_pairs": 0,
+   "queue_peak_per_tile": 0,
+   "csr_bytes_per_tile": 868253.9,
+   "bucket_records_scanned_per_candidate": 3.604
+  },
+  "side1": {
+   "hits_per_candidate": {
+    "candidates": 2224359,
+    "mean": 10.382,
+    "p95": 13,
+    "max": 21
+   },
+   "dense_hits_per_candidate (distinct dense primes)": {
+    "candidates": 2224359,
+    "mean": 7.433,
+    "p95": 11,
+    "max": 17
+   },
+   "sparse_hits_per_candidate (root walks landing on it)": {
+    "candidates": 2224359,
+    "mean": 2.949,
+    "p95": 4,
+    "max": 12
+   },
+   "per_tile": {
+    "tiles": 56,
+    "sparse_roots_walked_per_candidate": {
+     "mean": 14.72,
+     "p95": 38.076,
+     "max": 41.869
+    },
+    "lattice_points_enumerated_per_candidate": {
+     "mean": 2296.229,
+     "p95": 5940.723,
+     "max": 6531.171
+    },
+    "bucket_records_scanned_per_candidate": {
+     "mean": 0.0,
+     "p95": 0.0,
+     "max": 0.0
+    },
+    "dense_tests_per_candidate (trial primes + congruence roots, identical for every candidate)": {
+     "mean": 1227.0,
+     "p95": 1227,
+     "max": 1227
+    },
+    "trial_primes_per_candidate": {
+     "mean": 1227.0,
+     "p95": 1227,
+     "max": 1227
+    },
+    "congruence_roots_per_candidate": {
+     "mean": 0.0,
+     "p95": 0,
+     "max": 0
+    }
+   },
+   "csr_wide_tiles": 0,
+   "live_bytes_sum": 329207148,
+   "live_bytes_peak": 9598280,
+   "master_layout_live_bytes_sum": 754920132,
+   "master_layout_live_bytes_peak": 21959772,
+   "hits": 23093428,
+   "duplicate_hits": 32148,
+   "duplicate_rate": 0.00139,
+   "slot_fill_rate": 0.6489,
+   "queued_pairs": 553,
+   "queue_peak_per_tile": 22,
+   "csr_bytes_per_tile": 1808417.4,
+   "bucket_records_scanned_per_candidate": null
+  },
+  "resieve_fallback": 0,
+  "resieve_fallback_kinds": {},
+  "inplace_blocks_peak": 127,
+  "tiles": 56,
+  "candidates_per_tile": 39720.7
+ },
  "diag1-prof-s3short-nobits": {
   "side0": {
    "hits_per_candidate": {
@@ -7,6 +1677,14 @@
     "p95": 5,
     "max": 12
    },
+   "dense_hits_per_candidate (distinct dense primes)": null,
+   "sparse_hits_per_candidate (root walks landing on it)": null,
+   "per_tile": null,
+   "csr_wide_tiles": null,
+   "live_bytes_sum": null,
+   "live_bytes_peak": null,
+   "master_layout_live_bytes_sum": null,
+   "master_layout_live_bytes_peak": null,
    "hits": 4547582,
    "duplicate_hits": 0,
    "duplicate_rate": 0.0,
@@ -23,6 +1701,14 @@
     "p95": 10,
     "max": 18
    },
+   "dense_hits_per_candidate (distinct dense primes)": null,
+   "sparse_hits_per_candidate (root walks landing on it)": null,
+   "per_tile": null,
+   "csr_wide_tiles": null,
+   "live_bytes_sum": null,
+   "live_bytes_peak": null,
+   "master_layout_live_bytes_sum": null,
+   "master_layout_live_bytes_peak": null,
    "hits": 11427508,
    "duplicate_hits": 0,
    "duplicate_rate": 0.0,
@@ -33,6 +1719,8 @@
    "bucket_records_scanned_per_candidate": null
   },
   "resieve_fallback": 0,
+  "resieve_fallback_kinds": {},
+  "inplace_blocks_peak": null,
   "tiles": 220,
   "candidates_per_tile": 7277.7
  },
@@ -44,6 +1732,14 @@
     "p95": 7,
     "max": 13
    },
+   "dense_hits_per_candidate (distinct dense primes)": null,
+   "sparse_hits_per_candidate (root walks landing on it)": null,
+   "per_tile": null,
+   "csr_wide_tiles": null,
+   "live_bytes_sum": null,
+   "live_bytes_peak": null,
+   "master_layout_live_bytes_sum": null,
+   "master_layout_live_bytes_peak": null,
    "hits": 7161479,
    "duplicate_hits": 10409,
    "duplicate_rate": 0.00145,
@@ -60,6 +1756,14 @@
     "p95": 13,
     "max": 22
    },
+   "dense_hits_per_candidate (distinct dense primes)": null,
+   "sparse_hits_per_candidate (root walks landing on it)": null,
+   "per_tile": null,
+   "csr_wide_tiles": null,
+   "live_bytes_sum": null,
+   "live_bytes_peak": null,
+   "master_layout_live_bytes_sum": null,
+   "master_layout_live_bytes_peak": null,
    "hits": 16701613,
    "duplicate_hits": 34795,
    "duplicate_rate": 0.00208,
@@ -70,6 +1774,8 @@
    "bucket_records_scanned_per_candidate": null
   },
   "resieve_fallback": 0,
+  "resieve_fallback_kinds": {},
+  "inplace_blocks_peak": null,
   "tiles": 220,
   "candidates_per_tile": 7277.7
  },
@@ -81,6 +1787,14 @@
     "p95": 7,
     "max": 13
    },
+   "dense_hits_per_candidate (distinct dense primes)": null,
+   "sparse_hits_per_candidate (root walks landing on it)": null,
+   "per_tile": null,
+   "csr_wide_tiles": null,
+   "live_bytes_sum": null,
+   "live_bytes_peak": null,
+   "master_layout_live_bytes_sum": null,
+   "master_layout_live_bytes_peak": null,
    "hits": 7161479,
    "duplicate_hits": 10409,
    "duplicate_rate": 0.00145,
@@ -97,6 +1811,14 @@
     "p95": 13,
     "max": 22
    },
+   "dense_hits_per_candidate (distinct dense primes)": null,
+   "sparse_hits_per_candidate (root walks landing on it)": null,
+   "per_tile": null,
+   "csr_wide_tiles": null,
+   "live_bytes_sum": null,
+   "live_bytes_peak": null,
+   "master_layout_live_bytes_sum": null,
+   "master_layout_live_bytes_peak": null,
    "hits": 16701613,
    "duplicate_hits": 34795,
    "duplicate_rate": 0.00208,
@@ -107,6 +1829,8 @@
    "bucket_records_scanned_per_candidate": null
   },
   "resieve_fallback": 0,
+  "resieve_fallback_kinds": {},
+  "inplace_blocks_peak": null,
   "tiles": 220,
   "candidates_per_tile": 7277.7
  },
@@ -118,6 +1842,14 @@
     "p95": 7,
     "max": 13
    },
+   "dense_hits_per_candidate (distinct dense primes)": null,
+   "sparse_hits_per_candidate (root walks landing on it)": null,
+   "per_tile": null,
+   "csr_wide_tiles": null,
+   "live_bytes_sum": null,
+   "live_bytes_peak": null,
+   "master_layout_live_bytes_sum": null,
+   "master_layout_live_bytes_peak": null,
    "hits": 7161479,
    "duplicate_hits": 10409,
    "duplicate_rate": 0.00145,
@@ -134,6 +1866,14 @@
     "p95": 13,
     "max": 22
    },
+   "dense_hits_per_candidate (distinct dense primes)": null,
+   "sparse_hits_per_candidate (root walks landing on it)": null,
+   "per_tile": null,
+   "csr_wide_tiles": null,
+   "live_bytes_sum": null,
+   "live_bytes_peak": null,
+   "master_layout_live_bytes_sum": null,
+   "master_layout_live_bytes_peak": null,
    "hits": 16701613,
    "duplicate_hits": 34795,
    "duplicate_rate": 0.00208,
@@ -144,6 +1884,8 @@
    "bucket_records_scanned_per_candidate": null
   },
   "resieve_fallback": 0,
+  "resieve_fallback_kinds": {},
+  "inplace_blocks_peak": null,
   "tiles": 220,
   "candidates_per_tile": 7277.7
  },
@@ -155,6 +1897,14 @@
     "p95": 7,
     "max": 13
    },
+   "dense_hits_per_candidate (distinct dense primes)": null,
+   "sparse_hits_per_candidate (root walks landing on it)": null,
+   "per_tile": null,
+   "csr_wide_tiles": null,
+   "live_bytes_sum": null,
+   "live_bytes_peak": null,
+   "master_layout_live_bytes_sum": null,
+   "master_layout_live_bytes_peak": null,
    "hits": 7161479,
    "duplicate_hits": 10409,
    "duplicate_rate": 0.00145,
@@ -171,6 +1921,14 @@
     "p95": 13,
     "max": 22
    },
+   "dense_hits_per_candidate (distinct dense primes)": null,
+   "sparse_hits_per_candidate (root walks landing on it)": null,
+   "per_tile": null,
+   "csr_wide_tiles": null,
+   "live_bytes_sum": null,
+   "live_bytes_peak": null,
+   "master_layout_live_bytes_sum": null,
+   "master_layout_live_bytes_peak": null,
    "hits": 16701613,
    "duplicate_hits": 34795,
    "duplicate_rate": 0.00208,
@@ -181,6 +1939,8 @@
    "bucket_records_scanned_per_candidate": null
   },
   "resieve_fallback": 0,
+  "resieve_fallback_kinds": {},
+  "inplace_blocks_peak": null,
   "tiles": 220,
   "candidates_per_tile": 7277.7
  },
@@ -192,6 +1952,14 @@
     "p95": 7,
     "max": 13
    },
+   "dense_hits_per_candidate (distinct dense primes)": null,
+   "sparse_hits_per_candidate (root walks landing on it)": null,
+   "per_tile": null,
+   "csr_wide_tiles": null,
+   "live_bytes_sum": null,
+   "live_bytes_peak": null,
+   "master_layout_live_bytes_sum": null,
+   "master_layout_live_bytes_peak": null,
    "hits": 7161479,
    "duplicate_hits": 10409,
    "duplicate_rate": 0.00145,
@@ -208,6 +1976,14 @@
     "p95": 13,
     "max": 22
    },
+   "dense_hits_per_candidate (distinct dense primes)": null,
+   "sparse_hits_per_candidate (root walks landing on it)": null,
+   "per_tile": null,
+   "csr_wide_tiles": null,
+   "live_bytes_sum": null,
+   "live_bytes_peak": null,
+   "master_layout_live_bytes_sum": null,
+   "master_layout_live_bytes_peak": null,
    "hits": 16701613,
    "duplicate_hits": 34795,
    "duplicate_rate": 0.00208,
@@ -218,6 +1994,8 @@
    "bucket_records_scanned_per_candidate": null
   },
   "resieve_fallback": 0,
+  "resieve_fallback_kinds": {},
+  "inplace_blocks_peak": null,
   "tiles": 220,
   "candidates_per_tile": 7277.7
  },
@@ -229,6 +2007,14 @@
     "p95": 7,
     "max": 13
    },
+   "dense_hits_per_candidate (distinct dense primes)": null,
+   "sparse_hits_per_candidate (root walks landing on it)": null,
+   "per_tile": null,
+   "csr_wide_tiles": null,
+   "live_bytes_sum": null,
+   "live_bytes_peak": null,
+   "master_layout_live_bytes_sum": null,
+   "master_layout_live_bytes_peak": null,
    "hits": 7161479,
    "duplicate_hits": 10409,
    "duplicate_rate": 0.00145,
@@ -245,6 +2031,14 @@
     "p95": 13,
     "max": 22
    },
+   "dense_hits_per_candidate (distinct dense primes)": null,
+   "sparse_hits_per_candidate (root walks landing on it)": null,
+   "per_tile": null,
+   "csr_wide_tiles": null,
+   "live_bytes_sum": null,
+   "live_bytes_peak": null,
+   "master_layout_live_bytes_sum": null,
+   "master_layout_live_bytes_peak": null,
    "hits": 16701613,
    "duplicate_hits": 34795,
    "duplicate_rate": 0.00208,
@@ -255,6 +2049,8 @@
    "bucket_records_scanned_per_candidate": null
   },
   "resieve_fallback": 0,
+  "resieve_fallback_kinds": {},
+  "inplace_blocks_peak": null,
   "tiles": 220,
   "candidates_per_tile": 7277.7
  },
@@ -266,6 +2062,14 @@
     "p95": 7,
     "max": 13
    },
+   "dense_hits_per_candidate (distinct dense primes)": null,
+   "sparse_hits_per_candidate (root walks landing on it)": null,
+   "per_tile": null,
+   "csr_wide_tiles": null,
+   "live_bytes_sum": null,
+   "live_bytes_peak": null,
+   "master_layout_live_bytes_sum": null,
+   "master_layout_live_bytes_peak": null,
    "hits": 7161479,
    "duplicate_hits": 10409,
    "duplicate_rate": 0.00145,
@@ -282,6 +2086,14 @@
     "p95": 13,
     "max": 22
    },
+   "dense_hits_per_candidate (distinct dense primes)": null,
+   "sparse_hits_per_candidate (root walks landing on it)": null,
+   "per_tile": null,
+   "csr_wide_tiles": null,
+   "live_bytes_sum": null,
+   "live_bytes_peak": null,
+   "master_layout_live_bytes_sum": null,
+   "master_layout_live_bytes_peak": null,
    "hits": 16701613,
    "duplicate_hits": 34795,
    "duplicate_rate": 0.00208,
@@ -292,6 +2104,8 @@
    "bucket_records_scanned_per_candidate": null
   },
   "resieve_fallback": 0,
+  "resieve_fallback_kinds": {},
+  "inplace_blocks_peak": null,
   "tiles": 220,
   "candidates_per_tile": 7277.7
  },
@@ -303,6 +2117,14 @@
     "p95": 7,
     "max": 13
    },
+   "dense_hits_per_candidate (distinct dense primes)": null,
+   "sparse_hits_per_candidate (root walks landing on it)": null,
+   "per_tile": null,
+   "csr_wide_tiles": null,
+   "live_bytes_sum": null,
+   "live_bytes_peak": null,
+   "master_layout_live_bytes_sum": null,
+   "master_layout_live_bytes_peak": null,
    "hits": 7161479,
    "duplicate_hits": 10409,
    "duplicate_rate": 0.00145,
@@ -319,6 +2141,14 @@
     "p95": 13,
     "max": 22
    },
+   "dense_hits_per_candidate (distinct dense primes)": null,
+   "sparse_hits_per_candidate (root walks landing on it)": null,
+   "per_tile": null,
+   "csr_wide_tiles": null,
+   "live_bytes_sum": null,
+   "live_bytes_peak": null,
+   "master_layout_live_bytes_sum": null,
+   "master_layout_live_bytes_peak": null,
    "hits": 16701613,
    "duplicate_hits": 34795,
    "duplicate_rate": 0.00208,
@@ -329,6 +2159,8 @@
    "bucket_records_scanned_per_candidate": null
   },
   "resieve_fallback": 220,
+  "resieve_fallback_kinds": {},
+  "inplace_blocks_peak": null,
   "tiles": 220,
   "candidates_per_tile": 7277.7
  },
@@ -340,6 +2172,14 @@
     "p95": 7,
     "max": 13
    },
+   "dense_hits_per_candidate (distinct dense primes)": null,
+   "sparse_hits_per_candidate (root walks landing on it)": null,
+   "per_tile": null,
+   "csr_wide_tiles": null,
+   "live_bytes_sum": null,
+   "live_bytes_peak": null,
+   "master_layout_live_bytes_sum": null,
+   "master_layout_live_bytes_peak": null,
    "hits": 7161479,
    "duplicate_hits": 10409,
    "duplicate_rate": 0.00145,
@@ -356,6 +2196,14 @@
     "p95": 13,
     "max": 22
    },
+   "dense_hits_per_candidate (distinct dense primes)": null,
+   "sparse_hits_per_candidate (root walks landing on it)": null,
+   "per_tile": null,
+   "csr_wide_tiles": null,
+   "live_bytes_sum": null,
+   "live_bytes_peak": null,
+   "master_layout_live_bytes_sum": null,
+   "master_layout_live_bytes_peak": null,
    "hits": 16701613,
    "duplicate_hits": 34795,
    "duplicate_rate": 0.00208,
@@ -366,6 +2214,8 @@
    "bucket_records_scanned_per_candidate": null
   },
   "resieve_fallback": 0,
+  "resieve_fallback_kinds": {},
+  "inplace_blocks_peak": null,
   "tiles": 220,
   "candidates_per_tile": 7277.7
  },
@@ -377,6 +2227,14 @@
     "p95": 7,
     "max": 13
    },
+   "dense_hits_per_candidate (distinct dense primes)": null,
+   "sparse_hits_per_candidate (root walks landing on it)": null,
+   "per_tile": null,
+   "csr_wide_tiles": null,
+   "live_bytes_sum": null,
+   "live_bytes_peak": null,
+   "master_layout_live_bytes_sum": null,
+   "master_layout_live_bytes_peak": null,
    "hits": 7161479,
    "duplicate_hits": 10409,
    "duplicate_rate": 0.00145,
@@ -393,6 +2251,14 @@
     "p95": 13,
     "max": 22
    },
+   "dense_hits_per_candidate (distinct dense primes)": null,
+   "sparse_hits_per_candidate (root walks landing on it)": null,
+   "per_tile": null,
+   "csr_wide_tiles": null,
+   "live_bytes_sum": null,
+   "live_bytes_peak": null,
+   "master_layout_live_bytes_sum": null,
+   "master_layout_live_bytes_peak": null,
    "hits": 16701613,
    "duplicate_hits": 34795,
    "duplicate_rate": 0.00208,
@@ -403,6 +2269,8 @@
    "bucket_records_scanned_per_candidate": null
   },
   "resieve_fallback": 220,
+  "resieve_fallback_kinds": {},
+  "inplace_blocks_peak": null,
   "tiles": 220,
   "candidates_per_tile": 7277.7
  },
@@ -414,6 +2282,14 @@
     "p95": 7,
     "max": 13
    },
+   "dense_hits_per_candidate (distinct dense primes)": null,
+   "sparse_hits_per_candidate (root walks landing on it)": null,
+   "per_tile": null,
+   "csr_wide_tiles": null,
+   "live_bytes_sum": null,
+   "live_bytes_peak": null,
+   "master_layout_live_bytes_sum": null,
+   "master_layout_live_bytes_peak": null,
    "hits": 7161479,
    "duplicate_hits": 10409,
    "duplicate_rate": 0.00145,
@@ -430,6 +2306,14 @@
     "p95": 13,
     "max": 22
    },
+   "dense_hits_per_candidate (distinct dense primes)": null,
+   "sparse_hits_per_candidate (root walks landing on it)": null,
+   "per_tile": null,
+   "csr_wide_tiles": null,
+   "live_bytes_sum": null,
+   "live_bytes_peak": null,
+   "master_layout_live_bytes_sum": null,
+   "master_layout_live_bytes_peak": null,
    "hits": 16701613,
    "duplicate_hits": 34795,
    "duplicate_rate": 0.00208,
@@ -440,6 +2324,8 @@
    "bucket_records_scanned_per_candidate": null
   },
   "resieve_fallback": 0,
+  "resieve_fallback_kinds": {},
+  "inplace_blocks_peak": null,
   "tiles": 220,
   "candidates_per_tile": 7277.7
  },
@@ -451,6 +2337,14 @@
     "p95": 7,
     "max": 13
    },
+   "dense_hits_per_candidate (distinct dense primes)": null,
+   "sparse_hits_per_candidate (root walks landing on it)": null,
+   "per_tile": null,
+   "csr_wide_tiles": null,
+   "live_bytes_sum": null,
+   "live_bytes_peak": null,
+   "master_layout_live_bytes_sum": null,
+   "master_layout_live_bytes_peak": null,
    "hits": 9931139,
    "duplicate_hits": 10045,
    "duplicate_rate": 0.00101,
@@ -467,6 +2361,14 @@
     "p95": 13,
     "max": 21
    },
+   "dense_hits_per_candidate (distinct dense primes)": null,
+   "sparse_hits_per_candidate (root walks landing on it)": null,
+   "per_tile": null,
+   "csr_wide_tiles": null,
+   "live_bytes_sum": null,
+   "live_bytes_peak": null,
+   "master_layout_live_bytes_sum": null,
+   "master_layout_live_bytes_peak": null,
    "hits": 23093428,
    "duplicate_hits": 32148,
    "duplicate_rate": 0.00139,
@@ -477,6 +2379,8 @@
    "bucket_records_scanned_per_candidate": null
   },
   "resieve_fallback": 0,
+  "resieve_fallback_kinds": {},
+  "inplace_blocks_peak": null,
   "tiles": 56,
   "candidates_per_tile": 39720.7
  },
@@ -488,6 +2392,14 @@
     "p95": 7,
     "max": 13
    },
+   "dense_hits_per_candidate (distinct dense primes)": null,
+   "sparse_hits_per_candidate (root walks landing on it)": null,
+   "per_tile": null,
+   "csr_wide_tiles": null,
+   "live_bytes_sum": null,
+   "live_bytes_peak": null,
+   "master_layout_live_bytes_sum": null,
+   "master_layout_live_bytes_peak": null,
    "hits": 7161479,
    "duplicate_hits": 10409,
    "duplicate_rate": 0.00145,
@@ -504,6 +2416,14 @@
     "p95": 13,
     "max": 22
    },
+   "dense_hits_per_candidate (distinct dense primes)": null,
+   "sparse_hits_per_candidate (root walks landing on it)": null,
+   "per_tile": null,
+   "csr_wide_tiles": null,
+   "live_bytes_sum": null,
+   "live_bytes_peak": null,
+   "master_layout_live_bytes_sum": null,
+   "master_layout_live_bytes_peak": null,
    "hits": 16701613,
    "duplicate_hits": 34795,
    "duplicate_rate": 0.00208,
@@ -514,6 +2434,8 @@
    "bucket_records_scanned_per_candidate": null
   },
   "resieve_fallback": 0,
+  "resieve_fallback_kinds": {},
+  "inplace_blocks_peak": null,
   "tiles": 220,
   "candidates_per_tile": 7277.7
  },
@@ -525,6 +2447,14 @@
     "p95": 7,
     "max": 13
    },
+   "dense_hits_per_candidate (distinct dense primes)": null,
+   "sparse_hits_per_candidate (root walks landing on it)": null,
+   "per_tile": null,
+   "csr_wide_tiles": null,
+   "live_bytes_sum": null,
+   "live_bytes_peak": null,
+   "master_layout_live_bytes_sum": null,
+   "master_layout_live_bytes_peak": null,
    "hits": 9931139,
    "duplicate_hits": 10045,
    "duplicate_rate": 0.00101,
@@ -541,6 +2471,14 @@
     "p95": 13,
     "max": 21
    },
+   "dense_hits_per_candidate (distinct dense primes)": null,
+   "sparse_hits_per_candidate (root walks landing on it)": null,
+   "per_tile": null,
+   "csr_wide_tiles": null,
+   "live_bytes_sum": null,
+   "live_bytes_peak": null,
+   "master_layout_live_bytes_sum": null,
+   "master_layout_live_bytes_peak": null,
    "hits": 23093428,
    "duplicate_hits": 32148,
    "duplicate_rate": 0.00139,
@@ -551,6 +2489,8 @@
    "bucket_records_scanned_per_candidate": null
   },
   "resieve_fallback": 0,
+  "resieve_fallback_kinds": {},
+  "inplace_blocks_peak": null,
   "tiles": 56,
   "candidates_per_tile": 39720.7
  },
@@ -562,6 +2502,14 @@
     "p95": 7,
     "max": 13
    },
+   "dense_hits_per_candidate (distinct dense primes)": null,
+   "sparse_hits_per_candidate (root walks landing on it)": null,
+   "per_tile": null,
+   "csr_wide_tiles": null,
+   "live_bytes_sum": null,
+   "live_bytes_peak": null,
+   "master_layout_live_bytes_sum": null,
+   "master_layout_live_bytes_peak": null,
    "hits": 7161479,
    "duplicate_hits": 10409,
    "duplicate_rate": 0.00145,
@@ -578,6 +2526,14 @@
     "p95": 13,
     "max": 22
    },
+   "dense_hits_per_candidate (distinct dense primes)": null,
+   "sparse_hits_per_candidate (root walks landing on it)": null,
+   "per_tile": null,
+   "csr_wide_tiles": null,
+   "live_bytes_sum": null,
+   "live_bytes_peak": null,
+   "master_layout_live_bytes_sum": null,
+   "master_layout_live_bytes_peak": null,
    "hits": 16701613,
    "duplicate_hits": 34795,
    "duplicate_rate": 0.00208,
@@ -588,6 +2544,8 @@
    "bucket_records_scanned_per_candidate": null
   },
   "resieve_fallback": 0,
+  "resieve_fallback_kinds": {},
+  "inplace_blocks_peak": null,
   "tiles": 220,
   "candidates_per_tile": 7277.7
  },
@@ -599,6 +2557,14 @@
     "p95": 7,
     "max": 13
    },
+   "dense_hits_per_candidate (distinct dense primes)": null,
+   "sparse_hits_per_candidate (root walks landing on it)": null,
+   "per_tile": null,
+   "csr_wide_tiles": null,
+   "live_bytes_sum": null,
+   "live_bytes_peak": null,
+   "master_layout_live_bytes_sum": null,
+   "master_layout_live_bytes_peak": null,
    "hits": 9931139,
    "duplicate_hits": 10045,
    "duplicate_rate": 0.00101,
@@ -615,6 +2581,14 @@
     "p95": 13,
     "max": 21
    },
+   "dense_hits_per_candidate (distinct dense primes)": null,
+   "sparse_hits_per_candidate (root walks landing on it)": null,
+   "per_tile": null,
+   "csr_wide_tiles": null,
+   "live_bytes_sum": null,
+   "live_bytes_peak": null,
+   "master_layout_live_bytes_sum": null,
+   "master_layout_live_bytes_peak": null,
    "hits": 23093428,
    "duplicate_hits": 32148,
    "duplicate_rate": 0.00139,
@@ -625,6 +2599,8 @@
    "bucket_records_scanned_per_candidate": null
   },
   "resieve_fallback": 0,
+  "resieve_fallback_kinds": {},
+  "inplace_blocks_peak": null,
   "tiles": 56,
   "candidates_per_tile": 39720.7
  },
@@ -636,6 +2612,14 @@
     "p95": 7,
     "max": 13
    },
+   "dense_hits_per_candidate (distinct dense primes)": null,
+   "sparse_hits_per_candidate (root walks landing on it)": null,
+   "per_tile": null,
+   "csr_wide_tiles": null,
+   "live_bytes_sum": null,
+   "live_bytes_peak": null,
+   "master_layout_live_bytes_sum": null,
+   "master_layout_live_bytes_peak": null,
    "hits": 7161479,
    "duplicate_hits": 10409,
    "duplicate_rate": 0.00145,
@@ -652,6 +2636,14 @@
     "p95": 13,
     "max": 22
    },
+   "dense_hits_per_candidate (distinct dense primes)": null,
+   "sparse_hits_per_candidate (root walks landing on it)": null,
+   "per_tile": null,
+   "csr_wide_tiles": null,
+   "live_bytes_sum": null,
+   "live_bytes_peak": null,
+   "master_layout_live_bytes_sum": null,
+   "master_layout_live_bytes_peak": null,
    "hits": 16701613,
    "duplicate_hits": 34795,
    "duplicate_rate": 0.00208,
@@ -662,6 +2654,8 @@
    "bucket_records_scanned_per_candidate": null
   },
   "resieve_fallback": 0,
+  "resieve_fallback_kinds": {},
+  "inplace_blocks_peak": null,
   "tiles": 220,
   "candidates_per_tile": 7277.7
  }

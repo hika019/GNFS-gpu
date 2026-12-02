@@ -6,6 +6,118 @@ final（commit cc0e8e4、SHA-256 ebd3a9eb…）を交互に実行した。warm C
 event計測off、GNFS_PROFILE無効、inflight 6（既定）。背景アプリは停止していない。
 TDR・電力上限・clockは変更していない。来歴は `manifest.json`。
 
+## 追補: #15・#4の完了条件の再実施（2026-12-03 JST）
+
+所有者の指示で、#15・#4のタイトルと受入条件を一つずつ満たし、確かめ直した。コードはcommit 7d502d7
+（`//:gnfs_native` SHA-256 1685e5a0…）。比較の基準は前と同じmaster f645603（5ec7ec5d…）。
+この節が下の「受入条件との対応（厳しめに判定）」より新しい判断である。
+
+### 変更内容（7d502d7）
+
+1. **slotとCSRを同時に持たない（#15）**: CSRをinline slotのバッファの中に作る。countのscanでoffsetを作り、
+   全候補で off[j] ≤ j×S（`csr_fits`）なら、候補jのinline hitをslot j×Sからoff[j]へその場で詰める（`slots_inplace`）。
+   各blockは自分の候補タイルをshared memoryへ読み、ticket順に「読み終わり」を受け渡してから書くので、
+   まだ読んでいないslotを上書きしない（最初の版は受け渡しが順序どおりでなく、S3の220タイル区間で
+   証明書が変わった。順序つきに直して一致を確認し、複数blockを使う試験を`tests/fused.py`に加えた）。
+   queueの組は詰めた後にCSRの残りへ置く。条件を満たさない・queueが溢れるときは、slotを解放してから
+   count→scan→emitで作る。どの経路でもslotと別のCSRバッファが同時に存在しない。
+   さらに、filterの直後に両sideのCSRをfilterを通った候補だけに詰め直し、候補数サイズのCSR（slotサイズの
+   バッファ）をcofactorの前に解放する（前のsideのCSRは証明書に必要な範囲だけ残る）。
+2. **CSR offsetの32bit化（#15）**: 1候補のhit数の上限 hcap = 64×L+64（Lはnormの32bit limb数。hitは
+   normを割る異なる素数冪か、dense素数1個ずつ）について、nc×hcap ≤ UINT32_MAX なら32bitのcountとoffsetを使う。
+   32bitのcountは書き込みのたびにhcapと比べ、超えたら64bitで数え直す（checked capacity）。
+   それ以外は64bit。`GNFS_RESIEVE_WIDE_CSR=1`で64bitを強制、`GNFS_RESIEVE_HIT_CAP`でhcapを小さくして
+   作り直しを起こす（どちらも診断用の環境変数。試験で使う）。
+3. **bounded chunk（#15）**: 候補がchunk（`GNFS_CANDIDATE_CHUNK`、既定 2^21）を超えるタイルは行で分割する。
+   `--all`は点の約0.61が候補になるため、篩う前に分割する。分割は既存のOOM分割と同じで、候補の順序と
+   論理座標を変えない。
+4. **dense trialの代わり（#4）**: dense素数（法 < w）の判定を、normの多倍長除算から、篩と同じ格子の
+   行合同式に変えた。法pの根（divisor 1）は行yで x ≡ A·y+B (mod p) に当たるので、候補(x,y)を32bitの
+   乗算と剰余（Barrett、補正1回）で調べる。A・Bはタイルのentryから`dense_prep`がGPUで作る。
+   合同式で扱えない根（divisor > 1）を持つ素数は、その素数だけ1回の除算で調べる。互いに素な点では
+   1つの素数の根は高々1つしか当たらないので、各素数は高々1回記録される。
+
+### 完了条件の判定
+
+| # | 条件 | 判定 | 証拠 |
+|---|---|---|---|
+| 1 | 固定64 slotの廃止 | MET | 16 inline slot＋queue（cc0e8e4から）。`resieve-metrics.json` |
+| 2 | slotとCSRの同時保持の廃止、前sideのCSRを必要以上に持たない | MET | CSRはslotバッファ内（in-place）、fallbackはslot解放後。filter直後に詰め直し。1タイルのresieve作業領域のpeak: S3 side 0 2.33 MB（masterの配置なら8.45 MB）、side 1 4.32 MB（9.84 MB）、16K side 0 5.19 MB（18.80 MB）、side 1 9.60 MB（21.96 MB） |
+| 3 | 32bit offset（保証できるときだけ）、checked capacity、64bitを強制する試験 | MET | S3/16Kの全タイルで32bit（`csr_wide_tiles` 0）。`tests/fused.py`の csr-wide・hit-cap・hit-cap-count |
+| 4 | hit分布・充填率・queue peak・CSR bytes・残余一致・overflowで欠落しない | MET | 下の表。queue容量ちょうど/1組不足の試験、`--audit`試験、全runで証明書一致 |
+| 5 | `--all`とauditがbounded chunkでメモリ内に完了（S3全1760タイルと16K） | `--all`はMET、`--audit`/`--exact-audit`の全領域はNOT MET | `--all`: S3 1760タイル 499秒、requested 2.04 GB・reserved 3.17 GB・RSS 175 MB。16K 440タイル 590秒、2.05 GB・3.15 GB・198 MB。chunkなし（cc0e8e4）は2タイルで8.11 GB・14.23 GB。auditは下記 |
+| 6 | 重複走査の削減 | MET | side 0のroot walk 0（bucketのrecordを1候補あたりS3 4.74、16K 3.75個走査） |
+| 7 | dense trialのコスト削減（代案を実装しA/B） | MET | 行合同式: dense kernel時間 13.75→8.65 ms/100タイル（nsys、S3、A・Bをhostで作る中間版c3。最終版はGPUで作る）。wall（同じバイナリで交互3回）S3 6.880→6.370秒、16K 5.292→5.160秒。(a,b)合同式は13.06 msで採用せず |
+| 8 | 候補ごとのroot walk・trial prime・fallback・重複率・残余一致（S3/16K、両side） | MET | 下の表（`resieve-metrics.json`の`per_tile`） |
+| 9 | prime power・projective・special-qを含むexact auditでの比較 | MET（小領域） | `//:advanced_gpu`（--exact-audit）、`//:fused_gpu`（--audit、dense 3方式・chunk・in-place・32/64bit）。大領域は5のとおり |
+| 10 | queue、dedup、FBのreciprocal、sparse hitの再利用 | MET（実装または数値つきで不採用） | queue・sparse hit再利用（side 0）は実装。side 1の再利用はVRAM約2倍で不採用。dedupとreciprocalは下記の測定で不採用 |
+
+**5のaudit**: `--audit`はタイルごとにCPUの参照篩（`cpu_wide`）を全点で行う。S3の1タイルで175秒
+（2タイル351秒、GPUのbackendは0.2秒。requested 0.16 GB、RSS 0.88 GB。cc0e8e4で測定）なので、
+1760タイルでは約86時間、16Kは1タイルの点が4倍。`--exact-audit`は全点を6M以下の全素数（約41万個）で
+試し割りするので、1タイル（3,355万点×2 side）で約2.8×10^13回の多倍長剰余となり、さらに桁違いに重い。
+どちらもこの環境と時間で全領域を走らせることはできない。メモリは1タイル（1 chunk）単位で決まり、
+タイル数では増えない（auditはタイルを1つずつ処理する）。auditの正しさは試験（小領域、prime power・
+projective・special-q・chunk・in-place・32/64bitを含む）で確認した。最終バイナリ（7d502d7）でもS3の1タイルを
+`--audit`で通し（175.9秒、requested 0.163 GB、reserved 0.238 GB、RSS 0.855 GB）、CPUの参照と一致し、
+shardはcc0e8e4のaudit結果と同じだった。
+
+**10のreciprocalとdedup**: stripで素数ごとに64bit除算を2回にした変種（`executed/diag4-strip-double-division.diff`）でも、
+`wide_strip_csr`はnsysで15.24→13.36 ms/100タイル（差は測定のばらつきの範囲）で、除算は律速していない。
+FBやCSRに逆数を持たせると根あたり8 B増えるため採用しない。dedupは、重複hitがside 0で0.10〜0.15%、
+side 1で0.14〜0.21%なので、除ける仕事はstrip（約15 ms/100タイル）の0.2%程度、約0.03 ms/100タイル。
+並べ替えの方が高いため採用しない。指数はhostもGPUも全部除く。
+
+### 候補ごとの指標（GNFS_PROFILE、S3 220タイル / 16K 56タイル、7d502d7）
+
+| 指標 | S3 side 0 | S3 side 1 | 16K side 0 | 16K side 1 |
+|---|---|---|---|---|
+| hit数（平均/p95/max） | 4.47 / 7 / 13 | 10.43 / 13 / 22 | 4.47 / 7 / 13 | 10.38 / 13 / 21 |
+| dense素数のhit | 2.84 / 5 / 12 | 7.14 / 10 / 18 | 3.02 / 6 / 12 | 7.43 / 11 / 17 |
+| sparse rootのhit（walkまたはbucketで当たった数） | 1.63 / 3 / 9 | 3.29 / 5 / 14 | 1.45 / 3 / 9 | 2.95 / 4 / 12 |
+| walkしたsparse root数/候補（タイル平均/p95/max） | 0 | 115.6 / 295.4 / 419.1 | 0 | 14.7 / 38.1 / 41.9 |
+| walkが数えた格子点/候補 | 0 | 5,252 / 13,412 / 19,027 | 0 | 2,296 / 5,941 / 6,531 |
+| bucket record/候補 | 4.74 / 5.63 / 6.15 | 0 | 3.75 / 4.46 / 4.55 | 0 |
+| denseの判定数/候補（全候補で同じ） | 根1,028（master: 素数1,028） | 根1,123＋除算1（master: 素数673） | 根1,900（1,900） | 根2,038＋1（1,227） |
+| resieve fallback | 0 | 0 | 0 | 0 |
+| 重複hitの率 | 0.145% | 0.208% | 0.101% | 0.139% |
+| slot充填率（16） | 28.0% | 65.2% | 27.9% | 64.9% |
+| queue peak/タイル | 0 | 10 | 0 | 22 |
+| CSR bytes/タイル（32bit offset） | 159 KB | 333 KB | 868 KB | 1.81 MB |
+
+root walkはタイル全体で1回行うので、候補あたりの値はタイルごとの比（walkしたroot数÷候補数）で、
+その分布をタイルについて示した。denseの判定数は「行合同式の根の数＋除算する素数の数」で、
+masterの試し割りは素数の数（各素数でnormを多倍長除算）。残余はhostが公開する全証明書で照合する。
+
+### 速度（同じセッションでmasterと交互に各3回、`ab-summary.json`）
+
+| 領域 | 指標 | master 中央値 [min,max] | 7d502d7 中央値 [min,max] | 比 |
+|---|---|---:|---:|---:|
+| S3 | native wall 秒 | 7.466 [7.441, 7.987] | 6.922 [6.665, 7.327] | 0.927 |
+| | process wall 秒 | 8.642 [8.563, 9.078] | 8.021 [7.904, 8.433] | 0.928 |
+| | 一意relation/秒 | 8,593 | 9,268 | 1.079 |
+| | requested / reserved peak | 0.912 / 1.341 GB | 0.829 / 1.353 GB | |
+| 16K | native wall 秒 | 6.346 [6.339, 6.400] | 5.341 [5.338, 5.957] | 0.842 |
+| | process wall 秒 | 7.478 [7.475, 7.521] | 6.551 [6.492, 7.119] | 0.876 |
+| | 一意relation/秒 | 14,100 | 16,754 | 1.188 |
+| | requested / reserved peak | 2.524 / 4.627 GB | 2.805 / 4.650 GB | |
+
+全12 runで関係集合と証明書が一致（S3 b7f0b222…、16K f7c29295…）。このセッションはmasterも以前より遅く
+（S3 7.47秒、前回7.09秒）、ばらつきも大きい。比は同じセッションの中だけで比べる。
+`--all`のchunkの等価性: chunkした最初の2タイルのshardは、chunkなし（cc0e8e4）の結果と一致した。
+
+dense判定の交互A/B（7d502d7、`GNFS_RESIEVE_COORD=0`（試し割り）と既定の行合同式、各3回、`dense-ab.json`）:
+S3 native 6.880 [6.408, 7.225] → 6.370 [6.307, 6.687]秒、16K 5.292 [5.268, 5.311] → 5.160 [5.075, 5.168]秒。
+最初の版（A・Bをhostで計算）はS3で試し割りより2%遅かった（hostのmake_entryが1タイル数千回）。GPUで作る形に直した。
+
+### 未計測・限界（追補）
+
+- ncuは使えるようになったが、GPU予算の都合で今回は実行していない（DRAM bytes・occupancy・stallは未計測）。
+- `--audit`/`--exact-audit`の全領域は上記のとおり実行不能。`--exact-audit`は大きいタイルでは1枚も実行していない（演算量の見積もりのみ）。
+- 分割のしきい値（2^21候補）と`--all`の事前分割（点の0.61が候補）は、メモリの上限を決めるための値で、
+  他の領域での速度は測っていない。
+- GPU時間: 追補の分は3,533秒（約58.9分、中断で無効になったS3 `--all`の230秒と、CPUが主のauditのwallを含む）。合計は`gpu-time.csv`の5,259秒。
+
 ## 順0: masterでの再測定（5bの後の時間配分）
 
 順5bと同じ手順（nsys、shard再開で100タイル、定常の80タイル窓）。kernel時間の合計に対する割合
@@ -37,7 +149,7 @@ resieveは15%を大きく超えるため、実装に進んだ。VRAMはS3でrese
 | | requested peak | 2.524 GB | 2.522 GB | 0.999 |
 | | reserved peak | 4.627 GB | 4.655 GB | 1.006 |
 
-各セルn=3、順番はbase/final、final/base、base/finalの交互（`ab-runs.csv`、`ab-summary.json`）。
+各セルn=3、順番はbase/final、final/base、base/finalの交互（`ab-runs-cc0e8e4.csv`、`ab-summary-cc0e8e4.json`）。
 このセッションのbaseは順5bの記録より遅い（16Kで6.10→6.43秒）。比較は同じセッション内のbaseとfinalの間だけで行う。
 
 - **等価性**: 12 runすべてで関係集合（数値順canonical (a,b)のSHA-256）と全タイル証明書hashが幅ごとに一致し、
@@ -123,7 +235,7 @@ pipelineの交互A/B（各3回、`ab-steps.json`）:
 
 baseの値は、hit数・重複・fallbackが同じ（候補とhitの集合が同一のため）。slot領域だけが256 B/候補だった。
 
-## 受入条件との対応（厳しめに判定）
+## 受入条件との対応（cc0e8e4時点の判定。上の追補で更新）
 
 - **#15**: hit数分布、slot充填率、queue peak、CSR bytes、GPU/CPU残余一致、overflowで欠落しないこと
   （queue容量をpeakちょうどにすると作り直しなし、1組少ないと作り直しで同じ結果。`tests/fused.py`）は満たす。
@@ -172,7 +284,11 @@ executed/seg.sh s3 final-s3-0800 final 800 100 6 && py -I validation/step5-entry
 
 | ファイル | 内容 |
 |---|---|
-| ab-runs.csv / ab-summary.json | master対finalの交互A/B（S3・16K） |
+| ab-runs.csv / ab-summary.json | master対7d502d7の交互A/B（S3・16K、追補） |
+| ab-runs-cc0e8e4.csv / ab-summary-cc0e8e4.json | master対cc0e8e4の交互A/B |
+| ab-summary-c5.json、dense-ab.json | 中間版c5のA/B、dense判定（試し割り対行合同式）のA/B |
+| large-runs.json | `--all`のS3全1760タイル・16K全440タイル、chunkなしの2タイル、`--audit`の2タイル |
+| nsys-dense-strip.json | dense判定とstripの除算のnsys集計 |
 | ab-steps.json | 途中段階のA/B（base→new3、new4→new5）と単発のpipeline run |
 | experiments.csv / experiments.json | GNFS_PROFILEの実験（変種・slot数・診断） |
 | resieve-metrics.json | #15/#4の指標（hit分布、充填率、queue、CSR bytes、重複率、fallback） |

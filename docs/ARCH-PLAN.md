@@ -43,7 +43,7 @@
 | 1 | 16K幅でfused無効 | 順5bで対応（PRのマージ待ち。DRAM bytesは未計測） | `gpu.cpp:85` `w*4<=48*1024` |
 | 2 | 厳密ノルム二次評価 | 未解決 | `wnorm` の d(d+1) 回乗算 |
 | 3 | 内部同期・D2H | 未解決・**統合→#25** | `Dev::get` が毎回 `cuStreamSynchronize` |
-| 4 | resieve重複走査 | 順5cで一部対応（side 0はsieveのbucketを再利用、溢れた組だけ再処理。dense trial・reciprocal・dedupは未実施） | `resieve_side`（`gpu.cpp`） |
+| 4 | resieve重複走査 | 順5cで対応（side 0はsieveのbucketを再利用しroot walk 0、溢れた組だけ再処理、denseは格子の行合同式。dedup・reciprocalは測定して不採用。大領域のexact auditは実行不能） | `resieve_side`・`dense_rows`（`gpu.cpp`/`wide_device.cuh`） |
 | 5 | ECM共通計算 | 未解決 | — |
 | 6 | 64bit補因子の片側短絡 | 未解決 | — |
 | 7 | FB格子変換の再利用 | 未解決・#16と共同設計 | `build_entries` がタイル毎 |
@@ -54,7 +54,7 @@
 | 12 | 再起動・全体走査の繰り返し | 未解決・#33/#38へ統合済み（Issue本文の方針） | — |
 | 13 | VRAMプール予約制限 | 未解決。**計測部分は#44で着手** | `gpu.cpp:46-53` 2冪・stream別・上限なし |
 | 14 | スコア・bucketの局所化 | 部分的（順5b: overflow行の救済、16Kの区間化。詰めたbucket・band・16bitは未実施） | — |
-| 15 | 固定resieve slot | 順5cで一部対応（16 slot＋上限付きqueue、slot領域72%減。大きな`--all`のbounded chunkとCSR offsetの32bit化は未実施） | `GNFS_RESIEVE_SLOTS`（診断用） |
+| 15 | 固定resieve slot | 順5cで対応（16 slot＋queue、CSRはslotバッファ内、32bit offset、bounded chunk。`--all`はS3全1760・16K全440タイルで完了。全領域の`--audit`/`--exact-audit`は実行不能） | `slots_inplace`・`GNFS_CANDIDATE_CHUNK`（診断用） |
 | 16 | FB・Entryの冗長フィールド | 未解決 | `sizeof(Entry)==32` |
 | 17 | 補因子・証明書の圧縮 | 未解決 | — |
 | 18 | bitmap rank・candidate表現 | 未解決 | `sizeof(Candidate)==24` |
@@ -343,3 +343,23 @@ graph TD
   #3/#25の再評価も候補になる。
 
 証跡・再現手順・限界: `validation/step5c/README.md`。
+
+### 順5cの追補（2026-12-03 JST）
+
+- 所有者の指示で、#15・#4の受入条件を一つずつ満たし直した（commit 7d502d7）。CSRはinline slotのバッファの中に
+  詰めて作り、slotと別のCSRを同時に持たない。filterの直後に両sideのCSRを詰め直し、cofactorの前に大きい方を解放する。
+  CSR offsetは、1候補のhit数の上限から32bitで足りると分かるときだけ32bitにし、書き込みのたびに上限を確かめる。
+  候補が2^21を超えるタイルは行で分割する（`--all`は篩う前に分割）。
+- denseの素数は、normの多倍長除算の代わりに、篩と同じ格子の行合同式を32bitで調べる。dense部分のkernel時間は
+  S3で13.75→8.65 ms/100タイル、同じバイナリの交互A/Bでwallは試し割りよりS3 6.88→6.37秒、16K 5.29→5.16秒。
+  (a,b)の合同式は速くならず採用しなかった。stripの除算は2倍にしても時間が変わらず、dedupで除ける仕事は0.2%程度
+  なので、FBへの逆数とdedupは採用しない。
+- `--all`はS3の全1760タイル（499秒、requested 2.04 GB、reserved 3.17 GB、RSS 175 MB）と16Kの全440タイル
+  （590秒、2.05 GB、3.15 GB、198 MB）で完了。chunkなしでは2タイルでreserved 14.2 GBだった。
+  `--audit`はCPUの参照篩が1タイル175秒（全領域で約86時間）、`--exact-audit`はさらに重く、全領域は実行できない。
+  auditの正しさはprime power・projective・special-qを含む試験で確認した。
+- masterと交互に各3回: S3 native 7.466→6.922秒（0.927）、16K 6.346→5.341秒（0.842）。全runで関係集合と証明書が一致。
+- 判定: #15は全領域のauditを除いて条件を満たす。#4は条件を満たす（exact auditは試験の範囲）。
+  Closeするかは所有者の判断（全領域のauditを条件に含めるかどうか）。
+
+証跡: `validation/step5c/README.md`の「追補」。
