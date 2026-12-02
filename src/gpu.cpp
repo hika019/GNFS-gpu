@@ -326,7 +326,11 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
  // Keep the hits of filtered candidates only (the CSR is needed just for their
  // certificates); the candidate-sized CSR and its slot-sized buffer go before the cofactor stage.
  for(auto& c:csr){if(!c.hits){c=Csr{};continue;}Csr f;f.wide=c.wide;f.off=std::make_unique<Dev<V>>(size_t(no+1)*(c.wide?2:1));Dev<V> sizes(f.off->n);sizes.zero();K(hit_sizes,nc,nc,m.p,o2.p,c.o(),int(c.wide),sizes.p,int(c.wide));
-  if(c.wide)scan<U>(sizes.p,f.o(),no+1);else scan<V>(sizes.p,f.o(),no+1);f.hits=c.hits;f.primes=std::make_unique<Dev<V>>(static_cast<size_t>(c.hits));K(hit_compact,nc,nc,m.p,o2.p,c.o(),int(c.wide),c.primes->p,f.o(),int(c.wide),f.primes->p);c=std::move(f);}
+  if(c.wide)scan<U>(sizes.p,f.o(),no+1);else scan<V>(sizes.p,f.o(),no+1);
+  dtoh(&f.hits,f.o()+U(no)*(c.wide?8:4),c.wide?8:4);
+  if(f.hits>SIZE_MAX/sizeof(V))throw std::runtime_error("filtered CSR size overflow");
+  driver().count("resieve_hits_before_filter",c.hits);driver().count("resieve_hits_after_filter",f.hits);
+  if(f.hits){f.primes=std::make_unique<Dev<V>>(static_cast<size_t>(f.hits));K(hit_compact,nc,nc,m.p,o2.p,c.o(),int(c.wide),c.primes->p,f.o(),int(c.wide),f.primes->p);}c=std::move(f);}
  m.release();o2.release();
  // Residuals are bounded by lp^k, independent of the original N size. Residuals
  // through 128 bits run on the GPU; the host checks every published certificate.

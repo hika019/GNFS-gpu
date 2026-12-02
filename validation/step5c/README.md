@@ -1,5 +1,40 @@
 # 順5c: resieveの固定slot廃止と重複走査の削減（#15・#4、2026-12-02 JST）
 
+## #15の追加修正（2026-12-03 JST、f45abf6からの作業差分）
+
+7d502d7のGPU chunk分割に加え、`--audit`のCPU参照も分割する。従来はGPU側が分割しても、
+CPU参照のscore・norm・rank・hit配列と証明書比較用のコピーは論理タイル全体を一度に保持していた。
+現在は最大262,144点（`GNFS_CANDIDATE_CHUNK`が小さければその値）の参照chunkごとに、
+候補座標・順序・残余・hit集合をGPUのCSRと直接比較する。行分割と1行内の列分割の両方で
+論理タイルの座標へ戻して照合し、棄却数も全chunkの合計で比較する。
+参照の作業領域が制限されるのであり、GPU結果のhost側バッチや関係式の出力サイズは別である。
+`audit_reference chunks=... points_peak=... point_limit=...`で実際の上限を確認できる。
+
+filter後のCSRも、filter前のhit数分を予約する代わりに、scan終端の実hit数を読み取り、
+checked capacityで必要分だけ確保する。これは両sideそれぞれに短いD2H同期を追加するため、
+以前の速度測定はこの差分の性能を保証しない。
+
+以下の測定・完了判定は各節に記載した過去コミットのもの。特に「全領域audit未実行」は、
+CPU参照の作業領域を制限した後でも、全領域を実測していなければ未実行のままとする。
+
+再現は `executed/issue15-audit.ps1`（`bazel build //:gnfs_native`後）。既定はS3の1タイル、
+`-All -Height 512 -Output out/step5c/issue15-all-audit`でGPU分割も発生する4,194,304点の
+`--all --audit`を測る。出力先は新規ディレクトリを指定し、既存の結果は上書きしない。
+
+回帰試験: `bazel test //:fused_gpu //:nvrtc_smoke //:cpu_e2e //:wide_unit //:advanced_unit --test_output=errors`
+は5件とも成功。`fused_gpu`では8点・64点上限のaudit chunkをログで検証し、行分割と列分割、
+`--all --audit`、32/64bit CSR、queue境界、filter後の実hit数減少を含む変種間で結果一致を確認した。
+
+実測は `issue15-audit.json`（同一バイナリSHA-256 `2e866252…`）に保存した。
+S3の1タイル（33,554,432点）の`--audit`はCPU参照128 chunk、各262,144点で完了。
+RSS peakは348,823,552 B（過去の7d502d7は854,790,144 B）、GPU requested peakは163,030,668 B。
+過去の145件の関係式・証明書と順序まで一致した（shard末尾の所要時間は比較から除外）。
+4,194,304点の`--all --audit`もCPU参照16 chunkで成功し、RSS peak 220,512,256 B、
+GPU requested/reserved peak 341,592,708 / 543,281,920 B、64件を検証した。
+比較元は別の過去runなので性能A/Bではない。全領域のauditは未実行。
+
+## 初回測定（cc0e8e4）
+
 RTX 4090 / WDDM / driver 617.42、NVRTC 13.0.2、Bazel。比較は同じセッション内で
 base（origin/master `f645603` の `//:gnfs_native`、SHA-256 5ec7ec5d…。順5bのnewと同じ）と
 final（commit cc0e8e4、SHA-256 ebd3a9eb…）を交互に実行した。warm CUBIN cache、CUDA driver disk cache無効、

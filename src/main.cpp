@@ -117,7 +117,6 @@ static HitLists collect_hits(Tile t,const std::array<std::vector<Entry>,2>& es,c
  HitLists hits;if(cs.empty())return hits;std::vector<V> rank(size_t(t.w)*t.h,UINT32_MAX);for(size_t i=0;i<cs.size();i++){if(cs[i].pos>=rank.size()||rank[cs[i].pos]!=UINT32_MAX)throw std::logic_error("invalid candidate rank");rank[cs[i].pos]=V(i);}
  for(int side=0;side<2;side++){hits[side].resize(cs.size());for(auto e:es[side])for(V y=0;y<t.h;y++){auto r=row(e,t,y);for(V k=0;k<r.count;k++){V j=rank[y*t.w+r.first+k*r.step];if(j!=UINT32_MAX)hits[side][j].push_back(e.p);}}}return hits;
 }
-static HitLists certificate_hits(const WideBatch& b){HitLists out;for(int side=0;side<2;side++){auto& off=b.hit_offsets[side];auto& ps=b.hit_primes[side];if(off.size()!=b.candidates.size()+1||off.front()!=0||off.back()!=ps.size()||!std::is_sorted(off.begin(),off.end()))throw std::logic_error("GPU hit CSR layout mismatch");out[side].resize(b.candidates.size());for(size_t i=0;i<b.candidates.size();i++){auto& h=out[side][i];h.assign(ps.begin()+size_t(off[i]),ps.begin()+size_t(off[i+1]));for(V p:h)if(p<2)throw std::logic_error("invalid hit prime");std::sort(h.begin(),h.end());}}return out;}
 static WideBatch cpu_wide(Tile t,const std::array<std::vector<Entry>,2>& es,Options o,const Layout& l){
  WideBatch out;out.points=U(t.w)*t.h;V L=l.spec.limbs;
  std::array<std::vector<U>,2> score{std::vector<U>(out.points),std::vector<U>(out.points)};
@@ -134,6 +133,41 @@ static WideBatch cpu_wide(Tile t,const std::array<std::vector<Entry>,2>& es,Opti
  if(tile_q(t)>UINT32_MAX)while(!wrem64(r+L,tile_q(t),L))wdiv64(r+L,tile_q(t),L);
  if(wcmp(r,l.bound.data(),L)>0||wcmp(r+L,l.bound.data()+L,L)>0){out.rejected++;continue;}out.candidates.push_back(cs[i]);out.residuals.insert(out.residuals.end(),r,r+2*L);}
  return out;
+}
+// Audit scratch is bounded by points, including CPU scores, norms, hit lists and
+// ranks. Compare each reference chunk directly with the GPU CSR; do not expand
+// both sides' certificates into tile-sized nested vectors. Entries depend only
+// on the lattice basis, so row() also works on translated subtiles.
+static void audit_wide(Tile t,const std::array<std::vector<Entry>,2>& es,Options o,const Layout& l,const WideBatch& b){
+ V limit=1u<<18;
+ if(auto raw=std::getenv("GNFS_CANDIDATE_CHUNK")){std::string s(raw);if(s.empty()||s.find_first_not_of("0123456789")!=std::string::npos)throw std::runtime_error("GNFS_CANDIDATE_CHUNK must be a positive 32-bit integer");U n=std::stoull(s);if(!n||n>UINT32_MAX)throw std::runtime_error("GNFS_CANDIDATE_CHUNK must be a positive 32-bit integer");limit=V(std::min<U>(limit,n));}
+ size_t next=0;U rejected=0,chunks=0,peak=0;
+ auto visit=[&](auto&& self,Tile part,V offset)->void{
+  U points=U(part.w)*part.h;
+  if(points>limit){Tile left=part,right=part;V delta;
+   if(part.h>1){left.h=part.h/2;right.h-=left.h;right.j0+=left.h;delta=left.h*part.w;}
+   else{left.w=part.w/2;right.w-=left.w;right.lo+=left.w;delta=left.w;}
+   self(self,left,offset);self(self,right,offset+delta);return;
+  }
+  auto ref=cpu_wide(part,es,o,l);rejected+=ref.rejected;++chunks;peak=std::max(peak,points);
+  auto hits=b.has_hits?collect_hits(part,es,ref.candidates):HitLists{};
+  for(size_t i=0;i<ref.candidates.size();i++,next++){
+   if(next>=b.candidates.size())throw std::logic_error("wide GPU audit candidate mismatch");
+   const auto& a=ref.candidates[i];const auto& c=b.candidates[next];
+   if(c.pos!=a.pos+offset||c.a!=a.a||c.b!=a.b)throw std::logic_error("wide GPU audit position mismatch");
+   size_t stride=size_t(2)*l.spec.limbs;
+   if(!std::equal(ref.residuals.begin()+i*stride,ref.residuals.begin()+(i+1)*stride,b.residuals.begin()+next*stride))throw std::logic_error("wide GPU audit residual mismatch");
+   if(b.has_hits)for(int side=0;side<2;side++){
+    auto& off=b.hit_offsets[side];auto& ps=b.hit_primes[side];
+    std::vector<V> actual(ps.begin()+size_t(off[next]),ps.begin()+size_t(off[next+1]));auto& expected=hits[side][i];
+    auto distinct=[](std::vector<V>& v){std::sort(v.begin(),v.end());v.erase(std::unique(v.begin(),v.end()),v.end());};distinct(actual);distinct(expected);
+    if(actual!=expected)throw std::logic_error("GPU/CPU hit certificate mismatch");
+   }
+  }
+ };
+ visit(visit,t,0);
+ if(next!=b.candidates.size()||rejected!=b.rejected)throw std::logic_error("wide GPU audit residual mismatch");
+ std::cerr<<log_stamp()<<"audit_reference chunks="<<chunks<<" points_peak="<<peak<<" point_limit="<<limit<<"\n";
 }
 static bool split(Big n,Options o,U seed,std::vector<U>& out){
  std::vector<Big> todo{n};while(!todo.empty()){
@@ -297,8 +331,9 @@ int main(int argc,char** argv){try{auto setup_start=std::chrono::steady_clock::n
    if(j>=1&&j<=Big(qtiles)*h&&i>=-Big(w/2)&&i<Big(w)-Big(w/2))return true;}
   return false;};
  auto finish=[&](Work& wk){if(wk.fut.valid()){auto wait=std::chrono::steady_clock::now();wk.b=wk.fut.get();queue_wait_seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-wait).count();}auto host_start=std::chrono::steady_clock::now();auto& b=wk.b;const Tile& t=wk.t;const Layout& l=wk.l;U k=wk.k,qq=wk.q,root=wk.root;gpu_seconds+=wk.backend;
- if(o.audit&&!cpu){auto ref=cpu_wide(t,*wk.es,o,l);if(ref.candidates.size()!=b.candidates.size()||ref.residuals!=b.residuals||ref.rejected!=b.rejected)throw std::logic_error("wide GPU audit residual mismatch");for(size_t i=0;i<b.candidates.size();i++)if(b.candidates[i].pos!=ref.candidates[i].pos||b.candidates[i].a!=ref.candidates[i].a||b.candidates[i].b!=ref.candidates[i].b)throw std::logic_error("wide GPU audit position mismatch");}
- if(b.residuals.size()!=b.candidates.size()*size_t(2)*l.spec.limbs||(!b.factor_status.empty()&&(b.factor_status.size()!=b.candidates.size()*2||b.factors.size()!=b.factor_status.size()*b.factor_stride)))throw std::logic_error("GPU/CPU result layout mismatch");if(b.has_hits)check_hit_layout(b);auto hits=b.has_hits?(o.audit?certificate_hits(b):HitLists{}):collect_hits(t,*wk.es,b.candidates);if(o.audit&&b.has_hits){auto ref=collect_hits(t,*wk.es,b.candidates);auto distinct=[](HitLists x){for(auto& side:x)for(auto& v:side){std::sort(v.begin(),v.end());v.erase(std::unique(v.begin(),v.end()),v.end());}return x;};if(distinct(ref)!=distinct(hits))throw std::logic_error("GPU/CPU hit certificate mismatch");}size_t first=rs.size();std::vector<Rel> raw;
+ if(b.residuals.size()!=b.candidates.size()*size_t(2)*l.spec.limbs||(!b.factor_status.empty()&&(b.factor_status.size()!=b.candidates.size()*2||b.factors.size()!=b.factor_status.size()*b.factor_stride)))throw std::logic_error("GPU/CPU result layout mismatch");if(b.has_hits)check_hit_layout(b);
+ if(o.audit&&!cpu)audit_wide(t,*wk.es,o,l,b);
+ auto hits=b.has_hits?HitLists{}:collect_hits(t,*wk.es,b.candidates);size_t first=rs.size();std::vector<Rel> raw;
  // A GPU definitive cofactor reject needs no host work (audit mode re-checks it inside verify).
  std::vector<size_t> todo;todo.reserve(b.candidates.size());for(size_t i=0;i<b.candidates.size();i++){bool rejected=!b.factor_status.empty()&&(b.factor_status[2*i]==UINT32_MAX-1||b.factor_status[2*i+1]==UINT32_MAX-1);if(!rejected||o.audit)todo.push_back(i);}
  // Exact Boost verification of the survivors, split across host threads; results are merged in candidate order.

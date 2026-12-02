@@ -1,0 +1,119 @@
+{
+  "base_commit": "f45abf6a4fcaa1430766877da0ea7c7ca82ebdc0",
+  "source_note": "Working changes: bounded CPU audit and exact filtered CSR allocation",
+  "tests": [
+    "//:fused_gpu",
+    "//:nvrtc_smoke",
+    "//:cpu_e2e",
+    "//:wide_unit",
+    "//:advanced_unit"
+  ],
+  "tests_result": "PASS",
+  "audit_s3": {
+    "source_base": "f45abf6a4fcaa1430766877da0ea7c7ca82ebdc0",
+    "executable_sha256": "2e866252b49e7d28be966474e9f0bab44be14167fb3901c44ce60bab464f13ef",
+    "arguments": [
+      "114381625757888867669235779976146612010218296721242362562561842935706935245733897830597123563958705058989075147599290026879543541",
+      "--poly-file",
+      "\"C:\\Users\\hikar\\develop\\GNFS-gpu\\polys\\rsa129.poly\"",
+      "--B",
+      "6000000",
+      "--lp",
+      "268435456",
+      "--k",
+      "2",
+      "--q-min",
+      "1000000",
+      "--q-max",
+      "1003000",
+      "--width",
+      "8192",
+      "--height",
+      "4096",
+      "--q-tiles",
+      "8",
+      "--tiles",
+      "1",
+      "--audit",
+      "--log-every",
+      "1",
+      "--relation-dir",
+      "\"C:\\Users\\hikar\\develop\\GNFS-gpu\\out\\step5c\\issue15-audit-s3-final\\rels\""
+    ],
+    "exit_code": 0,
+    "process_wall_seconds": 188.7757485,
+    "peak_rss_bytes": 348823552,
+    "audit_reference": [
+      "audit_reference chunks=128 points_peak=262144 point_limit=262144"
+    ],
+    "gpu_memory": [
+      "gpu_memory requested_peak=163030668 reserved_peak=238350080 live_bucket_peak=210326272 allocs=52 cache_hits=53 trims=0 h2d_bytes=13234256 d2h_bytes=2399768"
+    ],
+    "shards": [
+      {
+        "name": "tile-0.rels",
+        "sha256": "91887c447d865241cfe114ad43a5707548e3105b35610d6a50d7c802a1d9ea3e"
+      }
+    ]
+  },
+  "all_audit_s3_short": {
+    "source_base": "f45abf6a4fcaa1430766877da0ea7c7ca82ebdc0",
+    "executable_sha256": "2e866252b49e7d28be966474e9f0bab44be14167fb3901c44ce60bab464f13ef",
+    "arguments": [
+      "114381625757888867669235779976146612010218296721242362562561842935706935245733897830597123563958705058989075147599290026879543541",
+      "--poly-file",
+      "\"C:\\Users\\hikar\\develop\\GNFS-gpu\\polys\\rsa129.poly\"",
+      "--B",
+      "6000000",
+      "--lp",
+      "268435456",
+      "--k",
+      "2",
+      "--q-min",
+      "1000000",
+      "--q-max",
+      "1003000",
+      "--width",
+      "8192",
+      "--height",
+      "512",
+      "--q-tiles",
+      "8",
+      "--tiles",
+      "1",
+      "--audit",
+      "--log-every",
+      "1",
+      "--relation-dir",
+      "\"C:\\Users\\hikar\\develop\\GNFS-gpu\\out\\step5c\\issue15-all-audit-s3\\rels\"",
+      "--all"
+    ],
+    "exit_code": 0,
+    "process_wall_seconds": 26.9829228,
+    "peak_rss_bytes": 220512256,
+    "audit_reference": [
+      "audit_reference chunks=16 points_peak=262144 point_limit=262144"
+    ],
+    "gpu_memory": [
+      "gpu_memory requested_peak=341592708 reserved_peak=543281920 live_bucket_peak=529469184 allocs=51 cache_hits=137 trims=0 h2d_bytes=13250144 d2h_bytes=781744"
+    ],
+    "shards": [
+      {
+        "sha256": "6e2cfc6670c576a7e50cf5eff24a15bc68df516b32b0b4ffdf9577dca21de5bf",
+        "name": "tile-0.rels"
+      }
+    ]
+  },
+  "previous_audit": {
+    "note": "Separate historical run; not a controlled timing comparison. Shard footer timing differs.",
+    "normalized_relations_sha256": "8eee6636a9d83482d6547efeae26eabd30f77eb4141227119b63087fa342509f",
+    "relation_rows": 145,
+    "peak_rss_bytes": 854790144,
+    "source_commit": "7d502d7",
+    "same_order_and_certificates": true
+  },
+  "not_run": [
+    "Full S3/16K regions with --audit or --exact-audit",
+    "Performance A/B for additional filtered-CSR D2H synchronizations"
+  ]
+}

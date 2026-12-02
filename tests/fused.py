@@ -28,6 +28,7 @@ with tempfile.TemporaryDirectory(prefix='gnfs-fused-') as temp:
     spill0 = 0
     queue_boundary = 0
     inplace_queued = 0
+    filter_reduced = False
     for case, (n, y0, y1, c) in enumerate(pairs):
         poly = root / f'{case}.poly'
         poly.write_text(f'n: {n}\nY0: {y0}\nY1: {y1}\nskew: 1\n' +
@@ -81,6 +82,10 @@ with tempfile.TemporaryDirectory(prefix='gnfs-fused-') as temp:
             counts = {k: int(v) for k, v in re.findall(r'profile count=(\w+) total=(\d+)', result.stderr)}
             assert 'resieve_fallback' not in counts or name.startswith(('queue-cap', 'resieve-queue', 'resieve-slots', 'hit-cap')), (name, counts)
             inplace_queued += counts.get('resieve_inplace_queued', 0)
+            before = counts.get('resieve_hits_before_filter', 0)
+            after = counts.get('resieve_hits_after_filter', 0)
+            assert after <= before, counts
+            filter_reduced |= after < before
             if name == 'csr-wide':
                 assert counts['resieve_csr_wide0'] + counts['resieve_csr_wide1'] > 0 and counts.get('resieve_csr_wide1') == counts.get('fused_tiles'), counts
             if name == 'hit-cap':
@@ -89,6 +94,9 @@ with tempfile.TemporaryDirectory(prefix='gnfs-fused-') as temp:
                 assert counts.get('resieve_wide_fallback', 0) > 0, counts
             if name.startswith('chunks'):
                 assert counts.get('candidate_chunk_splits', 0) > 0, counts
+                audits = re.findall(r'audit_reference chunks=(\d+) points_peak=(\d+) point_limit=(\d+)', result.stderr)
+                assert len(audits) == 3 and all(int(n) > 1 and 0 < int(peak) <= int(limit) == 8
+                                               for n, peak, limit in audits), result.stderr
             if name == 'resieve-queue':
                 assert counts['resieve_queued0'] + counts['resieve_queued1'] > 0, counts
                 peak = max(counts['resieve_queue_peak0'], counts['resieve_queue_peak1'])
@@ -172,12 +180,19 @@ with tempfile.TemporaryDirectory(prefix='gnfs-fused-') as temp:
                     if not line.startswith('#')]
             assert ('count=fused_tiles' in result.stderr) == (label == 'wide' and mode != '0'), result.stderr
             counts = {k: int(v) for k, v in re.findall(r'profile count=(\w+) total=(\d+)', result.stderr)}
+            before = counts.get('resieve_hits_before_filter', 0)
+            after = counts.get('resieve_hits_after_filter', 0)
+            assert after <= before, counts
+            filter_reduced |= after < before
             if mode == 'chunk':
                 assert counts.get('candidate_chunk_splits', 0) + counts.get('candidate_chunk_presplits', 0) > 0, counts
+                audits = re.findall(r'audit_reference chunks=(\d+) points_peak=(\d+) point_limit=(\d+)', result.stderr)
+                assert len(audits) == 1 and int(audits[0][0]) > 1 and 0 < int(audits[0][1]) <= 64, result.stderr
             if mode == 'blocks':
                 blocks = max(blocks, counts.get('resieve_inplace_blocks', 0))
             if reference is None:
                 reference = rows
             assert rows == reference, label
 assert blocks > 1, 'the in-place CSR never used more than one block'
+assert filter_reduced, 'no CSR shrank after residual filtering'
 print('fused gates / exact norms / odd row widths / 16K segments / spill / rare / both overflow fallbacks / resieve queue OK')
