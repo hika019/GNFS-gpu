@@ -43,6 +43,8 @@ int main(){
  for(int i=0;i<10000;i++){U n=rng()|1;if(n==1)n=3;U a=rng()%n,b=rng()%n;assert(mul(a,b,n)==((boost::multiprecision::cpp_int(a)*b)%n).convert_to<U>());U g;U x=inv(a,n,g);assert(g==gcd(a,n));if(g==1)assert(mul(a,x,n)==1);}
  Poly f{{8,12,2,1},21};
  for(Tile t: {Tile{1,0,0,1,-32,1,64,13},Tile{2,0,1,1,-32,-3,64,13},Tile{5,2,0,1,-31,0,63,17}}){for(int s=0;s<2;s++)for(auto e:entries(f,t,s,40,1024))for(V i=0;i<t.w*t.h;i++){auto c=point(t,i);assert(hit(e,t,i)==(mod(c.a-I(e.r)*c.b,e.mod)==0));}}
+ // Segmenting a row loses or duplicates no hit, at every boundary and step.
+ for(V step:{1u,2u,3u,7u,64u,1000u})for(V first=0;first<70;first+=3)for(V w:{1u,63u,64u,65u,200u}){if(first>=w)continue;Row r{first,step,1+(w-1-first)/step};for(V seg:{1u,2u,7u,16u,64u,256u}){V seen=0;for(V x0=0;x0<w;x0+=seg){V x1=x0+seg<w?x0+seg:w;Row q=row_segment(r,x0,x1);for(V x=x0;x<x1;x++){bool want=x>=first&&(x-first)%step==0,got=q.count&&x-x0>=q.first&&(x-x0-q.first)%q.step==0&&(x-x0-q.first)/q.step<q.count;assert(want==got);}assert(!q.count||q.first+(q.count-1)*q.step<x1-x0);seen+=q.count;}assert(seen==r.count);}}
  Side s{};s.n=s.rem=2520;strip(s,2);strip(s,3);strip(s,5);assert(s.rem==7&&s.small==6);Options o;o.lp=100;classify(s,o);assert(s.status==1&&s.size==7);U n=1;for(V i=0;i<s.size;i++)n*=s.factors[i];assert(n==2520);
  for(U v:{91ULL,10403ULL,8051ULL,1022117ULL}){U d=0;for(U seed=1;seed<100&&!d;seed++)d=rho(v,seed,1000);assert(d>1&&d<v&&v%d==0);d=0;for(U seed=6;seed<100&&!d;seed++)d=ecm(v,seed,100);assert(d>1&&d<v&&v%d==0);}
  assert(prime(18446744073709551557ULL));assert(!prime(341550071728321ULL));assert(!prime(3825123056546413051ULL));

@@ -1118,3 +1118,47 @@ GPU time: 409.1 s total wall of GPU runs incl. copies and nsys post-processing (
 PASS: //:bench_unit //:timing_study_unit (no product code changed).
 Artifacts: validation/step5-entry/ (README, analyze_nsys.py, export_results.py, CSV/JSON,
   manifest, executed scripts). Local reports: out/step5-entry/nsys/*.nsys-rep (hashes in manifest).
+
+2026-12-02 JST: ARCH-PLAN step 5b, fused sieve locality and fused 16K rows (#14, #1)
+Environment: Windows 11, RTX 4090 (WDDM, driver 617.42), NVRTC 13.0.2, Bazel. Base = origin/master
+  d8cedb5 //:gnfs_native (SHA-256 3c292b89..., same as steps 4/5-entry); new = 54cfb41 (5ec7ec5d...).
+  Warm CUBIN cache, CUDA driver disk cache off, event timing off, no GNFS_PROFILE, inflight 6.
+CHANGE: bucket_walk warps own 32 consecutive entries of one 64-row chunk (adjacent warps take different
+  chunks) and reserve bucket slots with one atomic per (warp, bucket) via __match_any_sync; FK groups
+  launch one thread per entry and send entries without an FK basis to a bounded rare list (second
+  launch). Full buckets spill (key, record) into a bounded pool scanned only by full buckets; the whole
+  tile reruns the legacy path only if the pool, rare list or candidate list overflows. Rows wider than
+  48 KB of 32-bit shared scores are split into 8192-column segments (bucket key = row, segment); the
+  logical tile, positions, candidate IDs and seeds are unchanged. fk_min with fused sieving: w*128 -> w*32.
+  Scores stay 32-bit (no 16-bit saturation proof). Diagnostic env vars: GNFS_FUSED_SEGMENT_BITS,
+  GNFS_FUSED_SPILL_CAP (tests only).
+DIAGNOSIS (GNFS_PROFILE, S3 220 tiles; ncu unavailable, ERR_NVGPUCTRPERM): side-1 sparse bucket_walk
+  0.654 s base; 0.145 s without atomics and stores; 0.563 s with atomics only -> row-counter atomic
+  contention dominated. Aggregation 0.424 s, chunk spreading 0.304 s, both 0.284 s. FK group remains
+  atomic-bound (0.12 s vs 0.031 s walk-only). DRAM traffic not measured.
+MEASURED (interleaved base/new, 3 runs each, medians [min,max]):
+  S3 8192x4096, q-tiles 8, 1760 tiles: native 11.785 [11.694,12.164] -> 7.112 [7.037,7.200] s;
+  process 12.991 [12.759,13.329] -> 8.217 [8.196,8.322] s; unique rel/s 5444 -> 9020 (x1.66);
+  allocator requested peak 1.235 -> 0.830 GB, reserved peak 2.348 -> 1.341 GB.
+  16K 16384x8192, q-tiles 2, 440 tiles (same q range): native 20.139 [20.125,20.162] -> 6.100
+  [6.100,6.112] s; process 21.240 -> 7.220 s; unique rel/s 4443 -> 14670 (x3.30); requested peak
+  6.917 -> 2.805 GB, reserved 7.446 -> 4.627 GB. Base used the non-fused path at 16K.
+  All 12 runs: identical canonical relation sets and certificate hashes per width (S3 unique 64,153,
+  certificate b7f0b222..., equal to the step 5-entry reference; 16K unique 89,485, f7c29295...).
+  fk_min A/B on S3 (new binary): w*32 7.001 [6.980,7.008] s vs w*128 8.409 [8.401,8.516] s;
+  w*16 6.854 [6.832,7.225] vs w*32 7.022 [6.970,7.047] (overlap, not adopted).
+  16K segments vs 64 KiB opt-in (row_pre_mark, 56 tiles): 2x8192/512 thr 0.275 s; 1x16384/512
+  0.337 s; 1x16384/1024 0.260 s (wall within noise); opt-in prototype reverted.
+  Full-tile fallbacks in S3 220 tiles: 5 -> 0 (5 full buckets rescued, 33,893 spilled records).
+  nsys S3 tiles 800-899: GPU busy 90.8% -> 92.8%, busy 6.10 -> 3.76 ms/tile; kernel ms per 100 tiles
+  sieve 584.6 -> 365.5, resieve 204.8 -> 230.5 (fk_min shift), cofactor 75.0 -> 77.6.
+  128-bit fixture (validation/step4/wide128.*): expected relation recovered.
+NOT DONE (#14): count+prefix-sum packed buckets, row-band processing, one-side-at-a-time non-fused
+  fallback, 16-bit scores. NOT MEASURED (#1): DRAM read/write bytes.
+TESTS: PASS //:unit (new row_segment brute-force check) //:wide_unit //:cpu_e2e //:scale_cpu
+  //:advanced_unit //:advanced_cpu //:finish_unit //:polyselect_unit //:progress_e2e //:bench_unit
+  //:msieve_smoke //:msieve_e2e //:postprocess_compare_unit //:kernel_timing_unit //:timing_study_unit
+  //:wddm_unit //:nvrtc_smoke, build //:gnfs; GPU PASS //:advanced_gpu //:gpu_e2e //:fused_gpu (--audit vs
+  CPU reference: spill, 16/8-column segments, rare entries, both overflow fallbacks, 16K two segments).
+GPU time: 1466.6 (about 24.4 min; the 808 s GPU test run is mostly CPU audit) s total wall of GPU runs incl. NVRTC compiles, tests and nsys (gpu-time.csv).
+Artifacts: validation/step5b/ (README, CSV/JSON, scripts, manifest).

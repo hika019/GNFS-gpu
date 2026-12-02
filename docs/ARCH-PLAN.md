@@ -40,7 +40,7 @@
 
 | # | 内容 | 状態 | 現行コードでの確認 |
 |---|---|---|---|
-| 1 | 16K幅でfused無効 | 未解決 | `gpu.cpp:85` `w*4<=48*1024` |
+| 1 | 16K幅でfused無効 | 順5bで対応（PRのマージ待ち。DRAM bytesは未計測） | `gpu.cpp:85` `w*4<=48*1024` |
 | 2 | 厳密ノルム二次評価 | 未解決 | `wnorm` の d(d+1) 回乗算 |
 | 3 | 内部同期・D2H | 未解決・**統合→#25** | `Dev::get` が毎回 `cuStreamSynchronize` |
 | 4 | resieve重複走査 | 未解決 | `gpu.cpp:208-213` 固定slot、overflow時にside全体を再実行 |
@@ -53,7 +53,7 @@
 | 11 | filter後収率でパラメータ選択 | **統合→#30** | — |
 | 12 | 再起動・全体走査の繰り返し | 未解決・#33/#38へ統合済み（Issue本文の方針） | — |
 | 13 | VRAMプール予約制限 | 未解決。**計測部分は#44で着手** | `gpu.cpp:46-53` 2冪・stream別・上限なし |
-| 14 | スコア・bucketの局所化 | 未解決（#1と同時に扱う） | — |
+| 14 | スコア・bucketの局所化 | 部分的（順5b: overflow行の救済、16Kの区間化。詰めたbucket・band・16bitは未実施） | — |
 | 15 | 固定resieve slot | 未解決 | `RESIEVE_SLOTS` |
 | 16 | FB・Entryの冗長フィールド | 未解決 | `sizeof(Entry)==32` |
 | 17 | 補因子・証明書の圧縮 | 未解決 | — |
@@ -298,3 +298,25 @@ graph TD
   S3は8192幅なので、#1の16K幅の部分は今回の計測の対象外。
 
 証跡・再現手順・限界: `validation/step5-entry/README.md`。
+
+### 順5bの実施記録（2026-12-02 JST）
+
+- fused sieveのbucket_walkは、行カウンタへのglobal atomicの集中が主因だった（atomicを外すと
+  side 1の疎なentryの時間が0.654秒から0.145秒、atomicだけ残すと0.563秒。ncuは使えないため変種で比較）。
+  warpごとに別の64行chunkを持たせ、warp内の同じbucketへの書き込みを1回のatomicにまとめた。
+  FK群はentryごとに1 threadにし、FK基底のないentryだけを別のlaunchで処理する。
+- 満杯のbucketは上限付きのspill poolへ入れ、溢れた行だけを救済する。S3の220タイルで
+  2.3%あったタイル全体のfallbackは0になった。
+- 16K幅は、行を8192列の区間に分けてfusedで処理する（論理タイル・候補ID・seedは不変）。
+  64 KiBのshared memory opt-inも試したが、wallの差はばらつきの範囲で、どの幅でも動く区間方式を選んだ。
+  FK境界（fk_min）はfused有効時にw×128からw×32へ変えた。resieveも同じ境界を使う。
+- 同じセッションで旧master（d8cedb5）と交互に各3回。S3のnative中央値は11.785秒→7.112秒、
+  一意relation/秒は1.66倍、reserved peakは2.35GB→1.34GB。16K（16384×8192、440タイル）は
+  20.139秒→6.100秒、3.30倍、requested peakは6.92GB→2.80GB。全runで関係集合と証明書が一致した。
+- 未実施: count＋prefix sumによる詰めたbucket、row-band単位の処理、非fused経路の片側ずつの処理、
+  16bitスコア。DRAMの読み書き量は計測できていない。このため#14は完了条件を全部は満たしていない。
+  #1は、DRAM bytesを除く条件を満たした。
+- 再測定（nsys、S3 tile 800〜899）ではGPU稼働92.8%、kernel時間はsieve約53%、resieve約33%、
+  cofactor約11%。次はbucket_walkのFK群のatomic、row_pre_mark、resieve（5c）が候補。
+
+証跡・再現手順・限界: `validation/step5b/README.md`。

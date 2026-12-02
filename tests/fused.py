@@ -1,6 +1,8 @@
-"""Fused side gates must preserve exact relations, including overflow fallback."""
+"""Fused side gates must preserve exact relations: bucket spill, row segments,
+rare (non-FK) entries and both overflow fallbacks."""
 import argparse
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -21,13 +23,22 @@ with tempfile.TemporaryDirectory(prefix='gnfs-fused-') as temp:
              (1014077, -25, 2, [-3, 5, -1, -5, 3]),
              (10763, -13, 2, [0, -pow(13 * pow(2, -1, 10763) % 10763, 2, 10763), 0, 1])]
     used = 0
+    rare = 0
     for case, (n, y0, y1, c) in enumerate(pairs):
         poly = root / f'{case}.poly'
         poly.write_text(f'n: {n}\nY0: {y0}\nY1: {y1}\nskew: 1\n' +
                         ''.join(f'c{i}: {v}\n' for i, v in enumerate(c)))
+        # Width 63 with 16-column segments leaves a final 15-column segment; a
+        # one-slot bucket sends almost every sparse hit to a large spill pool, and
+        # GNFS_FK_MIN=64 moves prime powers without an FK basis to the rare list.
         variants = [('legacy', {'GNFS_FUSED_SIEVE': '0'}),
                     ('fused', {'GNFS_FUSED_SIEVE': '1'}),
-                    ('bucket-overflow', {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_BUCKET_CAP': '1'}),
+                    ('bucket-spill', {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_BUCKET_CAP': '1', 'GNFS_FUSED_SPILL_CAP': '100000'}),
+                    ('segments', {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_SEGMENT_BITS': '4'}),
+                    ('segments-spill', {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_SEGMENT_BITS': '3', 'GNFS_FUSED_BUCKET_CAP': '1', 'GNFS_FUSED_SPILL_CAP': '100000'}),
+                    ('rare', {'GNFS_FUSED_SIEVE': '1', 'GNFS_FK_MIN': '64'}),
+                    ('rare-segments-spill', {'GNFS_FUSED_SIEVE': '1', 'GNFS_FK_MIN': '64', 'GNFS_FUSED_SEGMENT_BITS': '4', 'GNFS_FUSED_BUCKET_CAP': '1', 'GNFS_FUSED_SPILL_CAP': '100000'}),
+                    ('bucket-overflow', {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_BUCKET_CAP': '1', 'GNFS_FUSED_SPILL_CAP': '1'}),
                     ('list-overflow', {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_LIST_CAP': '1'})]
         expected = None
         for name, flags in variants:
@@ -43,15 +54,22 @@ with tempfile.TemporaryDirectory(prefix='gnfs-fused-') as temp:
             if expected is None:
                 expected = rows
             assert rows == expected, (case, name)
+            counts = {k: int(v) for k, v in re.findall(r'profile count=(\w+) total=(\d+)', result.stderr)}
+            if name not in ('legacy', 'bucket-overflow', 'list-overflow'):
+                assert counts.get('fused_tiles') == 3 and 'fused_bucket_fallback' not in counts, (name, counts)
             if name == 'fused':
-                assert 'count=fused_tiles total=3' in result.stderr, result.stderr
                 used += 1
+            elif 'spill' in name:
+                assert counts['fused_spilled0'] + counts['fused_spilled1'] > 0, (name, counts)
+            if name.startswith('rare'):
+                rare += counts['fused_rare0'] + counts['fused_rare1']
             elif name == 'bucket-overflow':
                 assert 'count=fused_bucket_fallback total=' in result.stderr, result.stderr
             elif name == 'list-overflow':
                 assert 'count=fused_list_fallback total=' in result.stderr, result.stderr
-        print(f'degree {len(c)-1}: fused, bucket overflow and list overflow match legacy per tile')
+        print(f'degree {len(c)-1}: fused, spill, segments, rare entries and both overflows match legacy per tile')
     assert used == len(pairs)
+    assert rare > 0, 'no rare (non-FK) entry was exercised'
     # Preserve the root modulo N while spanning FP32/FP64 coefficient limits.
     # Zero reports are valid here; --audit compares the entire candidate set
     # and residuals against independent integer CPU scoring/norm evaluation.
@@ -77,13 +95,13 @@ with tempfile.TemporaryDirectory(prefix='gnfs-fused-') as temp:
             if mode == '1':
                 assert 'count=fused_tiles total=1' in result.stderr, result.stderr
         print(f'{exponent}-bit coefficient scale: exact CPU audit matches')
-    # --all and rows larger than the shared-memory budget retain the reference path.
+    # --all keeps the reference path; 16K rows (64 KiB of scores) use two segments.
     for label, width, extra in [('all', 63, ['--all']), ('wide', 16384, []), ('default-small', 63, [])]:
         reference = None
         for mode in ('0', '1'):
             directory = root / f'{label}-{mode}'
             cmd = [str(binary), '10763', '--poly-file', str(root / '0.poly'),
-                   '--B', '100', '--lp', '300', '--width', str(width), '--height', '1',
+                   '--B', '100', '--lp', '300', '--width', str(width), '--height', '2',
                    '--tiles', '1', '--audit', '--sieve-only', '--relation-dir', str(directory), *extra]
             flags = dict(env, GNFS_FUSED_SIEVE=mode)
             if label == 'default-small' and mode == '1':
@@ -93,8 +111,8 @@ with tempfile.TemporaryDirectory(prefix='gnfs-fused-') as temp:
             assert result.returncode == 0, result.stderr
             rows = [line for line in (directory / 'tile-0.rels').read_text().splitlines()
                     if not line.startswith('#')]
-            assert 'count=fused_tiles' not in result.stderr, result.stderr
+            assert ('count=fused_tiles' in result.stderr) == (label == 'wide' and mode == '1'), result.stderr
             if reference is None:
                 reference = rows
             assert rows == reference, label
-print('fused gates / exact norms / odd row widths / both overflow fallbacks OK')
+print('fused gates / exact norms / odd row widths / 16K segments / spill / rare / both overflow fallbacks OK')

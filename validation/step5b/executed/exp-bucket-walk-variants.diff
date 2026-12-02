@@ -1,0 +1,56 @@
+diff --git a/src/gpu.cpp b/src/gpu.cpp
+index 20d08dd..dd898d1 100644
+--- a/src/gpu.cpp
++++ b/src/gpu.cpp
+@@ -163,11 +163,11 @@ static bool fused_mark(Tile t,WideSpec sp,const std::array<SideEntries,2>& ent,C
+   double fraction=side?1.0:0.125;
+   V cap=std::max<V>(1,V(std::min<double>(t.w,double(t.w)*e.bucket_density*fraction*1.25+256)));
+   cap=std::min<V>(t.w,std::max<V>(1,env_v("GNFS_FUSED_BUCKET_CAP",cap)));
+-  Dev<V> buckets(size_t(t.h)*cap),bcount(t.h),overflow(1);bcount.zero();overflow.zero();count.zero();
++  Dev<V> buckets(size_t(t.h)*cap),bcount(t.h),overflow(2);bcount.zero();overflow.zero();count.zero();
+   CUdeviceptr mask=side?0:gate.p;std::vector<V> ranges;
+   for(auto g:e.groups){if(g.lo==g.hi)continue;if(g.dense){ranges.push_back(g.lo);ranges.push_back(g.hi);ranges.push_back(g.cooperative);continue;}
+-   V ne=g.hi-g.lo;U tasks=U(ne)*((t.h+63)/64);CUdeviceptr es=e.es->p+U(g.lo)*sizeof(Entry);
+-   for(U base=0;base<tasks;){U amount=std::min<U>(tasks-base,U(1)<<24);K(bucket_walk,amount,es,ne,t,base,amount,g.fk,mask,buckets.p,bcount.p,cap,overflow.p);base+=amount;}}
++   V ne=g.hi-g.lo;static V variant=env_v("GNFS_EXP_BW",0);U tasks=(!g.fk&&(variant&2))?U((ne+31)/32)*32*((t.h+63)/64):(g.fk&&(variant&16))?U(ne):U(ne)*((t.h+63)/64);CUdeviceptr es=e.es->p+U(g.lo)*sizeof(Entry);
++   for(U base=0;base<tasks;){U amount=std::min<U>(tasks-base,U(1)<<24);const char* kn=side?(g.fk?"bw1f":"bw1r"):(g.fk?"bw0f":"bw0r");driver().launch(kn,grid(amount),BLOCK,es,ne,t,base,amount,g.fk,mask,buckets.p,bcount.p,cap,overflow.p,variant);base+=amount;}}
+   Dev<V> rg(ranges.size());rg.upload(ranges.data());V first=side?2:0,degree=side?sp.degree:1;
+   driver().launch_shared("row_pre_mark",t.h,threads,t.w*4,e.es->p,rg.p,V(ranges.size()/3),t,buckets.p,bcount.p,cap,mask,overflow.p,dc+U(first)*sizeof(double),fc+U(first)*sizeof(float),degree,e.bias,margin,side?shift1:shift0,side?coeff_shift1:coeff_shift0,positions.p,scores.p,count.p,capacity,side?gate.p:CUdeviceptr(0));
+   if(overflow.get(0)){driver().count("fused_bucket_fallback",1);return false;}
+diff --git a/src/wide_device.cuh b/src/wide_device.cuh
+index b1b2fa4..fabca64 100644
+--- a/src/wide_device.cuh
++++ b/src/wide_device.cuh
+@@ -75,14 +75,26 @@ extern "C" __global__ void row_sieve(const Entry* es,const V* ranges,V nr,Tile t
+ // existing conservative norm bounds and no Hopper-specific instructions.
+ // Every sparse hit goes to a row bucket. Overflow invalidates the fused result;
+ // the caller reruns the legacy path rather than using an incomplete score.
+-extern "C" __global__ void bucket_walk(const Entry* es,V ne,Tile t,U base,U count,bool use_fk,const V* gate,V* buckets,V* bcount,V cap,V* overflow){
+- U id=U(blockIdx.x)*blockDim.x+threadIdx.x;if(id>=count)return;id+=base;Entry e=es[id%ne];V chunk=V(id/ne);bool fk=use_fk&&fk_ok(e,t);if(fk&&chunk)return;
+- auto emit=[&](V y,V x){V pos=y*t.w+x;if(gate&&!((gate[pos>>5]>>(pos&31))&1))return;V k=atomicAdd(bcount+y,1u);if(k<cap)buckets[U(y)*cap+k]=(x<<11)|e.weight;else atomicExch(overflow,1u);};
+- if(fk){FK f=fk_reduce(I(e.mod),I(mul(e.slope,e.rowcoef,e.mod)),t.w);I x=-t.lo,y=-t.j0;while(y<0)fk_next(f,t.w,x,y);while(y<I(t.h)){emit(V(y),V(x));fk_next(f,t.w,x,y);}return;}
++// EXPERIMENT variant bits: 1 warp-aggregated row counters, 2 chunk-spread mapping, 4 no atomic/store, 8 atomic only
++__device__ inline void bucket_walk_body(const Entry* es,V ne,Tile t,U base,U count,bool use_fk,const V* gate,V* buckets,V* bcount,V cap,V* overflow,V variant){
++ U id=U(blockIdx.x)*blockDim.x+threadIdx.x;if(id>=count)return;id+=base;V entry,chunk;
++ if(!use_fk&&(variant&2)){V nch=(t.h+63)/64;U wi=id/32;chunk=V(wi%nch);U ei=(wi/nch)*32+(id&31);if(ei>=ne)return;entry=V(ei);}else{entry=V(id%ne);chunk=V(id/ne);}
++ if(use_fk&&(variant&16)){entry=V(id);chunk=0;}Entry e=es[entry];bool fk=use_fk&&fk_ok(e,t);if(fk&&chunk)return;if(use_fk&&(variant&16)&&!fk)return;V sink=0;
++ auto emit=[&](V y,V x){V pos=y*t.w+x;if(gate&&!((gate[pos>>5]>>(pos&31))&1))return;if(variant&4){sink+=pos^e.weight;return;}V k=atomicAdd(bcount+y,1u);if(variant&8){sink+=k;return;}if(k<cap)buckets[U(y)*cap+k]=(x<<11)|e.weight;else atomicExch(overflow,1u);};
++ auto agg=[&](bool have,V y,V x){if(have){V pos=y*t.w+x;if(gate&&!((gate[pos>>5]>>(pos&31))&1))have=false;}
++  unsigned act=__activemask(),want=__ballot_sync(act,have);if(!have)return;
++  unsigned peers=__match_any_sync(want,y);V lane=threadIdx.x&31;int leader=__ffs(peers)-1;V b=0;if(lane==V(leader))b=atomicAdd(bcount+y,V(__popc(peers)));b=__shfl_sync(peers,b,leader);V k=b+V(__popc(peers&((1u<<lane)-1)));
++  if(k<cap)buckets[U(y)*cap+k]=(x<<11)|e.weight;else atomicExch(overflow,1u);};
++ if(fk){FK f=fk_reduce(I(e.mod),I(mul(e.slope,e.rowcoef,e.mod)),t.w);I x=-t.lo,y=-t.j0;while(y<0)fk_next(f,t.w,x,y);while(y<I(t.h)){emit(V(y),V(x));fk_next(f,t.w,x,y);}if(sink==0xdeadbeefu)overflow[1]=sink;return;}
+  V y0=chunk*64;if(y0>=t.h)return;V y1=t.h-y0<64?t.h:y0+64;
+- if(e.divisor==1&&e.step==e.mod){U m=e.step,a=mul(e.slope,e.rowcoef,m),x=row(e,t,y0).first;for(V y=y0;y<y1;y++){for(U xx=x;xx<t.w;xx+=m)emit(y,V(xx));x+=a;if(x>=m)x-=m;}return;}
+- for(V y=y0;y<y1;y++){Row r=row(e,t,y);for(V k=0;k<r.count;k++)emit(y,r.first+k*r.step);}
++ if(e.divisor==1&&e.step==e.mod){U m=e.step,a=mul(e.slope,e.rowcoef,m),x=row(e,t,y0).first;
++  if((variant&1)&&m>=t.w){for(V y=y0;y<y1;y++){agg(x<t.w,y,V(x));x+=a;if(x>=m)x-=m;}return;}
++  for(V y=y0;y<y1;y++){for(U xx=x;xx<t.w;xx+=m)emit(y,V(xx));x+=a;if(x>=m)x-=m;}if(sink==0xdeadbeefu)overflow[1]=sink;return;}
++ for(V y=y0;y<y1;y++){Row r=row(e,t,y);for(V k=0;k<r.count;k++)emit(y,r.first+k*r.step);}if(sink==0xdeadbeefu)overflow[1]=sink;
+ }
++extern "C" __global__ void bucket_walk(const Entry* es,V ne,Tile t,U base,U count,bool use_fk,const V* gate,V* buckets,V* bcount,V cap,V* overflow,V variant){bucket_walk_body(es,ne,t,base,count,use_fk,gate,buckets,bcount,cap,overflow,variant);}
++#define BWK(name) extern "C" __global__ void name(const Entry* es,V ne,Tile t,U base,U count,bool use_fk,const V* gate,V* buckets,V* bcount,V cap,V* overflow,V variant){bucket_walk_body(es,ne,t,base,count,use_fk,gate,buckets,bcount,cap,overflow,variant);}
++BWK(bw1r) BWK(bw1f) BWK(bw0r) BWK(bw0f)
+ // Small moduli have thousands of hits per row. Share each congruence across a
+ // warp so the p=2 thread does not serialize an entire half-row of atomic adds.
+ extern "C" __global__ void walk_small(const Entry* es,V ne,Tile t,U base,U count,V* score){

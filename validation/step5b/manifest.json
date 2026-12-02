@@ -1,0 +1,59 @@
+{
+ "base_binary": {
+  "source_commit": "d8cedb5 (origin/master)",
+  "sha256": "3c292b89eafe13aa2842b9390290d35e785907f54eab9ce6907f2ec11cb3216e",
+  "note": "same SHA-256 as validation/step4 and step5-entry"
+ },
+ "new_binary": {
+  "source_commit": "54cfb41 (Localize fused sieve buckets and fuse 16K rows)",
+  "sha256": "5ec7ec5d58b61c071b8ba0b5c945c7baf9576774032843a1ce6f8c688e8a6e96",
+  "note": "bazel build //:gnfs_native at 54cfb41 reproduces this SHA-256"
+ },
+ "diagnostic_binaries": {
+  "exp1": "58ec7aabee5287fb575483173240dbf8e286a5bc3d2b87bf6f578a591daa7be1",
+  "exp2": "da2ebb92cb847804c842a1c14c63dcd718421151e64ddb869d423bd25b9d8078",
+  "expA (new2 + 64 KiB opt-in)": "62f1db4b68fc81004d4922cf7430822a4fb14f7507e601d353ca0834d4357488",
+  "new1": "4ebe0e89c4a7262823a8d0320dfb07c0d9d8204c3ee5813d87c991993c5046ad",
+  "new2": "f73d5c3da8025c3ad560c94ff46c2e637be19495814498663d10049728698f72",
+  "note": "intermediate/diagnostic builds, not committed; variant code in executed/exp-bucket-walk-variants.diff"
+ },
+ "inputs": {
+  "polys/rsa129.poly": "8cb90c17e977238764dd2eae7b6752826fe650b2c9dad9c6342f88e171f5a128",
+  "validation/step4/wide128.poly": "531a9e0ec963e2b6de714cfe1084489e19d0ab385381145b55a117bfa42035b8"
+ },
+ "regions": {
+  "common": "N=RSA-129 --poly-file polys/rsa129.poly --B 6000000 --lp 268435456 --k 2 --q-min 1000000 --q-max 1003000 --log-every 100 --relation-dir {rels}",
+  "s3": "--width 8192 --height 4096 --q-tiles 8 --tiles 1760",
+  "k16": "--width 16384 --height 8192 --q-tiles 2 --tiles 440",
+  "s3short (GNFS_PROFILE)": "--width 8192 --height 4096 --q-tiles 8 --tiles 220",
+  "k16short (GNFS_PROFILE)": "--width 16384 --height 8192 --q-tiles 2 --tiles 56",
+  "wide128": "10763 --poly-file validation/step4/wide128.poly --B 100 --width 8 --height 1 --tiles 1 --all --rho 1048576 --curves 8 --ecm-b1 2000 --lpb0 39 --lpb1 39 --k 4"
+ },
+ "env": {
+  "CUDA_CACHE_DISABLE": "1",
+  "GNFS_NVRTC_CACHE": "out/step5b/warm-cache (hit in every A/B run)",
+  "GNFS_KERNEL_TIMING": "0",
+  "GNFS_PROFILE": "unset except experiments.csv"
+ },
+ "references": {
+  "s3": {
+   "unique_relations": 64153,
+   "unique_sha256": "6e739e248aa71cb673b98db914c94c9d1b614bc25289d1fb4dd1c278984c9400",
+   "certificate_sha256": "b7f0b2224c038864244e74cabd9667af11aa9fe8261f12584df53cca0f12931d"
+  },
+  "k16": {
+   "unique_relations": 89485,
+   "unique_sha256": "43ac025888d910e5b295aef802d3f137d78142924938f04043adbe8a4f9861b3",
+   "certificate_sha256": "f7c29295dd01b90897dec28fe9b86374b7dbb961c06747eda9076261a447b1f3"
+  },
+  "wide128_expected_relation": "2,1:8000000b,80000407,800007d1,4000e58bb:25"
+ },
+ "nsys": {
+  "tool": "NVIDIA Nsight Systems 2026.3.2 (diagnostic only)",
+  "report": "out/step5b/nsys/new3-i6-0800.nsys-rep",
+  "sha256": "49241c3e535d776ae6566e7e76dc6740c35c8f5a0759050d3610f93ece010a88",
+  "options": "-t cuda -s none --cpuctxsw=none --cuda-event-trace=false"
+ },
+ "os": "Windows-11-10.0.26300-SP0",
+ "gpu": "NVIDIA GeForce RTX 4090, driver 617.42, WDDM"
+}
