@@ -59,6 +59,8 @@ GPU 実行の終了時には `gpu_memory` 行に、デバイスメモリの要�
 
 `GNFS_GPU_DEVICE` は使う GPU の番号（既定 0）、`GNFS_NVRTC_CACHE` はコンパイル済み GPU コードのキャッシュ先です。`GNFS_PROFILE=1` はカーネルごとの時間を表示しますが、毎回同期するため性能計測には使いません。`--audit` と `--exact-audit` は GPU の結果を独立した CPU 参照と照合します。
 
+`GNFS_KERNEL_TIMING=1` は追加の同期をせずにCUDA eventでGPU収集を計測します。`GNFS_KERNEL_SAMPLE_EVERY=16` で間引き、未指定の1で全件を測ります。cold/warmとoff/onの比較には `//:timing_study` を使います。再実行手順、実測overhead、工程別の内訳と制約は [docs/MEASUREMENT.md](docs/MEASUREMENT.md) にあります。
+
 ## 検証
 
 ```sh

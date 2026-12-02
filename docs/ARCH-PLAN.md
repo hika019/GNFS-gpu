@@ -232,7 +232,7 @@ graph TD
 - #45 GPU CIの方式
 - Linuxでの確認
 - MsieveのCUDA版（NVRTCでPTXを作る方針。MSVCやシステムのnvccは使わない）
-- #46 のWindows実機での30分試験（4の後に行う）
+- #46 の残り（dispatch分割、他工程の試験、実際のdriver reset後の復旧。4の後に実施した30分同時負荷試験は下記）
 
 ### 順3までの実施記録（2026-12-02 JST）
 
@@ -244,3 +244,36 @@ graph TD
 
 詳細: `docs/adr/0002-msieve-postprocessing.md`、`docs/MSIEVE-EVAL.md`、
 `validation/arch-through3/`。順2の中規模LA/sqrt比較は残っているため、順3まで全完了したという記録ではない。
+
+### 順4の実施記録（2026-12-02 JST）
+
+- #52マージ後のmaster `5282732`から、非同期CUDA event計測と固定領域の比較を実装。
+  CPU CIにeventの寿命・容量・回収順序、cache制御、集計・証明書hashの試験を追加した。
+- S3のoff/on×cold/warmを各3回測定。集合・証明書の差分0、drop/pending 0。
+  1/16計測のwarm native overhead中央値は+0.019%で、暫定5%目標を満たした。
+  全件計測は+11.4%だったため、分布確認と低overheadの基準測定を分ける。
+- GPU処理量の推定内訳はS3でsieve約50%、resieve約33%。この領域では両工程を次の調査候補とする。
+  既知128bit補因子の小さなfixtureではcofactorが約99.85%となり、入力によって優先工程が変わる。
+- #46の計測例として、S3の全件最大8.87ms、128bit fixtureの`cof_wide_split`最大364.95msを記録。
+  後者は暫定250ms予算を超える例。初回時点では30分試験・再開検証は未実施だった。
+- #44の収集側計測ゲートは検証済み。WDDMのプロセスVRAM、工程別RSS、中規模後段の比較や
+  M1/M2全工程予算は残っているため、#44もこのPRではCloseしない。順2の残りも引き続き保留。
+
+手順と解釈は `docs/MEASUREMENT.md`、計測結果と再生成用fixtureは `validation/step4/`。
+
+### 順4の追加検証と順5の入口（2026-12-02 JST）
+
+- GPU使用上限45分の指示に対し、約40分6秒でGPU実行を完了。31分11秒の同時負荷を含む
+  2,606実行はexit 0、証明書一致、計測drop/pending/追加同期0。SystemのDisplay/nvlddmkm照会も0件。
+- process強制終了後の再開は成功し、保存済み6 shardのhash/mtimeは不変。
+  実際のdriver resetは発生させていない。128bitのevent最大748.786ms、少なくとも50%が250ms超で
+  p99目標未達のため、#46の対策・他工程・reset後の復旧条件は残る。
+- S3のPDH Dedicated Usage観測最大は2,703,400,960 bytes。短命128bitプロセスは観測できず、
+  これを全生存期間のresident VRAM上限とはしない。#44の残りは引き続きOpen。
+- 計測offのinflight 1/3/6を各3回比較し、全証明書一致。native中央値は17.8146/12.7047/12.0037秒。
+  6は現行既定なので、既定設定からの高速化を実装したという結果ではない。
+- **順5の入口は #54**（低消費電力時のGPU効率調査）。timelineとkernel内部指標で原因を切り分ける。
+  待ちが支配的で#25のゲートを満たすなら、順8の#3/#25の該当部分を前倒しする。
+  kernel内部が支配的なら、S3の時間割合が大きいsieve #1/#14とresieve #15/#4から選ぶ。
+
+追加の証跡・再現条件・測定の限界: `validation/step4/wddm45/README.md`。

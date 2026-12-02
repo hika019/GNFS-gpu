@@ -10,13 +10,14 @@
 #include <random>
 #include <map>
 #include <atomic>
+#include <iostream>
 namespace gnfs {
 static_assert(sizeof(Poly)==40 && sizeof(Tile)==56 && sizeof(Entry)==32 && sizeof(Candidate)==24 && sizeof(Side)==544 && sizeof(Result)==1112 && sizeof(Options)==64, "host ABI mismatch");
 static U cache_hash(const char* data,size_t n){U h=14695981039346656037ULL;for(size_t i=0;i<n;i++){h^=static_cast<unsigned char>(data[i]);h*=1099511628211ULL;}return h;}
 static fs::path cubin_path(int major,int minor){auto dir=std::getenv("GNFS_NVRTC_CACHE");if(!dir||!*dir||std::getenv("GNFS_NVRTC"))return {};std::string key=std::string("cuda13.0.2;std=c++17;fmad=false;ftz=false;")+std::to_string(major)+"."+std::to_string(minor)+";"+std::to_string(cache_hash(device_source,std::strlen(device_source)));return fs::path(dir)/(key+".cubin-cache");}
 static std::vector<char> read_cubin(const fs::path& p){if(p.empty())return {};std::ifstream in(p,std::ios::binary);U n=0,h=0;if(!in.read(reinterpret_cast<char*>(&n),sizeof n)||!in.read(reinterpret_cast<char*>(&h),sizeof h)||!n||n>64*1024*1024)return {};std::vector<char> data(static_cast<size_t>(n));if(!in.read(data.data(),data.size())||in.peek()!=EOF||cache_hash(data.data(),data.size())!=h)return {};return data;}
 static void save_cubin(const fs::path& p,const std::vector<char>& data){if(p.empty()||data.empty()||data.size()>64*1024*1024)return;try{fs::create_directories(p.parent_path());auto tmp=p;tmp+="."+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+"."+std::to_string(std::random_device{}())+".tmp";std::ofstream out(tmp,std::ios::binary|std::ios::trunc);U n=data.size(),h=cache_hash(data.data(),data.size());out.write(reinterpret_cast<const char*>(&n),sizeof n);out.write(reinterpret_cast<const char*>(&h),sizeof h);out.write(data.data(),data.size());out.close();std::error_code ec;if(out)fs::rename(tmp,p,ec);fs::remove(tmp,ec);}catch(const std::exception&){/* cache is an optional optimization */}}
-std::vector<char> compile_device_code(int major,int minor,bool cache){auto path=cache?cubin_path(major,minor):fs::path{};auto cached=read_cubin(path);if(!cached.empty())return cached;
+std::vector<char> compile_device_code(int major,int minor,bool cache){auto started=std::chrono::steady_clock::now();auto path=cache?cubin_path(major,minor):fs::path{};auto cached=read_cubin(path);if(!cached.empty()){std::cerr<<log_stamp()<<"nvrtc cache=hit compile_seconds=0 setup_seconds="<<std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count()<<"\n";return cached;}
  const auto rtc_path=fs::canonical(nvrtc_path());
 #ifdef _WIN32
  // NVRTC loads builtins by name later, inside nvrtcCompileProgram. Loading
@@ -34,9 +35,11 @@ std::vector<char> compile_device_code(int major,int minor,bool cache){auto path=
 #undef RTC
  auto ok=[](int r,const char* n){if(r)throw std::runtime_error(std::string(n)+": NVRTC error "+std::to_string(r));};Handle program=nullptr;ok(nvrtcCreateProgram(&program,device_source,"gnfs_device.cu",0,nullptr,nullptr),"nvrtcCreateProgram");std::vector<char> code;
  try{std::string arch="--gpu-architecture=sm_"+std::to_string(major)+std::to_string(minor);const char* opts[]={arch.c_str(),"--std=c++17","--fmad=false","--ftz=false"};int status=nvrtcCompileProgram(program,4,opts);if(status){size_t n=0;nvrtcGetProgramLogSize(program,&n);std::vector<char> log(n+1,0);if(n)nvrtcGetProgramLog(program,log.data());throw std::runtime_error(std::string("NVRTC compilation failed: ")+log.data());}size_t n=0;ok(nvrtcGetCUBINSize(program,&n),"nvrtcGetCUBINSize");code.resize(n);ok(nvrtcGetCUBIN(program,code.data()),"nvrtcGetCUBIN");}catch(...){nvrtcDestroyProgram(&program);throw;}ok(nvrtcDestroyProgram(&program),"nvrtcDestroyProgram");
- save_cubin(path,code);return code;
+ auto compiled=std::chrono::steady_clock::now();save_cubin(path,code);std::cerr<<log_stamp()<<"nvrtc cache="<<(path.empty()?"disabled":"miss")<<" compile_seconds="<<std::chrono::duration<double>(compiled-started).count()<<" setup_seconds="<<std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count()<<"\n";return code;
 }
 Driver::Driver(){
+ if(timing&&profile)throw std::runtime_error("GNFS_KERNEL_TIMING cannot be combined with synchronous GNFS_PROFILE");
+ if(timing)if(auto v=std::getenv("GNFS_KERNEL_SAMPLE_EVERY")){std::string s(v);if(s.empty()||s.find_first_not_of("0123456789")!=std::string::npos)throw std::runtime_error("GNFS_KERNEL_SAMPLE_EVERY must be positive");auto n=std::stoull(s);if(!n||n>UINT32_MAX)throw std::runtime_error("GNFS_KERNEL_SAMPLE_EVERY is out of range");sample_every=unsigned(n);}
  check(cuInit(0),"cuInit");int ordinal=0;if(auto v=std::getenv("GNFS_GPU_DEVICE")){std::string s(v);if(s.empty()||s.find_first_not_of("0123456789")!=std::string::npos)throw std::runtime_error("GNFS_GPU_DEVICE must be a nonnegative integer");size_t at=0;unsigned long x=std::stoul(s,&at);if(at!=s.size()||x>INT_MAX)throw std::runtime_error("GNFS_GPU_DEVICE is out of range");ordinal=int(x);}check(cuDeviceGet(&dev,ordinal),"cuDeviceGet");int major=0,minor=0;check(cuDeviceGetAttribute(&major,75,dev),"compute major");check(cuDeviceGetAttribute(&minor,76,dev),"compute minor");
  auto code=compile_device_code(major,minor,true);
  check(cuDevicePrimaryCtxRetain(&ctx,dev),"cuDevicePrimaryCtxRetain");try{check(cuCtxSetCurrent(ctx),"cuCtxSetCurrent");int status=cuModuleLoadData(&module,code.data());if(status){auto fresh=compile_device_code(major,minor,false);check(cuModuleLoadData(&module,fresh.data()),"cuModuleLoadData fresh");save_cubin(cubin_path(major,minor),fresh);}}catch(...){cuDevicePrimaryCtxRelease_v2(dev);ctx=nullptr;throw;}
@@ -64,13 +67,13 @@ static Pool& pool(){static Pool* p=new Pool;return *p;} // intentionally leaked:
 // All copies are stream-ordered on this thread's stream (never the legacy stream,
 // which would not order against non-blocking streams). Host-to-device copies from
 // pageable memory are staged before the call returns; get/dtoh wait for the stream.
-static void dtoh(void* dst,CUdeviceptr src,size_t bytes){if(!bytes)return;ledger().d2h.fetch_add(bytes,std::memory_order_relaxed);CK(cuMemcpyDtoHAsync_v2(dst,src,bytes,current_stream()));CK(cuStreamSynchronize(current_stream()));}
+static void dtoh(void* dst,CUdeviceptr src,size_t bytes){if(!bytes)return;ledger().d2h.fetch_add(bytes,std::memory_order_relaxed);CK(cuMemcpyDtoHAsync_v2(dst,src,bytes,current_stream()));driver().synchronize_stream();}
 template<class T> struct Dev{CUdeviceptr p=0;size_t n;explicit Dev(size_t n_):n(n_){if(n>SIZE_MAX/sizeof(T))throw std::runtime_error("device allocation size overflow");if(n)p=pool().get(n*sizeof(T));}~Dev(){release();}void release(){if(p){pool().put(p,n*sizeof(T));p=0;n=0;}}Dev(const Dev&)=delete;void upload(const T* a){if(n){ledger().h2d.fetch_add(n*sizeof(T),std::memory_order_relaxed);CK(cuMemcpyHtoDAsync_v2(p,a,n*sizeof(T),current_stream()));}}void zero(){if(n)CK(cuMemsetD8Async(p,0,n*sizeof(T),current_stream()));}T get(size_t i){T a;dtoh(&a,p+i*sizeof(T),sizeof(T));return a;}};
 // Non-blocking streams, leased by the thread that runs one tile and returned idle.
 struct StreamLease{Handle s=nullptr;
  static std::mutex& m(){static auto* x=new std::mutex;return *x;}static std::vector<Handle>& idle(){static auto* v=new std::vector<Handle>;return *v;}
- StreamLease(){{std::lock_guard<std::mutex> l(m());if(!idle().empty()){s=idle().back();idle().pop_back();}}if(!s)CK(cuStreamCreate(&s,1/*CU_STREAM_NON_BLOCKING*/));current_stream()=s;}
- ~StreamLease(){driver().cuStreamSynchronize(s);current_stream()=nullptr;std::lock_guard<std::mutex> l(m());idle().push_back(s);}
+ StreamLease(){{std::lock_guard<std::mutex> l(m());if(!idle().empty()){s=idle().back();idle().pop_back();}}if(!s)CK(cuStreamCreate(&s,1/*CU_STREAM_NON_BLOCKING*/));current_stream()=s;driver().attach_timer(s);}
+ ~StreamLease(){try{driver().synchronize_stream();}catch(...){/* the operation's checked copies report CUDA errors; retain pending samples */}driver().detach_timer();current_stream()=nullptr;std::lock_guard<std::mutex> l(m());idle().push_back(s);}
  StreamLease(const StreamLease&)=delete;};
 constexpr int BLOCK=128;
 inline int grid(U n){return int((n+BLOCK-1)/BLOCK);}
@@ -99,7 +102,7 @@ static SideEntries build_entries(int side,Tile t,const std::vector<FBRoot>& base
  auto& r=resident()[size_t(side)];std::lock_guard<std::mutex> resident_lock(resident_mutex());
  // A replacement waits for every stream (other tiles may still read the old base), and
  // the new upload completes before any other stream can see it.
- if(r.host!=base.data()||r.n!=base.size()){if(r.dev)CK(cuCtxSynchronize());r.dev=std::make_unique<Dev<FBRoot>>(base.size());r.dev->upload(base.data());CK(cuStreamSynchronize(current_stream()));r.host=base.data();r.n=base.size();r.density_min=r.bucket_min=0;}
+ if(r.host!=base.data()||r.n!=base.size()){if(r.dev)CK(cuCtxSynchronize());r.dev=std::make_unique<Dev<FBRoot>>(base.size());r.dev->upload(base.data());driver().synchronize_stream();r.host=base.data();r.n=base.size();r.density_min=r.bucket_min=0;}
  SideEntries s;V nb=V(base.size()),nx=V(extra.size());s.es=std::make_unique<Dev<Entry>>(size_t(nb)+nx);
  if(nb)K(make_entries,nb,r.dev->p,nb,t,s.es->p,error.p);
  if(nx){Dev<FBRoot> x(nx);x.upload(extra.data());K(make_entries,nx,x.p,nx,t,s.es->p+U(nb)*sizeof(Entry),error.p);}
@@ -175,6 +178,7 @@ static bool fused_mark(Tile t,WideSpec sp,const std::array<SideEntries,2>& ent,C
  driver().count("fused_tiles",1);return true;
 }
 static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot>*,2>& base,const std::array<std::vector<FBRoot>,2>& extra,Options o,WideSpec sp,const std::vector<V>& coeff,const std::vector<V>& signs,const std::vector<V>& bound){
+ current_kernel_stage()="setup";
  WideBatch b;b.has_hits=true;for(auto& x:b.hit_offsets)x.push_back(0);V n=t.w*t.h;b.points=n;V L=sp.limbs;if(L>64)throw std::runtime_error("norm exceeds 64 GPU limbs; reduce tile or use --cpu");
  Dev<V> error(1);error.zero();std::array<SideEntries,2> ent;for(int side=0;side<2;side++)ent[side]=build_entries(side,t,*base[side],extra[side],error);
  // Survivors live in a 1-bit map (n/32 words); rank = exclusive popcount prefix per word.
@@ -185,6 +189,7 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
  double M=std::max({ext(t.a0,t.a1,t.lo,t.lo+I(t.w)),ext(t.b0,t.b1,t.lo,t.lo+I(t.w)),1.0});M=std::max(M,double(mag(t.j0)+t.h)*std::max(double(mag(t.a1)),double(mag(t.b1))));
  auto shift=[&](V first,V d){double c=1;for(V k=0;k<=d;k++)c=std::max(c,std::fabs(dv[first+k]));double need=(std::log2(c)+double(d)*std::log2(M)+double(d+1)-100)/double(d);if(!std::isfinite(need))return 0;return int(std::max(0.0,std::ceil(need)));};
  int shift0=shift(0,1),shift1=shift(2,sp.degree);
+ current_kernel_stage()="sieve";
  U margin=cofactor_margin(o);bool marked=false,use_fused=!o.all&&fused_enabled(t);
  if(use_fused){
  // Normalize coefficients as well as coordinates in the fused FP32 pass.
@@ -208,6 +213,7 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
 
  Dev<V> rank(size_t(nw)+1);{Dev<V> wc(size_t(nw)+1);K(bit_counts,U(nw)+1,nw,bits.p,wc.p);scan<V>(wc.p,rank.p,nw+1);}
  V nc=rank.get(nw);driver().count("points",n);driver().count("marked",nc);if(error.get(0))throw std::logic_error("GPU limb bound overflow or entry inverse failure");if(!nc)return b;
+ current_kernel_stage()="resieve";
  Dev<Candidate> cs(nc);Dev<V> res(size_t(nc)*2*L);{Dev<V> pos(nc);K(bits_list,nw,nw,bits.p,rank.p,pos.p);K(wide_pack,nc,nc,t,sp,co.p,sg.p,pos.p,cs.p,res.p,error.p);}co.release();sg.release();
  std::array<std::unique_ptr<Dev<U>>,2> hitidx;
  std::array<std::unique_ptr<Dev<V>>,2> hitprimes;
@@ -229,6 +235,7 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
  Dev<Candidate> out(no);Dev<V> ores(size_t(no)*2*L);K(wide_output,nc,nc,L,m.p,o2.p,cs.p,res.p,out.p,ores.p);cs.release();res.release();bd.release();
  // Residuals are bounded by lp^k, independent of the original N size. Residuals
  // through 128 bits run on the GPU; the host checks every published certificate.
+ current_kernel_stage()="cofactor";
  b.factor_stride=std::min<V>(o.k,64);Dev<V> statuses(size_t(no)*2);Dev<U> fac(size_t(no)*2*b.factor_stride);fac.zero();
  // Audit mode keeps the unstaged kernel: the host re-checks every GPU rejection.
  bool use_wide=env_v("GNFS_GPU_WIDE_COFACTOR",1)!=0;
@@ -267,6 +274,7 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
  }else K(cof_wide_cpu,U(no)*2,V(no*2),statuses.p);
  // Certificates are needed only when both cofactor sides can survive. Keep all
  // candidates/statuses for diagnostics; audit mode retains every certificate.
+ current_kernel_stage()="certificate";
  if(!o.audit)K(cof_prune_hits,nc,nc,m.p,o2.p,statuses.p);
  for(int side=0;side<2;side++){
   auto& offsets=b.hit_offsets[side];offsets.assign(size_t(no)+1,0);if(!hitprimes[side])continue;

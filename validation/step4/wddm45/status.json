@@ -1,0 +1,117 @@
+{
+  "start_utc": "2026-12-02T01:47:54.467373+00:00",
+  "deadline_utc": "2026-12-02T02:28:36+00:00",
+  "workloads": {
+    "s3": [
+      "C:\\Users\\hikar\\develop\\GNFS-gpu\\out\\step4\\gnfs_native.exe",
+      "114381625757888867669235779976146612010218296721242362562561842935706935245733897830597123563958705058989075147599290026879543541",
+      "--poly-file",
+      "C:\\Users\\hikar\\develop\\GNFS-gpu\\polys\\rsa129.poly",
+      "--B",
+      "6000000",
+      "--lp",
+      "268435456",
+      "--k",
+      "2",
+      "--width",
+      "8192",
+      "--height",
+      "4096",
+      "--q-min",
+      "1000000",
+      "--q-max",
+      "1003000",
+      "--q-tiles",
+      "8",
+      "--tiles",
+      "1760",
+      "--log-every",
+      "100"
+    ],
+    "wide128": [
+      "C:\\Users\\hikar\\develop\\GNFS-gpu\\out\\step4\\gnfs_native.exe",
+      "10763",
+      "--poly-file",
+      "C:\\Users\\hikar\\develop\\GNFS-gpu\\validation\\step4\\wide128.poly",
+      "--B",
+      "100",
+      "--width",
+      "8",
+      "--height",
+      "1",
+      "--tiles",
+      "1",
+      "--all",
+      "--rho",
+      "1048576",
+      "--curves",
+      "8",
+      "--ecm-b1",
+      "2000",
+      "--lpb0",
+      "39",
+      "--lpb1",
+      "39",
+      "--k",
+      "4"
+    ]
+  },
+  "manifest": {
+    "timestamp": "2026-12-02T01:47:54+00:00",
+    "git_commit": "6b29104ec22caa5df7eb84533ed817f3ec52d912",
+    "git_dirty": false,
+    "os": "Windows-11-10.0.26300-SP0",
+    "python": "3.12.13",
+    "cpu": "Intel(R) Core(TM) i9-10900KF CPU @ 3.70GHz",
+    "cpu_threads": 20,
+    "ram_bytes": 34256621568,
+    "gpus": [
+      {
+        "name": "NVIDIA GeForce RTX 4090",
+        "driver_version": "617.42",
+        "memory.total": "23028 MiB",
+        "memory.used": "2735 MiB",
+        "utilization.gpu": "3 %",
+        "temperature.gpu": "45",
+        "clocks.current.sm": "225 MHz",
+        "power.draw": "19.95 W",
+        "driver_model.current": "WDDM",
+        "driver": "617.42",
+        "memory_total": "23028 MiB"
+      }
+    ],
+    "argv": [
+      "C:\\Users\\hikar\\develop\\GNFS-gpu\\out\\step4\\gnfs_native.exe"
+    ],
+    "label": "bounded-wddm-stress",
+    "env": {}
+  },
+  "binary_sha256": "3c292b89eafe13aa2842b9390290d35e785907f54eab9ce6907f2ec11cb3216e",
+  "expected_relation": "2,1:8000000b,80000407,800007d1,4000e58bb:25",
+  "phases": [
+    {
+      "name": "s3-solo",
+      "start_utc": "2026-12-02T01:47:54.696927+00:00",
+      "requested_seconds": 60,
+      "end_utc": "2026-12-02T01:48:56.525918+00:00"
+    },
+    {
+      "name": "wide-solo",
+      "start_utc": "2026-12-02T01:48:56.525918+00:00",
+      "requested_seconds": 60,
+      "end_utc": "2026-12-02T01:49:56.570256+00:00"
+    },
+    {
+      "name": "mixed",
+      "start_utc": "2026-12-02T01:49:56.570256+00:00",
+      "requested_seconds": 1860,
+      "end_utc": "2026-12-02T02:21:08.044433+00:00"
+    }
+  ],
+  "completed_runs": 2606,
+  "failed": false,
+  "deadline_reached": false,
+  "active_pids": {},
+  "sampler_exit_code": 1,
+  "end_utc": "2026-12-02T02:21:08.051444+00:00"
+}

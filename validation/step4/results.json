@@ -1,0 +1,1126 @@
+{
+  "source_commit": "0baf3f57ea795f8430d82c0293d86e4a8f3daeb0",
+  "manifest": {
+    "timestamp": "2026-12-02T01:19:12+00:00",
+    "git_commit": "0baf3f57ea795f8430d82c0293d86e4a8f3daeb0",
+    "git_dirty": false,
+    "os": "Windows-11-10.0.26300-SP0",
+    "python": "3.12.13",
+    "cpu": "Intel(R) Core(TM) i9-10900KF CPU @ 3.70GHz",
+    "cpu_threads": 20,
+    "ram_bytes": 34256621568,
+    "gpus": [
+      {
+        "name": "NVIDIA GeForce RTX 4090",
+        "driver_version": "617.42",
+        "memory.total": "23028 MiB",
+        "memory.used": "2685 MiB",
+        "utilization.gpu": "8 %",
+        "temperature.gpu": "44",
+        "clocks.current.sm": "270 MHz",
+        "power.draw": "20.56 W",
+        "driver_model.current": "WDDM",
+        "driver": "617.42",
+        "memory_total": "23028 MiB"
+      }
+    ],
+    "argv": [
+      "C:\\Users\\hikar\\develop\\GNFS-gpu\\out\\step4\\gnfs_native.exe",
+      "114381625757888867669235779976146612010218296721242362562561842935706935245733897830597123563958705058989075147599290026879543541",
+      "--poly-file",
+      "polys/rsa129.poly",
+      "--B",
+      "6000000",
+      "--lp",
+      "268435456",
+      "--k",
+      "2",
+      "--width",
+      "8192",
+      "--height",
+      "4096",
+      "--q-min",
+      "1000000",
+      "--q-max",
+      "1003000",
+      "--tiles",
+      "220",
+      "--relation-dir",
+      "{rels}"
+    ],
+    "label": "cold;timing-off",
+    "env": {},
+    "cache_state": "cold",
+    "kernel_timing": "off",
+    "sample_every": 16,
+    "executable_sha256": "3c292b89eafe13aa2842b9390290d35e785907f54eab9ce6907f2ec11cb3216e",
+    "input_files": {
+      "C:\\Users\\hikar\\develop\\GNFS-gpu\\polys\\rsa129.poly": "8cb90c17e977238764dd2eae7b6752826fe650b2c9dad9c6342f88e171f5a128"
+    }
+  },
+  "note": "GPU utilization was nonzero before runs; no idle-machine or speedup claim. Work sums overlap across streams.",
+  "source_sha256": {
+    "src/driver.hpp": "3aba01e3cc279b0264f36c4672c936af08d4fe1ef709330a36ceccf4ba0cf793",
+    "src/kernel_timing.hpp": "f89b54c6a19bdd5c669bab04332268a2c70ed109f13a6fdaf4d366dd816bbfb7",
+    "src/gpu.cpp": "0eb78f91c4c6f81f8b03c21e2218860b14e8642f7722c7fb860c0b789ab15870",
+    "src/main.cpp": "f8c4d0cbc752f1f1c86b07c9bd38b275df1ca4be5f3a153698682f8fc099d0cc",
+    "tools/bench.py": "f6285ee73f1d2526b3c897be3f5c39802f695f946cd681720581c07fc72dc91f",
+    "tools/timing_study.py": "8e6d72e1d94e789d3550ac3d5f824124c461c0baee0a4d6ce06b6162a55dbc3f"
+  },
+  "sampled_study": {
+    "sample_every": 16,
+    "overhead": {
+      "cold": {
+        "process_wall_seconds": -0.001006558167315319,
+        "wall_seconds": -0.001466137200622164
+      },
+      "warm": {
+        "process_wall_seconds": -0.010228303952918072,
+        "wall_seconds": 0.00019417368003504798
+      }
+    },
+    "identical_relations_and_certificates": true,
+    "complete_timing_samples": true,
+    "overhead_target_met": true,
+    "groups": {
+      "cold-off": {
+        "process_wall_seconds": {
+          "median": 21.303786199998285,
+          "min": 20.972936400001345,
+          "max": 21.714087799999106,
+          "n": 3
+        },
+        "peak_rss_bytes": {
+          "median": 313724928,
+          "min": 313700352,
+          "max": 313982976,
+          "n": 3
+        },
+        "fb_seconds": {
+          "median": 1.06998,
+          "min": 0.993467,
+          "max": 1.0733,
+          "n": 3
+        },
+        "nvrtc_compile_seconds": {
+          "median": 18.2593,
+          "min": 17.9245,
+          "max": 18.7561,
+          "n": 3
+        },
+        "wall_seconds": {
+          "median": 20.1209,
+          "min": 19.8124,
+          "max": 20.6341,
+          "n": 3
+        },
+        "verify_seconds": {
+          "median": 0.204687,
+          "min": 0.200729,
+          "max": 0.208702,
+          "n": 3
+        },
+        "commit_seconds": {
+          "median": 0.297242,
+          "min": 0.281955,
+          "max": 0.306672,
+          "n": 3
+        },
+        "queue_wait_seconds": {
+          "median": 19.5138,
+          "min": 19.2336,
+          "max": 20.012,
+          "n": 3
+        },
+        "host_other_seconds": {
+          "median": 0.022515,
+          "min": 0.0210359,
+          "max": 0.023666,
+          "n": 3
+        },
+        "gpu_memory_requested_peak": {
+          "median": 908850384,
+          "min": 908850304,
+          "max": 909393536,
+          "n": 3
+        },
+        "gpu_memory_reserved_peak": {
+          "median": 1506136064,
+          "min": 1506136064,
+          "max": 1506136064,
+          "n": 3
+        },
+        "gpu_memory_h2d_bytes": {
+          "median": 17826168,
+          "min": 17826168,
+          "max": 17826168,
+          "n": 3
+        },
+        "gpu_memory_d2h_bytes": {
+          "median": 384388684,
+          "min": 384388684,
+          "max": 384388684,
+          "n": 3
+        },
+        "unique_relations_per_second": {
+          "median": 1612.1048263248663,
+          "min": 1572.009440683141,
+          "max": 1637.2070016757182,
+          "n": 3
+        }
+      },
+      "cold-on": {
+        "process_wall_seconds": {
+          "median": 21.282342700003937,
+          "min": 20.713297300004342,
+          "max": 21.309833700004674,
+          "n": 3
+        },
+        "peak_rss_bytes": {
+          "median": 314122240,
+          "min": 313892864,
+          "max": 314589184,
+          "n": 3
+        },
+        "fb_seconds": {
+          "median": 1.07839,
+          "min": 1.07328,
+          "max": 1.083,
+          "n": 3
+        },
+        "nvrtc_compile_seconds": {
+          "median": 18.2199,
+          "min": 17.7043,
+          "max": 18.3072,
+          "n": 3
+        },
+        "wall_seconds": {
+          "median": 20.0914,
+          "min": 19.5363,
+          "max": 20.106,
+          "n": 3
+        },
+        "verify_seconds": {
+          "median": 0.202365,
+          "min": 0.198753,
+          "max": 0.208852,
+          "n": 3
+        },
+        "commit_seconds": {
+          "median": 0.288444,
+          "min": 0.28829,
+          "max": 0.305971,
+          "n": 3
+        },
+        "queue_wait_seconds": {
+          "median": 19.4751,
+          "min": 18.9468,
+          "max": 19.5208,
+          "n": 3
+        },
+        "host_other_seconds": {
+          "median": 0.0220288,
+          "min": 0.0211325,
+          "max": 0.0224292,
+          "n": 3
+        },
+        "gpu_memory_requested_peak": {
+          "median": 908850280,
+          "min": 826963152,
+          "max": 908850384,
+          "n": 3
+        },
+        "gpu_memory_reserved_peak": {
+          "median": 1506136064,
+          "min": 1506136064,
+          "max": 1506136064,
+          "n": 3
+        },
+        "gpu_memory_h2d_bytes": {
+          "median": 17826168,
+          "min": 17826168,
+          "max": 17826168,
+          "n": 3
+        },
+        "gpu_memory_d2h_bytes": {
+          "median": 384388684,
+          "min": 384388684,
+          "max": 384388684,
+          "n": 3
+        },
+        "gpu_event_sum_ms": {
+          "median": 467.177696006,
+          "min": 462.575936574,
+          "max": 486.910720679,
+          "n": 3
+        },
+        "gpu_estimated_sum_ms": {
+          "median": 6804.212466448,
+          "min": 6741.082307957,
+          "max": 7079.085455284,
+          "n": 3
+        },
+        "gpu_sample_max_ms": {
+          "median": 5.59001589,
+          "min": 5.54905605,
+          "max": 6.60924816,
+          "n": 3
+        },
+        "gpu_timing_samples": {
+          "median": 1092,
+          "min": 1092,
+          "max": 1092,
+          "n": 3
+        },
+        "gpu_timing_dropped": {
+          "median": 0,
+          "min": 0,
+          "max": 0,
+          "n": 3
+        },
+        "gpu_stage_certificate_ms": {
+          "median": 223.37134609,
+          "min": 171.24529469,
+          "max": 355.509907,
+          "n": 3
+        },
+        "gpu_stage_certificate_work_share": {
+          "median": 0.03313582832631167,
+          "min": 0.025167540774839313,
+          "max": 0.05021975073554718,
+          "n": 3
+        },
+        "gpu_stage_cofactor_ms": {
+          "median": 535.08327687,
+          "min": 520.79785452,
+          "max": 736.1710043,
+          "n": 3
+        },
+        "gpu_stage_cofactor_work_share": {
+          "median": 0.07864000125047965,
+          "min": 0.07725730538926422,
+          "max": 0.10399238841657213,
+          "n": 3
+        },
+        "gpu_stage_resieve_ms": {
+          "median": 2103.2035883,
+          "min": 1989.864993,
+          "max": 2507.6653449,
+          "n": 3
+        },
+        "gpu_stage_resieve_work_share": {
+          "median": 0.311997909566752,
+          "min": 0.2924460402746313,
+          "max": 0.35423577815806956,
+          "n": 3
+        },
+        "gpu_stage_setup_ms": {
+          "median": 296.961751,
+          "min": 291.152342,
+          "max": 355.141248,
+          "n": 3
+        },
+        "gpu_stage_setup_work_share": {
+          "median": 0.04319074129332782,
+          "min": 0.04194916884049486,
+          "max": 0.052194320761032066,
+          "n": 3
+        },
+        "gpu_stage_sieve_ms": {
+          "median": 3602.5571770469996,
+          "min": 3182.7774480840003,
+          "max": 3752.8776538879997,
+          "n": 3
+        },
+        "gpu_stage_sieve_work_share": {
+          "median": 0.5344182154243442,
+          "min": 0.4496029138493163,
+          "max": 0.5515520969390176,
+          "n": 3
+        },
+        "unique_relations_per_second": {
+          "median": 1614.4718635834238,
+          "min": 1613.2995125833083,
+          "max": 1660.3451011706413,
+          "n": 3
+        }
+      },
+      "warm-off": {
+        "process_wall_seconds": {
+          "median": 2.9651347999970312,
+          "min": 2.8583677999995416,
+          "max": 2.9877675000025192,
+          "n": 3
+        },
+        "peak_rss_bytes": {
+          "median": 167772160,
+          "min": 167448576,
+          "max": 168009728,
+          "n": 3
+        },
+        "fb_seconds": {
+          "median": 1.08302,
+          "min": 1.00792,
+          "max": 1.08947,
+          "n": 3
+        },
+        "nvrtc_compile_seconds": {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "n": 3
+        },
+        "wall_seconds": {
+          "median": 1.80251,
+          "min": 1.7692,
+          "max": 1.81936,
+          "n": 3
+        },
+        "verify_seconds": {
+          "median": 0.201068,
+          "min": 0.199543,
+          "max": 0.2104,
+          "n": 3
+        },
+        "commit_seconds": {
+          "median": 0.290156,
+          "min": 0.284862,
+          "max": 0.305054,
+          "n": 3
+        },
+        "queue_wait_seconds": {
+          "median": 1.19515,
+          "min": 1.18754,
+          "max": 1.21266,
+          "n": 3
+        },
+        "host_other_seconds": {
+          "median": 0.0218964,
+          "min": 0.0215315,
+          "max": 0.0245826,
+          "n": 3
+        },
+        "gpu_memory_requested_peak": {
+          "median": 908817480,
+          "min": 826963152,
+          "max": 908850280,
+          "n": 3
+        },
+        "gpu_memory_reserved_peak": {
+          "median": 1506136064,
+          "min": 1506136064,
+          "max": 1506136064,
+          "n": 3
+        },
+        "gpu_memory_h2d_bytes": {
+          "median": 17826168,
+          "min": 17826168,
+          "max": 17826168,
+          "n": 3
+        },
+        "gpu_memory_d2h_bytes": {
+          "median": 384388684,
+          "min": 384388684,
+          "max": 384388684,
+          "n": 3
+        },
+        "unique_relations_per_second": {
+          "median": 17995.46188370661,
+          "min": 17828.79693958315,
+          "max": 18334.275378702238,
+          "n": 3
+        }
+      },
+      "warm-on": {
+        "process_wall_seconds": {
+          "median": 2.9348065000012866,
+          "min": 2.8902576999971643,
+          "max": 3.0826356999968993,
+          "n": 3
+        },
+        "peak_rss_bytes": {
+          "median": 167735296,
+          "min": 165744640,
+          "max": 167882752,
+          "n": 3
+        },
+        "fb_seconds": {
+          "median": 1.00586,
+          "min": 0.995975,
+          "max": 1.11593,
+          "n": 3
+        },
+        "nvrtc_compile_seconds": {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "n": 3
+        },
+        "wall_seconds": {
+          "median": 1.80286,
+          "min": 1.76104,
+          "max": 1.81561,
+          "n": 3
+        },
+        "verify_seconds": {
+          "median": 0.200682,
+          "min": 0.19885,
+          "max": 0.202717,
+          "n": 3
+        },
+        "commit_seconds": {
+          "median": 0.28276,
+          "min": 0.277961,
+          "max": 0.28874,
+          "n": 3
+        },
+        "queue_wait_seconds": {
+          "median": 1.22608,
+          "min": 1.17789,
+          "max": 1.22988,
+          "n": 3
+        },
+        "host_other_seconds": {
+          "median": 0.0214408,
+          "min": 0.0211237,
+          "max": 0.0218826,
+          "n": 3
+        },
+        "gpu_memory_requested_peak": {
+          "median": 908850320,
+          "min": 826963152,
+          "max": 908850384,
+          "n": 3
+        },
+        "gpu_memory_reserved_peak": {
+          "median": 1506136064,
+          "min": 1506136064,
+          "max": 1506136064,
+          "n": 3
+        },
+        "gpu_memory_h2d_bytes": {
+          "median": 17826168,
+          "min": 17826168,
+          "max": 17826168,
+          "n": 3
+        },
+        "gpu_memory_d2h_bytes": {
+          "median": 384388684,
+          "min": 384388684,
+          "max": 384388684,
+          "n": 3
+        },
+        "gpu_event_sum_ms": {
+          "median": 482.462848388,
+          "min": 463.736990573,
+          "max": 490.477439976,
+          "n": 3
+        },
+        "gpu_estimated_sum_ms": {
+          "median": 7068.506066533,
+          "min": 6758.641711721,
+          "max": 7107.813115343,
+          "n": 3
+        },
+        "gpu_sample_max_ms": {
+          "median": 4.84966421,
+          "min": 4.14617586,
+          "max": 5.57875204,
+          "n": 3
+        },
+        "gpu_timing_samples": {
+          "median": 1093,
+          "min": 1092,
+          "max": 1093,
+          "n": 3
+        },
+        "gpu_timing_dropped": {
+          "median": 0,
+          "min": 0,
+          "max": 0,
+          "n": 3
+        },
+        "gpu_stage_certificate_ms": {
+          "median": 191.86265425,
+          "min": 186.77640384,
+          "max": 334.3924182,
+          "n": 3
+        },
+        "gpu_stage_certificate_work_share": {
+          "median": 0.027635198284899142,
+          "min": 0.02714331040308576,
+          "max": 0.047045752719381016,
+          "n": 3
+        },
+        "gpu_stage_cofactor_ms": {
+          "median": 603.99714725,
+          "min": 469.61610697,
+          "max": 725.7536268,
+          "n": 3
+        },
+        "gpu_stage_cofactor_work_share": {
+          "median": 0.08936664688150779,
+          "min": 0.06643781621599992,
+          "max": 0.10210645876906647,
+          "n": 3
+        },
+        "gpu_stage_resieve_ms": {
+          "median": 2256.1806608,
+          "min": 2191.7918889000002,
+          "max": 2428.6216293,
+          "n": 3
+        },
+        "gpu_stage_resieve_work_share": {
+          "median": 0.33382161047052944,
+          "min": 0.31007851846904366,
+          "max": 0.34168338276333576,
+          "n": 3
+        },
+        "gpu_stage_setup_ms": {
+          "median": 388.049963,
+          "min": 346.950911,
+          "max": 440.792708,
+          "n": 3
+        },
+        "gpu_stage_setup_work_share": {
+          "median": 0.05741537716476882,
+          "min": 0.04881261020370219,
+          "max": 0.06236009474293377,
+          "n": 3
+        },
+        "gpu_stage_sieve_ms": {
+          "median": 3323.637536831,
+          "min": 3272.0945300430003,
+          "max": 3774.4427084129998,
+          "n": 3
+        },
+        "gpu_stage_sieve_work_share": {
+          "median": 0.49176116719829477,
+          "min": 0.4603517955445146,
+          "max": 0.5339802601689368,
+          "n": 3
+        },
+        "unique_relations_per_second": {
+          "median": 17991.968317007424,
+          "min": 17865.620920792462,
+          "max": 18419.22954617726,
+          "n": 3
+        }
+      }
+    },
+    "identity": {
+      "tiles": 220,
+      "raw_relations": 32460,
+      "unique_relations": 32437,
+      "unique_sha256": "f18c9a698a58812cd1bd7e943a04c4c740e16f988e7768221267c1af0d279a1d",
+      "certificate_sha256": "e15f3514fed3d460aae317c8de85a26081ccbfb225c3e5432e62b0f6308e1c1e"
+    },
+    "all_run_manifests_clean": true
+  },
+  "s3-full-distribution": {
+    "manifest": {
+      "timestamp": "2026-12-02T01:22:41+00:00",
+      "git_commit": "0baf3f57ea795f8430d82c0293d86e4a8f3daeb0",
+      "git_dirty": false,
+      "os": "Windows-11-10.0.26300-SP0",
+      "python": "3.12.13",
+      "cpu": "Intel(R) Core(TM) i9-10900KF CPU @ 3.70GHz",
+      "cpu_threads": 20,
+      "ram_bytes": 34256621568,
+      "gpus": [
+        {
+          "name": "NVIDIA GeForce RTX 4090",
+          "driver_version": "617.42",
+          "memory.total": "23028 MiB",
+          "memory.used": "2700 MiB",
+          "utilization.gpu": "9 %",
+          "temperature.gpu": "40",
+          "clocks.current.sm": "285 MHz",
+          "power.draw": "20.33 W",
+          "driver_model.current": "WDDM",
+          "driver": "617.42",
+          "memory_total": "23028 MiB"
+        }
+      ],
+      "argv": [
+        "C:\\Users\\hikar\\develop\\GNFS-gpu\\out\\step4\\gnfs_native.exe",
+        "114381625757888867669235779976146612010218296721242362562561842935706935245733897830597123563958705058989075147599290026879543541",
+        "--poly-file",
+        "polys/rsa129.poly",
+        "--B",
+        "6000000",
+        "--lp",
+        "268435456",
+        "--k",
+        "2",
+        "--width",
+        "8192",
+        "--height",
+        "4096",
+        "--q-min",
+        "1000000",
+        "--q-max",
+        "1003000",
+        "--tiles",
+        "220",
+        "--relation-dir",
+        "{rels}"
+      ],
+      "label": "full-kernel-distribution",
+      "env": {},
+      "cache_state": "warm",
+      "kernel_timing": "on",
+      "sample_every": 1,
+      "executable_sha256": "3c292b89eafe13aa2842b9390290d35e785907f54eab9ce6907f2ec11cb3216e",
+      "input_files": {
+        "C:\\Users\\hikar\\develop\\GNFS-gpu\\polys\\rsa129.poly": "8cb90c17e977238764dd2eae7b6752826fe650b2c9dad9c6342f88e171f5a128"
+      },
+      "warmup_wall_seconds": 3.1650031999961357
+    },
+    "stats": {
+      "process_wall_seconds": {
+        "median": 3.132426399999531,
+        "min": 3.092746199996327,
+        "max": 3.215269200001785,
+        "n": 3
+      },
+      "peak_rss_bytes": {
+        "median": 168288256,
+        "min": 167497728,
+        "max": 168476672,
+        "n": 3
+      },
+      "fb_seconds": {
+        "median": 1.0163,
+        "min": 1.00074,
+        "max": 1.02798,
+        "n": 3
+      },
+      "nvrtc_compile_seconds": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "n": 3
+      },
+      "wall_seconds": {
+        "median": 2.00807,
+        "min": 1.98771,
+        "max": 2.04832,
+        "n": 3
+      },
+      "verify_seconds": {
+        "median": 0.200607,
+        "min": 0.197413,
+        "max": 0.203035,
+        "n": 3
+      },
+      "commit_seconds": {
+        "median": 0.288092,
+        "min": 0.28638,
+        "max": 0.298506,
+        "n": 3
+      },
+      "queue_wait_seconds": {
+        "median": 1.42347,
+        "min": 1.40742,
+        "max": 1.44269,
+        "n": 3
+      },
+      "host_other_seconds": {
+        "median": 0.0213209,
+        "min": 0.0210329,
+        "max": 0.0228999,
+        "n": 3
+      },
+      "gpu_memory_requested_peak": {
+        "median": 908850344,
+        "min": 908850344,
+        "max": 908850384,
+        "n": 3
+      },
+      "gpu_memory_reserved_peak": {
+        "median": 1506136064,
+        "min": 1506135552,
+        "max": 1506136064,
+        "n": 3
+      },
+      "gpu_memory_h2d_bytes": {
+        "median": 17826168,
+        "min": 17826168,
+        "max": 17826168,
+        "n": 3
+      },
+      "gpu_memory_d2h_bytes": {
+        "median": 384388684,
+        "min": 384388684,
+        "max": 384388684,
+        "n": 3
+      },
+      "gpu_event_sum_ms": {
+        "median": 5774.623481611,
+        "min": 5731.970072529,
+        "max": 5854.108164232,
+        "n": 3
+      },
+      "gpu_estimated_sum_ms": {
+        "median": 5774.623481611,
+        "min": 5731.970072529,
+        "max": 5854.108164232,
+        "n": 3
+      },
+      "gpu_sample_max_ms": {
+        "median": 8.76646423,
+        "min": 7.67488003,
+        "max": 8.86579227,
+        "n": 3
+      },
+      "gpu_timing_samples": {
+        "median": 15844,
+        "min": 15844,
+        "max": 15844,
+        "n": 3
+      },
+      "gpu_timing_dropped": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "n": 3
+      },
+      "gpu_stage_certificate_ms": {
+        "median": 193.4538561,
+        "min": 155.0748161,
+        "max": 214.17251266,
+        "n": 3
+      },
+      "gpu_stage_certificate_work_share": {
+        "median": 0.033749976648891726,
+        "min": 0.02685453287020842,
+        "max": 0.036584994101846645,
+        "n": 3
+      },
+      "gpu_stage_cofactor_ms": {
+        "median": 568.12377488,
+        "min": 522.4885454,
+        "max": 579.4430071,
+        "n": 3
+      },
+      "gpu_stage_cofactor_work_share": {
+        "median": 0.09898057754387549,
+        "min": 0.09048010611667387,
+        "max": 0.09911492343667076,
+        "n": 3
+      },
+      "gpu_stage_resieve_ms": {
+        "median": 1642.9852812,
+        "min": 1593.5272633,
+        "max": 1649.7519351,
+        "n": 3
+      },
+      "gpu_stage_resieve_work_share": {
+        "median": 0.28065509469716865,
+        "min": 0.2759534484585026,
+        "max": 0.2878158668354864,
+        "n": 3
+      },
+      "gpu_stage_setup_ms": {
+        "median": 272.708097,
+        "min": 243.790208,
+        "max": 279.9384,
+        "n": 3
+      },
+      "gpu_stage_setup_work_share": {
+        "median": 0.046584055051496744,
+        "min": 0.042531661002276906,
+        "max": 0.048477342443442394,
+        "n": 3
+      },
+      "gpu_stage_sieve_ms": {
+        "median": 3144.799266272,
+        "min": 3076.850298449,
+        "max": 3223.5944568110003,
+        "n": 3
+      },
+      "gpu_stage_sieve_work_share": {
+        "median": 0.5371952786056126,
+        "min": 0.5367875720766742,
+        "max": 0.5582345701111727,
+        "n": 3
+      },
+      "unique_relations_per_second": {
+        "median": 16153.32134835937,
+        "min": 15835.904546164662,
+        "max": 16318.778896317872,
+        "n": 3
+      }
+    },
+    "identical_relations": true,
+    "complete_samples": true,
+    "raw_relations": 32460,
+    "unique_relations": 32437,
+    "identical_certificates": true,
+    "certificate_sha256": "e15f3514fed3d460aae317c8de85a26081ccbfb225c3e5432e62b0f6308e1c1e",
+    "dispatch_observation": {
+      "observed_max_ms": 8.86579227,
+      "largest_per_kernel_p99_upper_ms": 6.31589554,
+      "provisional_250ms_exceeded": false,
+      "thirty_minute_test_performed": false
+    },
+    "identity_matches_sampled_study": true,
+    "native_wall_overhead_vs_sampled_off": 0.11404097619430686
+  },
+  "wide128-full": {
+    "manifest": {
+      "timestamp": "2026-12-02T01:22:54+00:00",
+      "git_commit": "0baf3f57ea795f8430d82c0293d86e4a8f3daeb0",
+      "git_dirty": false,
+      "os": "Windows-11-10.0.26300-SP0",
+      "python": "3.12.13",
+      "cpu": "Intel(R) Core(TM) i9-10900KF CPU @ 3.70GHz",
+      "cpu_threads": 20,
+      "ram_bytes": 34256621568,
+      "gpus": [
+        {
+          "name": "NVIDIA GeForce RTX 4090",
+          "driver_version": "617.42",
+          "memory.total": "23028 MiB",
+          "memory.used": "2682 MiB",
+          "utilization.gpu": "3 %",
+          "temperature.gpu": "46",
+          "clocks.current.sm": "2700 MHz",
+          "power.draw": "171.23 W",
+          "driver_model.current": "WDDM",
+          "driver": "617.42",
+          "memory_total": "23028 MiB"
+        }
+      ],
+      "argv": [
+        "C:\\Users\\hikar\\develop\\GNFS-gpu\\out\\step4\\gnfs_native.exe",
+        "10763",
+        "--poly-file",
+        "out/step4/wide128.poly",
+        "--B",
+        "100",
+        "--width",
+        "8",
+        "--height",
+        "1",
+        "--tiles",
+        "1",
+        "--all",
+        "--rho",
+        "1048576",
+        "--curves",
+        "8",
+        "--ecm-b1",
+        "2000",
+        "--lpb0",
+        "39",
+        "--lpb1",
+        "39",
+        "--k",
+        "4",
+        "--relation-dir",
+        "{rels}"
+      ],
+      "label": "known-128bit-residual-distribution",
+      "env": {},
+      "cache_state": "warm",
+      "kernel_timing": "on",
+      "sample_every": 1,
+      "executable_sha256": "3c292b89eafe13aa2842b9390290d35e785907f54eab9ce6907f2ec11cb3216e",
+      "input_files": {
+        "C:\\Users\\hikar\\develop\\GNFS-gpu\\out\\step4\\wide128.poly": "531a9e0ec963e2b6de714cfe1084489e19d0ab385381145b55a117bfa42035b8"
+      },
+      "warmup_wall_seconds": 0.5414406999989296
+    },
+    "stats": {
+      "process_wall_seconds": {
+        "median": 0.5328301999979885,
+        "min": 0.5231549000018276,
+        "max": 0.5441014000025461,
+        "n": 3
+      },
+      "peak_rss_bytes": {
+        "median": 135127040,
+        "min": 135090176,
+        "max": 135155712,
+        "n": 3
+      },
+      "fb_seconds": {
+        "median": 0.0015653,
+        "min": 0.001532,
+        "max": 0.0015789,
+        "n": 3
+      },
+      "nvrtc_compile_seconds": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "n": 3
+      },
+      "wall_seconds": {
+        "median": 0.463939,
+        "min": 0.4584,
+        "max": 0.468035,
+        "n": 3
+      },
+      "verify_seconds": {
+        "median": 3.06e-05,
+        "min": 2.93e-05,
+        "max": 3.15e-05,
+        "n": 3
+      },
+      "commit_seconds": {
+        "median": 0.0112727,
+        "min": 0.0015522,
+        "max": 0.0117816,
+        "n": 3
+      },
+      "queue_wait_seconds": {
+        "median": 0.456386,
+        "min": 0.45184,
+        "max": 0.456502,
+        "n": 3
+      },
+      "host_other_seconds": {
+        "median": 1.56e-05,
+        "min": 1.44e-05,
+        "max": 1.59e-05,
+        "n": 3
+      },
+      "gpu_memory_requested_peak": {
+        "median": 8848,
+        "min": 8848,
+        "max": 8848,
+        "n": 3
+      },
+      "gpu_memory_reserved_peak": {
+        "median": 16640,
+        "min": 16640,
+        "max": 16640,
+        "n": 3
+      },
+      "gpu_memory_h2d_bytes": {
+        "median": 4908,
+        "min": 4908,
+        "max": 4908,
+        "n": 3
+      },
+      "gpu_memory_d2h_bytes": {
+        "median": 1312,
+        "min": 1312,
+        "max": 1312,
+        "n": 3
+      },
+      "gpu_event_sum_ms": {
+        "median": 364.83518000368,
+        "min": 364.40879099994,
+        "max": 367.95605200301,
+        "n": 3
+      },
+      "gpu_estimated_sum_ms": {
+        "median": 364.83518000368,
+        "min": 364.40879099994,
+        "max": 367.95605200301,
+        "n": 3
+      },
+      "gpu_sample_max_ms": {
+        "median": 361.451447,
+        "min": 361.419373,
+        "max": 364.946228,
+        "n": 3
+      },
+      "gpu_timing_samples": {
+        "median": 48,
+        "min": 48,
+        "max": 48,
+        "n": 3
+      },
+      "gpu_timing_dropped": {
+        "median": 0,
+        "min": 0,
+        "max": 0,
+        "n": 3
+      },
+      "gpu_stage_certificate_ms": {
+        "median": 0.0840000007,
+        "min": 0.05315200036,
+        "max": 0.1055999985,
+        "n": 3
+      },
+      "gpu_stage_certificate_work_share": {
+        "median": 0.00022828813452785077,
+        "min": 0.00014585817266962901,
+        "max": 0.0002894457669869853,
+        "n": 3
+      },
+      "gpu_stage_cofactor_ms": {
+        "median": 364.2236280014,
+        "min": 363.92786299930003,
+        "max": 367.41342800061,
+        "n": 3
+      },
+      "gpu_stage_cofactor_work_share": {
+        "median": 0.998525302140171,
+        "min": 0.9983237581357317,
+        "max": 0.9986802513756041,
+        "n": 3
+      },
+      "gpu_stage_resieve_ms": {
+        "median": 0.2734080014,
+        "min": 0.24912000158,
+        "max": 0.29052800458,
+        "n": 3
+      },
+      "gpu_stage_resieve_work_share": {
+        "median": 0.0007430452629102658,
+        "min": 0.0006836278589668848,
+        "max": 0.0007963267264332061,
+        "n": 3
+      },
+      "gpu_stage_setup_ms": {
+        "median": 0.0539199989,
+        "min": 0.0530879982,
+        "max": 0.0542719997,
+        "n": 3
+      },
+      "gpu_stage_setup_work_share": {
+        "median": 0.00014749587458764244,
+        "min": 0.00014568253980461394,
+        "max": 0.00014779276192459324,
+        "n": 3
+      },
+      "gpu_stage_sieve_ms": {
+        "median": 0.1309440006,
+        "min": 0.1255680005,
+        "max": 0.1615040003,
+        "n": 3
+      },
+      "gpu_stage_sieve_work_share": {
+        "median": 0.0003558685878033305,
+        "min": 0.00034458005295492634,
+        "max": 0.0004426766089234348,
+        "n": 3
+      },
+      "unique_relations_per_second": {
+        "median": 2.1554557819023623,
+        "min": 2.136592348862799,
+        "max": 2.181500872600349,
+        "n": 3
+      }
+    },
+    "identical_relations": true,
+    "complete_samples": true,
+    "raw_relations": 1,
+    "unique_relations": 1,
+    "identical_certificates": true,
+    "certificate_sha256": "499a866c528008673bab89c0b99ea771d202475f596432acd1abca3347c32d5d",
+    "dispatch_observation": {
+      "observed_max_ms": 364.946228,
+      "largest_per_kernel_p99_upper_ms": 364.946228,
+      "provisional_250ms_exceeded": true,
+      "thirty_minute_test_performed": false
+    },
+    "expected_certificate_in_every_run": true
+  }
+}

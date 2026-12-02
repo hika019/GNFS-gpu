@@ -1,0 +1,12 @@
+{
+  "n": 10763,
+  "cofactor": "170150736043005916867081582365807149167",
+  "factors": [
+    2147483659,
+    2147484679,
+    2147485649,
+    17180809403
+  ],
+  "expected_relation": "2,1:8000000b,80000407,800007d1,4000e58bb:25",
+  "source": "tests/native_wide.py deterministic 128-bit residual fixture"
+}

@@ -4,6 +4,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from tools import bench
@@ -19,6 +20,41 @@ LOG = '''[2026-12-01 10:00:00.000+09:00] N_bits=60 degree=3 m=1 backend=CUDA
 
 
 class BenchTest(unittest.TestCase):
+    def test_async_kernel_stage_totals_and_cache(self):
+        text = ('[t] nvrtc cache=miss compile_seconds=2 setup_seconds=2.1\n'
+                '[t] kernel_timing sample_every=4 streams=6 event_pairs=20 pending=0 extra_syncs=0\n'
+                '[t] kernel_time stage=sieve kernel=walk launches=8 samples=2 dropped=0 sample_ms=3 estimated_ms=12 min_ms=1 max_ms=2 p50_upper_ms=1.1 p95_upper_ms=2 p99_upper_ms=2\n'
+                '[t] kernel_time stage=cofactor kernel=cof_coop launches=2 samples=1 dropped=0 sample_ms=6 estimated_ms=12 min_ms=6 max_ms=6 p50_upper_ms=6 p95_upper_ms=6 p99_upper_ms=6\n')
+        result = bench.parse_log(text)
+        self.assertEqual(result['nvrtc_cache'], 'miss')
+        self.assertEqual(result['gpu_timing_samples'], 3)
+        self.assertEqual(result['gpu_estimated_sum_ms'], 24)
+        self.assertEqual(result['gpu_stage_sieve_work_share'], .5)
+        self.assertEqual(result['gpu_sample_max_ms'], 6)
+        self.assertEqual(result['gpu_timing_extra_syncs'], 0)
+
+    def test_managed_cold_and_warm_caches_keep_child_environment_isolated(self):
+        calls = []
+        def execute(command, stdout, stderr, env):
+            calls.append(dict(env))
+            cache = Path(env['GNFS_NVRTC_CACHE'])
+            state = 'hit' if cache.exists() else 'miss'
+            cache.mkdir(parents=True, exist_ok=True)
+            Path(stdout).write_text('')
+            Path(stderr).write_text(f'[t] nvrtc cache={state} compile_seconds=0 setup_seconds=0\n')
+            return 0, .5, 100
+        with tempfile.TemporaryDirectory() as temp, patch.dict(bench.os.environ, {}, clear=True), \
+             patch.object(bench, 'execute', side_effect=execute):
+            for state in ('cold', 'warm'):
+                result = bench.main(['--out', str(Path(temp) / state), '--runs', '2',
+                                     '--cache-state', state, '--kernel-timing', 'on', '--sample-every', '4',
+                                     '--', sys.executable, '-c', 'pass'])
+                self.assertEqual([r['nvrtc_cache'] for r in result['runs']],
+                                 ['miss', 'miss'] if state == 'cold' else ['hit', 'hit'])
+            self.assertEqual(len(calls), 5)  # cold*2 + warmup + warm*2
+            self.assertTrue(all(e['CUDA_CACHE_DISABLE']=='1' and e['GNFS_KERNEL_SAMPLE_EVERY']=='4' for e in calls))
+            self.assertNotIn('GNFS_NVRTC_CACHE', bench.os.environ)
+
     def test_parse_log(self):
         r = bench.parse_log(LOG)
         self.assertEqual((r['fb_rational'], r['fb_algebraic'], r['fb_seconds']), (430, 425, 0.0123))

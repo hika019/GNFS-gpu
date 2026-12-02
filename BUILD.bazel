@@ -35,6 +35,38 @@ py_binary(
     python_version = "3.12",
 )
 
+py_binary(
+    name = "timing_study",
+    srcs = ["//tools:timing_study.py"],
+    main = "//tools:timing_study.py",
+    deps = [":bench_lib"],
+    python_version = "3.12",
+)
+
+py_library(name = "timing_study_lib", srcs = ["//tools:timing_study.py"], deps = [":bench_lib"])
+
+py_library(
+    name = "wddm_lib",
+    srcs = ["//tools:wddm_stress.py", "//tools:wddm_report.py", "//tools:gpu_validation_followup.py"],
+    deps = [":bench_lib", ":timing_study_lib"],
+)
+
+py_test(
+    name = "wddm_unit",
+    srcs = ["tests/wddm_unit.py"],
+    main = "tests/wddm_unit.py",
+    deps = [":wddm_lib"],
+    python_version = "3.12",
+)
+
+py_test(
+    name = "timing_study_unit",
+    srcs = ["tests/timing_study_unit.py"],
+    main = "tests/timing_study_unit.py",
+    deps = [":timing_study_lib"],
+    python_version = "3.12",
+)
+
 py_test(
     name = "msieve_smoke",
     srcs = ["tests/msieve_smoke.py"],
@@ -219,9 +251,18 @@ cc_library(
     srcs = ["src/gpu.cpp"],
     hdrs = ["src/driver.hpp", "src/device_source.hpp", "src/cofactor_device.cuh"],
     copts = CXX17,
-    deps = [":core"],
+    deps = [":core", ":kernel_timing"],
     data = ["@nvrtc13//:runtime"],
     linkopts = select({":windows": [], "//conditions:default": ["-ldl"]}),
+)
+
+cc_library(name = "kernel_timing", hdrs = ["src/kernel_timing.hpp"], copts = CXX17)
+
+cc_test(
+    name = "kernel_timing_unit",
+    srcs = ["tests/kernel_timing_unit.cpp"],
+    copts = CXX17 + ["-UNDEBUG"],
+    deps = [":kernel_timing"],
 )
 
 cc_binary(

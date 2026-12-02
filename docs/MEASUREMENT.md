@@ -1,0 +1,168 @@
+# 非同期カーネル計測と再現ベンチ（#44・#46）
+
+## 使い方
+
+GPU収集で `GNFS_KERNEL_TIMING=1` を指定するとCUDA event計測を有効にする。
+既定は無効。`GNFS_KERNEL_SAMPLE_EVERY=16` は、各ストリーム・工程・カーネルの
+最初と以降16回ごとを測る。未指定の1は全launchを測る。
+同期する従来の `GNFS_PROFILE` とは併用できない。
+
+event対はストリームごとに最大256個を再利用する。開始・終了eventをそのストリームへ
+recordし、既存のD2H待ちやストリーム返却時の同期が完了した後だけelapsed timeを読む。
+計測のための `cuCtxSynchronize` / `cuStreamSynchronize` / `cuEventSynchronize` は追加しない。
+容量不足やキャンセルはdropとして記録する。`kernel_timing` のpendingと
+各 `kernel_time` のdroppedが0でない試行を、完全な計測として扱わない。
+
+各 `kernel_time` は工程・カーネル名、launch数・sample数、合計・推定合計、min/max、
+p50/p95/p99の上界を出す。分位点はmicrosecond単位のlog histogram（1 octaveに8 bin）の
+上界を観測maxで丸めた値。生sampleを全件RAMへ保持しない。
+間引き時の `estimated_ms` はsample平均×全launch数で、推定値である。
+event間隔は同一ストリームのlaunchを囲むGPU時間で、他ストリームとの競合や
+preemptionも影響する。排他的なSM占有時間やTDRの厳密な判定時間ではない。
+
+## 工程と重複時間
+
+| 工程 | 含むもの |
+|---|---|
+| setup | GPU FB Entry生成 |
+| sieve | score、fused norm gate、candidate bitmapとrank |
+| resieve | candidate pack、素因子hit生成・CSR、strip、残余filterとpack |
+| cofactor | 64/128bit補因子、軽量判定・ECM/Brent、相手側の棄却 |
+| certificate | 生存証明書の選別・圧縮 |
+
+CPU側は `verify_seconds`（独立検証）、`commit_seconds`（shard/journal書き込み）、
+`queue_wait_seconds`（future待ち）、`host_other_seconds` を記録する。FB生成時間は既存行、
+NVRTCはcache hit/miss/disabledとcompile/setup時間を別の行へ出す。
+
+GPU eventの合計は並行ストリームで重なるため、wall時間へ足さない。
+`gpu_stage_*_work_share` はGPU event合計を分母とした処理量の内訳で、E2E wall shareではない。
+既存の `backend_seconds` もworker経過時間の和であり、初期化待ちが複数workerに重複する。
+host時間とqueue待ちもGPUの処理と重なる。これらを単純に足してE2E時間とはしない。
+
+## cold/warmとoff/onの比較
+
+`tools/bench.py` / `//:bench` は `--cache-state cold|warm` と
+`--kernel-timing off|on` を受け付ける。coldは実行ごとに新しい空のCUBIN cache、
+warmは事前実行したcacheを使い、実際のmiss/hitを検査する。
+どちらもCUDA driver disk cacheは無効にする。ここでwarmとは**NVRTC CUBIN cacheの状態**で、
+GPU contextやOSのcacheまで温度を管理したという意味ではない。
+`GNFS_NVRTC` の直接指定は従来からCUBIN cacheを無効にするため、この比較では使わない。
+
+`//:timing_study` は4条件×3回以上を実行し、各巡でoff/onの先行順を交互にする。
+各runのmanifest・log・JSON/CSV、全体の `study.json` / `study.csv` を保存する。
+数値順のcanonical(a,b)集合と、時刻付きfooterだけを除いた全tile証明書のhashを比較する。
+overheadはon/offの中央値比−1をcold/warmそれぞれに出す。目標はprocess/native wallとも5%以下。
+目標を超えたこと自体を性能改善で隠さず、値とばらつきを記録する。
+
+Windowsでの再実行例（新しい出力先を使う）:
+
+```powershell
+bazel build //:gnfs_native //:timing_study
+New-Item -ItemType Directory out/my-measure
+Copy-Item bazel-bin/gnfs_native.exe out/my-measure/gnfs_native.exe
+Copy-Item bazel-bin/gnfs_native.exe.runfiles_manifest out/my-measure/gnfs_native.exe.runfiles_manifest
+$bin = (Resolve-Path out/my-measure/gnfs_native.exe).Path
+$poly = (Resolve-Path polys/rsa129.poly).Path
+bazel run //:timing_study -- --out out/my-measure/study --runs 3 --sample-every 16 -- $bin 114381625757888867669235779976146612010218296721242362562561842935706935245733897830597123563958705058989075147599290026879543541 --poly-file $poly --B 6000000 --lp 268435456 --k 2 --width 8192 --height 4096 --q-min 1000000 --q-max 1003000 --tiles 220 --relation-dir '{rels}'
+```
+
+実験バイナリをoutへコピーするのは、実行中のexeとBazelの再リンクがWindowsで競合するため。
+コピーしたmanifestから元のBazel依存を解決するので、Bazelの出力を消した後は作り直す。
+`--sample-every 1` の全件計測は分布確認に使い、そのoverheadも別に記録する。
+
+## Windows / RTX 4090での結果（2026-12-02 JST）
+
+計測対象はcommit `0baf3f5`、driver 617.42、NVRTC 13.0.2、WDDM、20 CPU threads。
+実行ファイル・多項式・ソースのSHA-256、環境と正確なargvは
+`validation/step4/results.json`、12 runの値は `sampled-runs.csv`。
+ローカルの全log/JSONは `out/step4/`。計測前にもGPU使用率8%などの背景負荷があり、
+他アプリを停止していない。idle条件や性能改善を主張する試験ではない。
+
+### S3固定領域、1/16計測
+
+RSA-129、上の220タイル。raw 32,460 / 一意32,437。全12実行で集合・証明書が一致し、
+pending/dropは0、追加の同期は0。各セルn=3。
+
+| 条件 | process wall中央値 [min,max] 秒 | native wall中央値 [min,max] 秒 |
+|---|---:|---:|
+| cold off | 21.304 [20.973,21.714] | 20.1209 [19.8124,20.6341] |
+| cold on | 21.282 [20.713,21.310] | 20.0914 [19.5363,20.1060] |
+| warm off | 2.965 [2.858,2.988] | 1.80251 [1.76920,1.81936] |
+| warm on | 2.935 [2.890,3.083] | 1.80286 [1.76104,1.81561] |
+
+warm native overhead **+0.019%**、process **−1.02%**。coldはそれぞれ−0.15%、−0.10%。
+負値はばらつきであり高速化の主張ではない。暫定5%目標をこの領域・設定で満たした。
+coldのNVRTC compile中央値は約18.2秒、warmでは0秒。native wallはFB生成後からの経過で、
+最初のGPU初期化・NVRTCを含む。process wallにはFB生成・起動・最終出力も含む。
+
+warm onのCPU検証中央値0.201秒、保存0.283秒。allocator reserved peakは各run
+1,506,136,064 bytes（CUDA context/event等を含むプロセス全VRAMではない）。
+H2D/D2H、requested peak、RSS/working set、queue待ち等の値と範囲はresults.jsonに残した。
+
+GPU処理量の平均内訳（1/16の推定）はsetup 5.6%、sieve 49.5%、resieve 32.9%、
+cofactor 8.6%、certificate 3.4%。全件計測でもsieve 54.4%、resieve 28.1%が上位で、
+入力と範囲を固定する限り、次の局所最適化はこの2工程を先に調べる根拠になる。
+16K幅でのfusedやM2全体の優先順位を、この8192幅の結果だけで確定しない。
+
+### 全件計測と128bit補因子の分布
+
+S3の全件計測もwarmで3回行い、各run 15,844 launchを測定。集合・証明書は1/16比較と一致。
+native中央値2.008秒でoffに対し**+11.4%**。低overheadが必要な基準測定には1/16を使う。
+全件計測の最大観測値は **8.866ms**。分位点は `kernel-distributions.csv`（各run・各kernel）を参照。
+
+`tests/native_wide.py`の既知128bit補因子fixtureも全件で3回測定した。
+`wide128.poly/json`と再生成用`make-wide-fixture.py`を保存した。全runで期待する証明書を回収し、
+CPU補因子処理は0件。各run 48 launch、cofactor工程がGPU処理量の約99.85%。
+`cof_wide_split` は各run 2 launchで、観測最大 **364.946ms**、暫定250ms予算を超えた。
+この6 launchから長時間のp99を保証しない（各runのp99欄は実質max）。
+M2向けにはwide cofactorの分割・予算が別の優先候補となる。
+
+## 残る条件
+
+- #46は未完了。追加の31分11秒の同時負荷試験とprocess中断後の再開は成功したが、
+  128bit dispatchの分布目標は未達。実際のdriver reset後の復旧や他工程の試験も残る。
+  レジストリやTDR設定は変更していない。追加結果は `validation/step4/wddm45/`。
+- #44の収集側計測ゲートを整備し、WDDMのS3プロセスDedicated Usageを観測したが、
+  短命プロセスを含む全生存期間のVRAM上限、工程別RSSの内訳、
+  #42で不足している中規模後段の同一行列比較、M1/M2の全工程予算の承認は残る。
+  このPRでは#44をCloseしない。後段の既存工程ログは引き続き利用する。
+- CPUビルドと重なった最初の試行 `s3-all-events` は参考値のみ。
+  最終結果はビルド・他の試験終了後の `s3-sampled-final`、`s3-full-distribution`、`wide128-full`。
+
+## 電力が低い場合の調査順
+
+消費電力を上げること自体を目標にはせず、同じ探索領域の証明書を維持したまま
+native/process wallとrelations/sを改善する。`nvidia-smi` のGPU使用率は
+カーネルが動いた時間の割合であり、SMの占有率や演算器の稼働率ではない。
+ボード全体の電力には背景アプリも含まれる。4090の電力上限との差だけで改善幅を見積もらない。
+並行実行中のevent区間には他ストリームやWDDMのスケジューリングの影響もあるため、
+区間の最大値を単一kernelの排他的な実行時間と解釈しない。
+
+順4の計測後、順5でまず同時inflight数を変え、GPUに仕事を供給する間隔と、
+検証・保存・queue待ちを比較する。供給待ちが支配的なら順8の #3/#25 に関わる部分を前倒しする。
+inflight差だけでは同期が原因と確定しない。#25の着手判定にはGPU timelineで
+critical pathの同期/launch待ち10%以上を確認し、試作で工程10%以上またはE2E 5%以上の改善を示す。
+inflightを増やしても頭打ちなら、S3でGPU処理量の大きいsieve（#1/#14）と
+resieve（#15/#4）を先に調べる。SM occupancy、warp stall、実際のメモリ帯域等の
+カーネル内指標はNsight等で別途確認する必要があり、使用率や電力から断定しない。
+128bit補因子の長いdispatch（#46）は、効率化と並行して分割を検討する。
+
+### 上限付きWindows検証の再実行
+
+`tools.wddm_stress` はS3固定領域と既知128bit fixtureをそれぞれ単独で、
+続いて同時に実行する。`--deadline-utc` は必須で、期限には自分が起動した子だけを停止する。
+TDR設定の変更や他アプリの停止はしない。全件event計測は分布・安全性の確認用で、
+通常の性能値とは分ける。`tools.gpu_validation_followup` は成功終了を待って、
+プロセス強制終了からのshard再開と、計測offのinflight 1/3/6を各3回比較する。
+後者も同じ絶対期限を指定する。意図的なdriver resetは発生させない。
+
+```powershell
+py -m tools.wddm_stress --binary out/step4/gnfs_native.exe --poly polys/rsa129.poly --wide-poly validation/step4/wide128.poly --cache out/step4/s3-sampled-final/warm-cache --out out/my-wddm --mixed-seconds 1860 --deadline-utc '<将来のUTC日時、例 2026-12-03T02:00:00+00:00>'
+py -m tools.wddm_report --run-dir out/my-wddm --gpu-utc-offset-hours 9 --out out/my-wddm/report.json
+```
+
+プロセスメモリは別途 `tools/wddm_memory.ps1` でPDHのDedicated Usageを取得する。
+WDDMではNVMLのプロセス別used_gpu_memoryが利用できない。
+PDHの観測最大は生存期間全体のresident VRAM上限ではなく、短命プロセスを取り逃がす。
+`tools/wddm_events.ps1` はSystemのDisplay/nvlddmkmイベントを指定時刻から照会し、
+照会失敗と0件を区別する。0件でも、実際のdriver reset後の復旧を試したことにはならない。

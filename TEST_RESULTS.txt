@@ -1030,3 +1030,42 @@ Initial manual trials exposed missing CADO relation footer and weight sidecars i
   new harness; fixed before the successful small comparison. An over-complete small
   relation input triggered repeated BWC prep projection attempts; bounded trials now
   stop their named container on timeout. No speedup or large-input completion claim.
+
+2026-12-02 JST: ARCH-PLAN step 4, asynchronous CUDA event timing (#44/#46)
+Base master 5282732 (#52 merged). Measured source commit 0baf3f57ea795f8430d82c0293d86e4a8f3daeb0;
+  binary and source hashes are in validation/step4/results.json. Windows / RTX 4090 /
+  WDDM / driver 617.42 / NVRTC 13.0.2. Background GPU usage was present; not an idle benchmark.
+Implementation: opt-in GNFS_KERNEL_TIMING=1; sample period GNFS_KERNEL_SAMPLE_EVERY;
+  max 256 reusable event pairs per leased stream; consume only after existing algorithm
+  waits. No additional synchronization or serialization. Fixed-size logarithmic histogram.
+  Host verification, persistence and future waits logged separately; overlapping GPU/host
+  durations are not summed into an E2E fraction.
+PASS: CPU 16/16 (kernel_timing_unit, timing_study_unit, bench_unit, unit, wide_unit,
+  cpu_e2e, scale_cpu, advanced_unit, advanced_cpu, finish_unit, polyselect_unit,
+  progress_e2e, nvrtc_smoke, msieve_smoke, msieve_e2e, postprocess_compare_unit).
+  The changed event/cold-warm/study tests were executed; final local subset rerun also PASS.
+PASS: advanced_gpu (242.2s) and gpu_e2e (69.3s), with GNFS_KERNEL_TIMING=1,
+  GNFS_KERNEL_SAMPLE_EVERY=8 and a controlled NVRTC cache. Same existing CPU/GPU audit gates.
+S3: RSA-129 polys/rsa129.poly, B=6M, lp=2^28, k=2, 8192x4096,
+  q=1000000..1003000, 220 tiles. Paired off/on x cold/warm x 3 rounds, sample period 16.
+  32,460 raw / 32,437 unique in every run; all canonical key and complete certificate hashes match.
+  Cold NVRTC misses, warm hits; driver disk cache disabled in both. Pending/dropped samples=0.
+  Process wall medians cold off/on=21.304/21.282s, warm off/on=2.965/2.935s.
+  Native wall medians cold off/on=20.1209/20.0914s, warm off/on=1.80251/1.80286s.
+  Warm native overhead +0.019%; process -1.02%. Negative values are noise, not a speedup claim.
+  All four median-based overhead targets <=5% for this fixed region and period.
+  Warm sampled GPU work shares: setup 5.6%, sieve 49.5%, resieve 32.9%, cofactor 8.6%, certificates 3.4%.
+S3 all-event warm distribution: 3 runs, 15,844 events each; complete tile certificate
+  equality check passes against sampled runs.
+  Native median 2.00807s, +11.4% vs off. Max interval 8.86579227ms. Full distributions in CSV.
+Known 128-bit residual fixture: 3 full-event runs, 48 launches each. Expected relation present,
+  independently verified by native verifier; CPU cofactor sides=0. cofactor work share about 99.85%.
+  cof_wide_split max=364.946228ms, beyond provisional 250ms budget; only 2 such launches/run,
+  so this is an observed counterexample, not a long-run p99 claim. #46 remains open.
+Initial s3-all-events trial overlapped CPU builds/tests and was stopped; reference only.
+  Final datasets: out/step4/{s3-sampled-final,s3-full-distribution,wide128-full}.
+Artifacts: validation/step4/results.json, sampled-runs.csv, kernel-distributions.csv,
+  representative logs, wide128.poly/json and generators. Interpretation/commands: docs/MEASUREMENT.md.
+NOT VERIFIED: 30-minute WDDM stress/reset/recovery, controlled idle-machine distributions,
+  per-process VRAM peak, per-stage RSS, c130 medium-LA/sqrt comparison and full M1/M2 budgets.
+  No TDR registry changes. #44/#46 are referenced, not closed, by this step's PR.

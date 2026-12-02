@@ -43,6 +43,7 @@ def parse_log(text):
     out = {}
     sums = dict.fromkeys(PROGRESS, 0)
     lines = 0
+    kernels = []
     for line in text.splitlines():
         line = STAMP.sub('', line.strip())
         fields = dict(PAIR.findall(line))
@@ -54,8 +55,18 @@ def parse_log(text):
                 if key in fields:
                     out[key] = fields[key]
         elif line.startswith('time backend_seconds='):
-            for key in ('backend_seconds', 'host_seconds', 'wall_seconds', 'progress_log_seconds'):
-                out[key] = float(fields[key])
+            for key in ('backend_seconds', 'host_seconds', 'wall_seconds', 'progress_log_seconds',
+                        'verify_seconds', 'commit_seconds', 'queue_wait_seconds', 'host_other_seconds'):
+                if key in fields:
+                    out[key] = float(fields[key])
+        elif line.startswith('nvrtc '):
+            out['nvrtc_cache'] = fields['cache']
+            for key in ('compile_seconds', 'setup_seconds'):
+                out['nvrtc_' + key] = out.get('nvrtc_' + key, 0) + float(fields[key])
+        elif line.startswith('kernel_timing '):
+            out.update({'gpu_timing_' + k: number(v) for k, v in fields.items()})
+        elif line.startswith('kernel_time '):
+            kernels.append({k: number(v) if k not in ('stage', 'kernel') else v for k, v in fields.items()})
         elif line.startswith('gpu_memory '):
             out.update({'gpu_memory_' + k: number(v) for k, v in fields.items()})
         elif line.startswith('sieve-only:'):
@@ -70,6 +81,17 @@ def parse_log(text):
     if lines:
         out['progress_lines'] = lines
         out.update({'progress_' + k: v for k, v in sums.items()})
+    if kernels:
+        out['kernel_times'] = kernels
+        out['gpu_event_sum_ms'] = sum(k['sample_ms'] for k in kernels)
+        out['gpu_estimated_sum_ms'] = sum(k['estimated_ms'] for k in kernels)
+        out['gpu_sample_max_ms'] = max(k['max_ms'] for k in kernels)
+        out['gpu_timing_samples'] = sum(k['samples'] for k in kernels)
+        out['gpu_timing_dropped'] = sum(k['dropped'] for k in kernels)
+        for stage in sorted({k['stage'] for k in kernels}):
+            total = sum(k['estimated_ms'] for k in kernels if k['stage'] == stage)
+            out['gpu_stage_' + stage + '_ms'] = total
+            out['gpu_stage_' + stage + '_work_share'] = total / out['gpu_estimated_sum_ms'] if out['gpu_estimated_sum_ms'] else 0
     return out
 
 
@@ -151,11 +173,15 @@ def total_ram():
 
 
 def gpus():
-    text = output(['nvidia-smi', '--query-gpu=name,driver_version,memory.total', '--format=csv,noheader'])
+    fields = ('name', 'driver_version', 'memory.total', 'memory.used', 'utilization.gpu',
+              'temperature.gpu', 'clocks.current.sm', 'power.draw', 'driver_model.current')
+    text = output(['nvidia-smi', '--query-gpu=' + ','.join(fields), '--format=csv,noheader'])
     if not text:
         return []
-    return [dict(zip(('name', 'driver', 'memory_total'), (x.strip() for x in line.split(','))))
-            for line in text.splitlines()]
+    devices = [dict(zip(fields, (x.strip() for x in line.split(',')))) for line in text.splitlines()]
+    for device in devices:
+        device.update(driver=device['driver_version'], memory_total=device['memory.total'])
+    return devices
 
 
 def manifest(repo, command, label):
@@ -190,11 +216,11 @@ def peak_rss(process=None):
     return counters.peak_working_set if ok else None
 
 
-def execute(command, stdout, stderr):
+def execute(command, stdout, stderr, env=None):
     """Run to completion; return (exit code, wall seconds, child peak RSS bytes or None)."""
     start = time.perf_counter()
     with open(stdout, 'wb') as out, open(stderr, 'wb') as err:
-        process = subprocess.Popen(command, stdout=out, stderr=err)
+        process = subprocess.Popen(command, stdout=out, stderr=err, env=env)
         if sys.platform == 'win32':
             # Read the counters through Popen's process handle after exit, before it is closed.
             while process.poll() is None:
@@ -217,11 +243,22 @@ def main(argv=None):
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--runs', type=int, default=3)
     parser.add_argument('--label', default='unspecified', help='e.g. NVRTC cache warm/cold')
+    parser.add_argument('--cache-state', choices=('inherit', 'cold', 'warm'), default='inherit',
+                        help='manage fresh NVRTC CUBIN caches; disable CUDA driver disk cache')
+    parser.add_argument('--kernel-timing', choices=('inherit', 'off', 'on'), default='inherit')
+    parser.add_argument('--sample-every', type=int, default=1)
+    parser.add_argument('--warm-cache-dir', type=Path, help='share a controlled warm cache across paired runs')
     parser.add_argument('command', nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     command = args.command[1:] if args.command[:1] == ['--'] else args.command
-    if not command or args.runs < 1:
-        parser.error('a command and --runs >= 1 are required')
+    if not command or args.runs < 1 or args.sample_every < 1:
+        parser.error('a command, --runs >= 1 and --sample-every >= 1 are required')
+    if args.cache_state != 'inherit' and os.environ.get('GNFS_NVRTC'):
+        parser.error('managed cache requires runfiles; unset GNFS_NVRTC (which disables CUBIN caching)')
+    if args.warm_cache_dir and args.cache_state != 'warm':
+        parser.error('--warm-cache-dir requires --cache-state warm')
+    if (args.cache_state != 'inherit' or args.kernel_timing != 'inherit') and 'GNFS_PROFILE' in os.environ:
+        parser.error('unset synchronous GNFS_PROFILE for timing studies')
     base = Path(os.environ.get('BUILD_WORKING_DIRECTORY', os.getcwd()))
     out = args.out if args.out.is_absolute() else base / args.out
     for i in range(1, args.runs + 1):
@@ -232,17 +269,49 @@ def main(argv=None):
         command = [str(Path(command[0]).resolve())] + command[1:]
     out.mkdir(parents=True, exist_ok=True)
     info = manifest(base, command, args.label)
+    info.update(cache_state=args.cache_state, kernel_timing=args.kernel_timing, sample_every=args.sample_every)
+    if Path(command[0]).is_file():
+        with Path(command[0]).open('rb') as source:
+            info['executable_sha256'] = hashlib.file_digest(source, 'sha256').hexdigest()
+    info['input_files'] = {}
+    for index, item in enumerate(command[:-1]):
+        if item == '--poly-file':
+            path = Path(command[index+1])
+            info['input_files'][str(path.resolve())] = hashlib.sha256(path.read_bytes()).hexdigest()
+    env = dict(os.environ)
+    if args.kernel_timing != 'inherit':
+        env['GNFS_KERNEL_TIMING'] = '1' if args.kernel_timing == 'on' else '0'
+        env['GNFS_KERNEL_SAMPLE_EVERY'] = str(args.sample_every)
+    if args.cache_state != 'inherit':
+        env['CUDA_CACHE_DISABLE'] = '1'
+    if args.cache_state == 'warm':
+        env['GNFS_NVRTC_CACHE'] = str((base / args.warm_cache_dir).resolve() if args.warm_cache_dir else out / 'cache' / 'warm')
+        warmup = out / 'warmup'
+        warmup.mkdir()
+        argv_warm = [str(warmup / 'rels') if part == '{rels}' else part for part in command]
+        code, wall, _ = execute(argv_warm, warmup / 'stdout.txt', warmup / 'stderr.log', env)
+        info['warmup_wall_seconds'] = wall
+        if code:
+            raise SystemExit(f'warmup exited {code}; see {warmup}')
     runs = []
     for i in range(1, args.runs + 1):
         folder = out / f'run-{i}'
         folder.mkdir()
         rels = folder / 'rels'
         argv_i = [str(rels) if part == '{rels}' else part for part in command]
-        code, wall, peak = execute(argv_i, folder / 'stdout.txt', folder / 'stderr.log')
+        if args.cache_state == 'cold':
+            env['GNFS_NVRTC_CACHE'] = str(out / 'cache' / f'run-{i}')
+        code, wall, peak = execute(argv_i, folder / 'stdout.txt', folder / 'stderr.log', env)
         record = {'run': i, 'exit_code': code, 'process_wall_seconds': wall, 'peak_rss_bytes': peak}
+        record['effective_env'] = {k: v for k, v in sorted(env.items()) if k.startswith('GNFS_') or k == 'CUDA_CACHE_DISABLE'}
         record.update(parse_log((folder / 'stderr.log').read_text(encoding='utf-8', errors='replace')))
         if '{rels}' in command and rels.is_dir():
             record.update(relation_stats(rels))
+            if 'wall_seconds' in record and record['wall_seconds'] > 0:
+                record['unique_relations_per_second'] = record['unique_relations'] / record['wall_seconds']
+        expected = {'warm': 'hit', 'cold': 'miss'}.get(args.cache_state)
+        if not code and expected and record.get('nvrtc_cache') != expected:
+            raise SystemExit(f'expected NVRTC {expected}, got {record.get("nvrtc_cache")}; see {folder}')
         runs.append(record)
         print(json.dumps(record), flush=True)
         if code:
@@ -253,7 +322,7 @@ def main(argv=None):
     with (out / 'bench.csv').open('w', newline='', encoding='utf-8') as target:
         writer = csv.DictWriter(target, fieldnames=keys)
         writer.writeheader()
-        writer.writerows(runs)
+        writer.writerows({k: json.dumps(v, sort_keys=True) if isinstance(v, (dict, list)) else v for k, v in r.items()} for r in runs)
         for name in ('median', 'min', 'max'):
             writer.writerow({k: (result['stats'][k][name] if k in result['stats'] else '') for k in keys} | {'run': name})
     if runs[-1]['exit_code']:
