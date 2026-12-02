@@ -1,0 +1,57 @@
+{
+ "git_commit_of_binary_source": "6f054a9179e59e6ab097f90325b1e77592336a8d",
+ "binary_sha256": "3c292b89eafe13aa2842b9390290d35e785907f54eab9ce6907f2ec11cb3216e",
+ "binary_note": "same SHA-256 as validation/step4 (native source 0baf3f5); built by bazel build //:gnfs_native",
+ "inputs": {
+  "polys/rsa129.poly": "8cb90c17e977238764dd2eae7b6752826fe650b2c9dad9c6342f88e171f5a128",
+  "validation/step4/wide128.poly": "531a9e0ec963e2b6de714cfe1084489e19d0ab385381145b55a117bfa42035b8"
+ },
+ "nvrtc_cache": "warm CUBIN cache copied from out/step4/s3-sampled-final/warm-cache (hit in every run); CUDA_CACHE_DISABLE=1",
+ "env": {
+  "GNFS_KERNEL_TIMING": "0 (event timing off)",
+  "GNFS_PROFILE": "unset"
+ },
+ "os": "Windows-11-10.0.26300-SP0",
+ "gpu": "NVIDIA GeForce RTX 4090, 617.42, 95.02.18.80.95, 450.00 W, WDDM",
+ "nsys": "NVIDIA Nsight Systems version 2026.3.2.476-263238834031v0",
+ "ncu": "Nsight Compute 2026.3.1 (ERR_NVGPUCTRPERM, see ncu-permission.txt)",
+ "nsys_options": "-t cuda -s none --cpuctxsw=none --cuda-event-trace=false (CPU sampling/context switches need admin; not used)",
+ "reports": {
+  "out/step5-entry/nsys/s3-i6-dropped.nsys-rep": {
+   "bytes": 5374289,
+   "sha256": "f0e10bf07c2eed7a18ffff56b1bfded6e6bb38e6a22913517593f8ee10b8cfd4"
+  },
+  "out/step5-entry/nsys/seg-i1-0800.nsys-rep": {
+   "bytes": 743032,
+   "sha256": "f85326d285bdbac512eb4c3f74f58afd888efd70568dc5edd09d7901c6d47d48"
+  },
+  "out/step5-entry/nsys/seg-i12-0800.nsys-rep": {
+   "bytes": 767070,
+   "sha256": "d2bb67351b07f4fa25c5bbc43b675d53a3bc9057d21627793fd109be35f67743"
+  },
+  "out/step5-entry/nsys/seg-i6-0000.nsys-rep": {
+   "bytes": 754260,
+   "sha256": "4d0aa0d198092a3bfaba1dee5f87fd2904061358177e5fa01459c5c2c5f2088e"
+  },
+  "out/step5-entry/nsys/seg-i6-0800.nsys-rep": {
+   "bytes": 755345,
+   "sha256": "85954ae27af051d8a791129f96a1e86a276389bc7affede304f360c7ad5f46aa"
+  },
+  "out/step5-entry/nsys/seg-i6-1600.nsys-rep": {
+   "bytes": 754952,
+   "sha256": "abd44cb62a76d2f0773b3b59658cce116d8920c9ea53d4b4e12d177cf908709e"
+  },
+  "out/step5-entry/nsys/wide128.nsys-rep": {
+   "bytes": 56018,
+   "sha256": "21913711ef3381fe6f11421ca35a2525e18447585bd6f3b97d0966d8b26eb3a0"
+  }
+ },
+ "s3_reference": {
+  "tiles": 1760,
+  "raw_relations": 64177,
+  "unique_relations": 64153,
+  "unique_sha256": "6e739e248aa71cb673b98db914c94c9d1b614bc25289d1fb4dd1c278984c9400",
+  "certificate_sha256": "b7f0b2224c038864244e74cabd9667af11aa9fe8261f12584df53cca0f12931d"
+ },
+ "wide128_expected_relation": "2,1:8000000b,80000407,800007d1,4000e58bb:25"
+}

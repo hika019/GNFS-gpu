@@ -1,0 +1,19 @@
+{
+ "analyze_nsys.py": "86351bd79f5c1399f35a3e28d2c6f10c83a339346c7e9230af7bdf50f82228ba",
+ "baseline-s3-inflight6.json": "33e334d63ee10dafb29618887f72f1d23c101540c8fd38aafd21fcd75bc2f577",
+ "executed/gpurun.sh": "bafdbbcc2978845ba29b4dfe6a155dd6b1fd4865818486c70e239eb097d3f23b",
+ "executed/inflight.sh": "a22678e89073d327afb0dd94d22dc93e6476b1be308d49e209b5bd5febd8777f",
+ "executed/inflight_summary.py": "8d0bde80f3c5f2b340a2dcb97d2a0fc25b399a759d7b34f7e7f88e6768c7ed52",
+ "executed/s3seg.sh": "ba74d771950765b570466aa6a04520eccc765fc614948730a88c5104971e196b",
+ "executed/s3win.sh": "a7ecd0edcb4eb2da9c03a40aba541f2c9767c1989aab72cd9aea5c30d9dbafbc",
+ "export_results.py": "aca4bb3904a80a5c631266eb35de7f0525cac220a7aafa554dd3858e60822265",
+ "gpu-time.csv": "79879ed2d575aee30ab376022ba34adac53d4d21d35cfab853794f79a0f5e8bf",
+ "inflight.json": "cbe3e752997fc85dfeaa6ec3e9351e7cb9b1157c66c5ad2867d18bf738fb2b1b",
+ "kernels-s3-tiles800.csv": "9a9c65b27f019671fad410717cf30ef7784797bcfca68618505f24c89f093a0c",
+ "kernels-wide128.csv": "3a09acb8adf7c78d08625a0cc5bcdeb02aba0b34a9e977b65e3deaeab1738146",
+ "manifest.json": "d3243228deb045a50bcb19235a977046ff9f3bc4bd43de74f69ef272da763ee6",
+ "ncu-permission.txt": "20f571856c5ff27e584f73049908daa0cdf223781d593693f34982d8c1722956",
+ "nsys-summary.json": "fb593bf8be63236ce8d0d004a5cf45b7a60e2bf1ac12fb83c3c8e5cf543777d5",
+ "nsys-traces.csv": "0776d018331d7b6bb6dace119b5b3b738e87865e31013a60a8e3a4e5be94fc5f",
+ "README.md": "ebdba1133fb3a84071f10b1591c25d5c24c6e624ef3249126377a65db462d640"
+}
