@@ -178,8 +178,10 @@ def gpus():
     text = output(['nvidia-smi', '--query-gpu=' + ','.join(fields), '--format=csv,noheader'])
     if not text:
         return []
-    return [dict(zip(fields, (x.strip() for x in line.split(','))))
-            for line in text.splitlines()]
+    devices = [dict(zip(fields, (x.strip() for x in line.split(',')))) for line in text.splitlines()]
+    for device in devices:
+        device.update(driver=device['driver_version'], memory_total=device['memory.total'])
+    return devices
 
 
 def manifest(repo, command, label):
@@ -245,6 +247,7 @@ def main(argv=None):
                         help='manage fresh NVRTC CUBIN caches; disable CUDA driver disk cache')
     parser.add_argument('--kernel-timing', choices=('inherit', 'off', 'on'), default='inherit')
     parser.add_argument('--sample-every', type=int, default=1)
+    parser.add_argument('--warm-cache-dir', type=Path, help='share a controlled warm cache across paired runs')
     parser.add_argument('command', nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     command = args.command[1:] if args.command[:1] == ['--'] else args.command
@@ -252,6 +255,8 @@ def main(argv=None):
         parser.error('a command, --runs >= 1 and --sample-every >= 1 are required')
     if args.cache_state != 'inherit' and os.environ.get('GNFS_NVRTC'):
         parser.error('managed cache requires runfiles; unset GNFS_NVRTC (which disables CUBIN caching)')
+    if args.warm_cache_dir and args.cache_state != 'warm':
+        parser.error('--warm-cache-dir requires --cache-state warm')
     if (args.cache_state != 'inherit' or args.kernel_timing != 'inherit') and 'GNFS_PROFILE' in os.environ:
         parser.error('unset synchronous GNFS_PROFILE for timing studies')
     base = Path(os.environ.get('BUILD_WORKING_DIRECTORY', os.getcwd()))
@@ -280,7 +285,7 @@ def main(argv=None):
     if args.cache_state != 'inherit':
         env['CUDA_CACHE_DISABLE'] = '1'
     if args.cache_state == 'warm':
-        env['GNFS_NVRTC_CACHE'] = str(out / 'cache' / 'warm')
+        env['GNFS_NVRTC_CACHE'] = str((base / args.warm_cache_dir).resolve() if args.warm_cache_dir else out / 'cache' / 'warm')
         warmup = out / 'warmup'
         warmup.mkdir()
         argv_warm = [str(warmup / 'rels') if part == '{rels}' else part for part in command]

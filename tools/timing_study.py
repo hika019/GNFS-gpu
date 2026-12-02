@@ -66,7 +66,9 @@ def main(argv=None):
                 folder = out / f'round-{round_index+1}-{cache}-{mode}'
                 result = bench.main(['--out', str(folder), '--runs', '1', '--cache-state', cache,
                                      '--kernel-timing', mode, '--sample-every', str(args.sample_every),
-                                     '--label', f'{cache};timing-{mode}', '--', *command])
+                                     '--label', f'{cache};timing-{mode}',
+                                     *(['--warm-cache-dir', str(out/'warm-cache')] if cache=='warm' else []),
+                                     '--', *command])
                 record = dict(result['runs'][0], cache_state=cache, timing=mode, round=round_index+1,
                               certificate_sha256=certificates(folder/'run-1/rels'))
                 records.append(record)
