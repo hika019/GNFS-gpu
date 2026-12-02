@@ -244,3 +244,19 @@ graph TD
 
 詳細: `docs/adr/0002-msieve-postprocessing.md`、`docs/MSIEVE-EVAL.md`、
 `validation/arch-through3/`。順2の中規模LA/sqrt比較は残っているため、順3まで全完了したという記録ではない。
+
+### 順4の実施記録（2026-12-02 JST）
+
+- #52マージ後のmaster `5282732`から、非同期CUDA event計測と固定領域の比較を実装。
+  CPU CIにeventの寿命・容量・回収順序、cache制御、集計・証明書hashの試験を追加した。
+- S3のoff/on×cold/warmを各3回測定。集合・証明書の差分0、drop/pending 0。
+  1/16計測のwarm native overhead中央値は+0.019%で、暫定5%目標を満たした。
+  全件計測は+11.4%だったため、分布確認と低overheadの基準測定を分ける。
+- GPU処理量の推定内訳はS3でsieve約50%、resieve約33%。この領域では両工程を次の調査候補とする。
+  既知128bit補因子の小さなfixtureではcofactorが約99.85%となり、入力によって優先工程が変わる。
+- #46の計測例として、S3の全件最大8.87ms、128bit fixtureの`cof_wide_split`最大364.95msを記録。
+  後者は暫定250ms予算を超える例。30分の負荷試験・対策・再開検証は未実施で、#46をCloseしない。
+- #44の収集側計測ゲートは検証済み。WDDMのプロセスVRAM、工程別RSS、中規模後段の比較や
+  M1/M2全工程予算は残っているため、#44もこのPRではCloseしない。順2の残りも引き続き保留。
+
+手順と解釈は `docs/MEASUREMENT.md`、計測結果と再生成用fixtureは `validation/step4/`。
