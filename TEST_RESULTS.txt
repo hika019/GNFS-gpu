@@ -1341,3 +1341,22 @@ ARTIFACTS: validation/step5d/README.md, measurements.json, ncu CSVs, measure.py,
 - Proofs, manifests, reproduction, raw JSON/CSV, binary hashes and limitations: validation/issue18/.
   #18's stated acceptance criteria met; two-level rank and Candidate ABI compression remain optional proposals.
   Linux measurement is excluded from Close criteria. #20 is Closed after PR62 merge.
+
+2026-12-03 JST: #1 16K fused acceptance completion after PR63/master 8a1e6eb
+- Original d8cedb5 (old) and 54cfb41 (fused) binaries match step5b manifest SHA-256 values.
+  Nsight Compute fixed 16K tiles at q-min 1000000/1001500/1002900, all kernel DRAM read/write:
+  old read 8.582-8.620 GB -> fused 0.980-0.986 GB (~89% lower);
+  old write 4.993-5.894 GB -> fused 0.305-0.445 GB (~91-94% lower).
+  Kernel replay, default cache-control all, clocks uncontrolled; not total process traffic/wall.
+  All three historical/current binaries agree on each tile's ordered certificates (282/295/236 reports).
+- Full 16384x8192, q_tiles=2, 440 tiles; old/fused/current interleaved x3, warm/off:
+  native median 21.6821 / 6.58265 / 5.52322 s; unique/s 4127 / 13594 / 16202.
+  All nine runs: raw 89539, unique 89485, ordered certificate SHA-256 f7c29295dd01b90897dec28fe9b86374b7dbb961c06747eda9076261a447b1f3.
+  Later resieve/Entry/rank changes are included in current; do not attribute the entire old/current gain to #1.
+- New opt-in GNFS_SIEVE_BITMAP_AUDIT=1 compares fused vs independent unfused score+exact mark over every bitmap word.
+  Three actual 16K domains: all 4194304 words / 134217728 points match per tile; certificates on/off agree.
+  Diagnostic allocates full scores and synchronizes; excluded from performance/memory benchmarks.
+- Fixed S3 220-tile profile: fused_bucket_fallback old 5 -> fused/current 0, all 7988 ordered certificates agree.
+- Fresh final tests: bitmap_gpu (including mismatch negative cases), fused_gpu, advanced_gpu, nvrtc_smoke all PASS.
+  Original acceptance criteria met; #1 closes on PR merge, #14 remains open. #18 is Closed after PR63 merge.
+  Conditions, binary hashes, commands, per-run and per-kernel JSON/CSV: validation/issue1/.

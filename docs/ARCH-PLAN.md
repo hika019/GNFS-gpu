@@ -40,7 +40,7 @@
 
 | # | 内容 | 状態 | 現行コードでの確認 |
 |---|---|---|---|
-| 1 | 16K幅でfused無効 | 順5bで対応（PRのマージ待ち。DRAM bytesは未計測） | `gpu.cpp:85` `w*4<=48*1024` |
+| 1 | 16K幅でfused無効 | 順5bの残条件を検証済み。DRAM read/write減少、実サイズbitmap全word一致、同一全領域の収率・fallbackを確認。PRマージ時にClose | `validation/issue1/README.md` |
 | 2 | 厳密ノルム二次評価 | 未解決 | `wnorm` の d(d+1) 回乗算 |
 | 3 | 内部同期・D2H | 未解決・**統合→#25** | `Dev::get` が毎回 `cuStreamSynchronize` |
 | 4 | resieve重複走査 | 順5cで対応（side 0はsieveのbucketを再利用しroot walk 0、溢れた組だけ再処理、denseは格子の行合同式でkernel時間はS3 −14%・16K −50%、S3のwallは有意差なし。(a,b)合同式・候補行sparse intersection・batch remainder tree・FBのreciprocal・dedupは試作または測定して不採用。実サイズタイルのexact auditは600秒で完了せず、見積もり約2.4時間） | `resieve_side`・`dense_rows`（`gpu.cpp`/`wide_device.cuh`） |
@@ -57,7 +57,7 @@
 | 15 | 固定resieve slot | 順5cで対応（16 slot＋queue、CSRはslotバッファ内、32bit offset、bounded chunk。`--all`はS3全1760・16K全440タイルで完了。全領域の`--audit`/`--exact-audit`は実行不能） | `slots_inplace`・`GNFS_CANDIDATE_CHUNK`（診断用） |
 | 16 | FB・Entryの冗長フィールド | 未解決 | `sizeof(Entry)==32` |
 | 17 | 補因子・証明書の圧縮 | 未解決 | — |
-| 18 | bitmap rank・candidate表現 | bitmap prefix融合とcount分離で受入条件を充足、PRマージ時にClose。CandidateのABIは維持 | `validation/issue18/README.md` |
+| 18 | bitmap rank・candidate表現 | PR #63マージ済み、Closed。bitmap prefix融合・count分離。CandidateのABIは維持 | `validation/issue18/README.md` |
 | 19 | FB生成のRAMピーク | 未解決 | `main.cpp:100` partsが関数終了まで残る |
 | 20 | CPU参照・auditのメモリ | PR #62マージ済み、Closed。CPU score/rank分割・exact bitset化。CSR化・streamingは追加改善案 | `validation/issue20/README.md` |
 | 21 | importメタデータの外部記憶 | 移行期のみ。**統合→#33/#38** | Python経路は将来置換 |

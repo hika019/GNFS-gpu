@@ -67,6 +67,12 @@ static void check_case(Driver& d,V n,int pattern){
 }
 int main(){try{
  Driver d;
+ // The diagnostic must report the first differing word, and retain its sentinel
+ // when all words match (including an empty comparison).
+ {V a[3]={1,2,3},b[3]={1,7,8};Buffer x(d,12),y(d,12),first(d,4);x.put(a,12);y.put(b,12);
+  for(V n:{0u,3u}){V mismatch=UINT32_MAX;first.put(&mismatch,4);d.launch("bitmap_compare",1,128,n,x.p,y.p,first.p);d.check(d.cuCtxSynchronize(),"bitmap mismatch probe");first.get(&mismatch,4);assert(mismatch==(n?1u:UINT32_MAX));}
+  y.put(a,12);V mismatch=UINT32_MAX;first.put(&mismatch,4);d.launch("bitmap_compare",1,128,V(3),x.p,y.p,first.p);d.check(d.cuCtxSynchronize(),"matching bitmap probe");first.get(&mismatch,4);assert(mismatch==UINT32_MAX);
+ }
  for(V n:{0u,1u,31u,32u,33u,4063u,4096u,4097u,524287u,524288u,524289u,UINT32_MAX})
   for(int pattern=0;pattern<3;pattern++)check_case(d,n,pattern);
  std::cout<<"bitmap scan boundaries through maximum logical tile OK\n";

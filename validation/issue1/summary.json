@@ -1,0 +1,179 @@
+{
+  "ab": {
+    "old": {
+      "wall_seconds": {
+        "median": 21.6821,
+        "min": 21.4776,
+        "max": 21.6887
+      },
+      "process_wall_seconds": {
+        "median": 22.809832600003574,
+        "min": 22.645271900022635,
+        "max": 22.849585600022692
+      },
+      "gpu_memory_requested_peak": {
+        "median": 6916506904,
+        "min": 6916506904,
+        "max": 6916506904
+      },
+      "gpu_memory_reserved_peak": {
+        "median": 7445749248,
+        "min": 7445683712,
+        "max": 7445749248
+      },
+      "unique_per_native_second": {
+        "median": 4127.137131550911,
+        "min": 4125.881219252422,
+        "max": 4166.433865981302
+      },
+      "unique_relations": 89485,
+      "certificate_sha256": "f7c29295dd01b90897dec28fe9b86374b7dbb961c06747eda9076261a447b1f3"
+    },
+    "fused": {
+      "wall_seconds": {
+        "median": 6.58265,
+        "min": 6.53444,
+        "max": 6.76455
+      },
+      "process_wall_seconds": {
+        "median": 7.772972800012212,
+        "min": 7.742354799993336,
+        "max": 7.947109300002921
+      },
+      "gpu_memory_requested_peak": {
+        "median": 2524361412,
+        "min": 2524361412,
+        "max": 2524361412
+      },
+      "gpu_memory_reserved_peak": {
+        "median": 4627176960,
+        "min": 4627176960,
+        "max": 4627176960
+      },
+      "unique_per_native_second": {
+        "median": 13594.069257821699,
+        "min": 13228.522222468606,
+        "max": 13694.364015891186
+      },
+      "unique_relations": 89485,
+      "certificate_sha256": "f7c29295dd01b90897dec28fe9b86374b7dbb961c06747eda9076261a447b1f3"
+    },
+    "current": {
+      "wall_seconds": {
+        "median": 5.52322,
+        "min": 5.45602,
+        "max": 5.7682
+      },
+      "process_wall_seconds": {
+        "median": 6.73169919999782,
+        "min": 6.67554339999333,
+        "max": 6.8696590999898035
+      },
+      "gpu_memory_requested_peak": {
+        "median": 2416390364,
+        "min": 2360216880,
+        "max": 2429685992
+      },
+      "gpu_memory_reserved_peak": {
+        "median": 4549630976,
+        "min": 4549630464,
+        "max": 4550155264
+      },
+      "unique_per_native_second": {
+        "median": 16201.599791426015,
+        "min": 15513.505079574217,
+        "max": 16401.14955590339
+      },
+      "unique_relations": 89485,
+      "certificate_sha256": "f7c29295dd01b90897dec28fe9b86374b7dbb961c06747eda9076261a447b1f3"
+    }
+  },
+  "ncu": {
+    "old": [
+      {
+        "qmin": 1000000,
+        "raw_relations": 282,
+        "dram_read_bytes": 8616823808.0,
+        "dram_write_bytes": 5137201280.0
+      },
+      {
+        "qmin": 1001500,
+        "raw_relations": 295,
+        "dram_read_bytes": 8620056704.0,
+        "dram_write_bytes": 4992948096.0
+      },
+      {
+        "qmin": 1002900,
+        "raw_relations": 236,
+        "dram_read_bytes": 8582481920.0,
+        "dram_write_bytes": 5893996288.0
+      }
+    ],
+    "fused": [
+      {
+        "qmin": 1000000,
+        "raw_relations": 282,
+        "dram_read_bytes": 986009472.0,
+        "dram_write_bytes": 445072256.0
+      },
+      {
+        "qmin": 1001500,
+        "raw_relations": 295,
+        "dram_read_bytes": 979690624.0,
+        "dram_write_bytes": 305192576.0
+      },
+      {
+        "qmin": 1002900,
+        "raw_relations": 236,
+        "dram_read_bytes": 986426368.0,
+        "dram_write_bytes": 336513408.0
+      }
+    ],
+    "current": [
+      {
+        "qmin": 1000000,
+        "raw_relations": 282,
+        "dram_read_bytes": 746691328.0,
+        "dram_write_bytes": 302871680.0
+      },
+      {
+        "qmin": 1001500,
+        "raw_relations": 295,
+        "dram_read_bytes": 737782912.0,
+        "dram_write_bytes": 333108352.0
+      },
+      {
+        "qmin": 1002900,
+        "raw_relations": 236,
+        "dram_read_bytes": 792873984.0,
+        "dram_write_bytes": 463191296.0
+      }
+    ]
+  },
+  "bitmap_audits": [
+    {
+      "qmin": 1000000,
+      "matched_words": 4194304,
+      "certificate_sha256": "41fd6ebeafba2952812a29d61e0a2e64e55bbf0607829ed665d5198cd151e54d"
+    },
+    {
+      "qmin": 1001500,
+      "matched_words": 4194304,
+      "certificate_sha256": "56ff60a39b96f5ef07e0acc1b19e311f59b58794ee0404a433b800b7f9e26ec1"
+    },
+    {
+      "qmin": 1002900,
+      "matched_words": 4194304,
+      "certificate_sha256": "fa10d6ac1d4f2447216b4ac2f39a7cde383ab3a94133be706d207a791461a8a2"
+    }
+  ],
+  "fallbacks": {
+    "old": {
+      "fused_bucket_fallback": 5
+    },
+    "fused": {},
+    "current": {
+      "entry_exception_fallbacks": 0
+    }
+  }
+}

@@ -384,6 +384,16 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
   if(full)K(wide_mark,n,t,sp,co.p,sg.p,dco.p,s0.p,s1.p,ent[0].bias,ent[1].bias,o,margin,bits.p,error.p);
  }
 
+ // Diagnostic only: compare every marked bit against independent unfused scoring
+ // and the full exact mark kernel. These full-size scores are not performance data.
+ if(marked&&env_v("GNFS_SIEVE_BITMAP_AUDIT",0)){
+  Dev<V> s0(n),s1(n),reference(nw),first(1);s0.zero();s1.zero();reference.zero();
+  score_side(ent[0],t,s0.p);score_side(ent[1],t,s1.p);
+  K(wide_mark,n,t,sp,co.p,sg.p,dco.p,s0.p,s1.p,ent[0].bias,ent[1].bias,o,margin,reference.p,error.p);
+  V missing=UINT32_MAX;first.upload(&missing);K(bitmap_compare,nw,nw,bits.p,reference.p,first.p);V mismatch=first.get(0);
+  if(mismatch!=UINT32_MAX)throw std::logic_error("fused/unfused exact mark bitmap mismatch at word "+std::to_string(mismatch));
+  fprintf(stderr,"%ssieve_bitmap_audit width=%u height=%u matched_words=%u points=%u\n",log_stamp().c_str(),t.w,t.h,nw,n);
+ }
  Dev<V> rank(nw);V nc;{Dev<V> count(1);gpu_bitmap_rank(bits.p,rank.p,count.p,nw);nc=count.get(0);}
  if(error.get(0))throw std::logic_error("GPU limb bound overflow or entry inverse failure");if(nc>candidate_chunk()&&(t.h>1||t.w>1))throw ChunkSplit{};driver().count("points",n);driver().count("marked",nc);if(!nc)return b;
  current_kernel_stage()="resieve";
