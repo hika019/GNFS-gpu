@@ -20,6 +20,13 @@ extern "C" __global__ void make_entries(const FBRoot* rs,V n,Tile t,DeviceEntry*
  else{V k=atomicAdd(count,1u);if(k<capacity){exceptions[k]=ExceptionEntry(e);out[i]=DeviceEntry(e,exceptions+k,k);}else out[i]=DeviceEntry(rs[i],e.weight);}
  if(!ok)atomicExch(error,1);
 }
+// Shared tables are built at lo=j0=0. Only the row-origin term in dense roots
+// changes per tile. Forward shared arithmetic errors even on another stream.
+extern "C" __global__ void entry_tile(V nr,const V* roots,V* shifted,Tile t,const V* source_error,V* error){
+ V i=blockIdx.x*blockDim.x+threadIdx.x;if(!i&&*source_error)atomicExch(error,1u);if(i>=nr)return;
+ const V* a=roots+4*U(i);V* b=shifted+4*U(i);for(V k=0;k<4;k++)b[k]=a[k];
+ if(a[3]>1)b[2]=V(sub(mul(a[1],mod(t.j0,a[0]),a[0]),mod(t.lo,a[0]),a[0]));
+}
 // Profile-only normal/exception ratio; no counters in the production kernel.
 extern "C" __global__ void entry_stats(const DeviceEntry* es,V n,V* normals){
  V i=blockIdx.x*blockDim.x+threadIdx.x;bool normal=i<n&&!(es[i].weight&0x80000000u);

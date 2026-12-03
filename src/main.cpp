@@ -347,6 +347,7 @@ int main(int argc,char** argv){try{auto setup_start=std::chrono::steady_clock::n
  size_t gpu_sides=0,gpu_rejects=0;for(V status:b.factor_status){if(status!=UINT32_MAX)gpu_sides++;if(status==UINT32_MAX-1)gpu_rejects++;}auto commit_start=std::chrono::steady_clock::now();j.commit(k,first);commit_seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-commit_start).count();double host=std::chrono::duration<double>(std::chrono::steady_clock::now()-host_start).count();host_seconds+=host;
  if(log_every){if(!progress.count)progress.first=k;++progress.count;progress.last=k;progress.q=qq;progress.root=root;progress.limbs=l.spec.limbs;progress.points+=b.points;progress.candidates+=b.candidates.size();progress.rejected+=b.rejected;progress.gpu_sides+=gpu_sides;progress.gpu_rejects+=gpu_rejects;progress.cpu_sides+=b.candidates.size()*2-gpu_sides;progress.verified+=sieve_only?raw.size():rs.size()-first;progress.backend+=wk.backend;progress.host+=host;if(progress.count>=log_every)emit_progress();}
  if(!sieve_only&&la_every&&(k+1)%la_every==0&&rs.size()>=std::max<size_t>(30,la_next)){la_next=nb>120?rs.size()+rs.size()/10:0;if(solve())solved=stop=true;}};
+ auto entry_identity=std::make_shared<const FactorBaseIdentity>();[[maybe_unused]] const bool reuse_entries=depth>1&&(!qmin||qtiles>1);
  auto job=[&](U qq,U root,U rowidx,const std::vector<Root>& extra){if(tiles&&index>=tiles){stop=true;return;}U k=index++;if(k<j.next||shards.done(k))return;if(rowidx>U(INT64_MAX-1-h)/h)throw std::runtime_error("lattice row index exceeds int64");
  auto wk=std::make_unique<Work>();wk->k=k;wk->q=qq;wk->root=root;wk->t=lattice(qq,root,w,h,I(rowidx*h+1),f.skew_exp);wk->l=layout(f,wk->t,o);wk->extra[1]=extra;
  if(host_entries){if(cached_q!=qq){cached_entries.clear();cached_q=qq;}auto it=cached_entries.find(root);if(it==cached_entries.end())it=cached_entries.emplace(root,std::make_shared<const EntrySet>(EntrySet{entries(fb[0],wk->t),entries(fb[1],wk->t,extra)})).first;wk->es=it->second;}
@@ -355,7 +356,7 @@ int main(int argc,char** argv){try{auto setup_start=std::chrono::steady_clock::n
  // At most `depth` GPU jobs: once full, wait for the oldest tile's device work, start
  // this tile, then verify the oldest on the host while the others use the GPU.
  std::unique_ptr<Work> done;if(inflight.size()>=depth){done=std::move(inflight.front());inflight.pop_front();if(done->fut.valid()){auto wait=std::chrono::steady_clock::now();done->fut.wait();queue_wait_seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-wait).count();}}
- Work* p=wk.get();wk->fut=std::async(std::launch::async,[p,&fb,o]{auto s=std::chrono::steady_clock::now();auto r=gpu_wide_batch(p->t,{&fb[0],&fb[1]},p->extra,o,p->l.spec,p->l.co,p->l.sg,p->l.bound);p->backend=std::chrono::duration<double>(std::chrono::steady_clock::now()-s).count();return r;});
+ Work* p=wk.get();wk->fut=std::async(std::launch::async,[p,&fb,o,entry_identity,reuse_entries]{auto s=std::chrono::steady_clock::now();auto r=gpu_wide_batch(p->t,{&fb[0],&fb[1]},p->extra,o,p->l.spec,p->l.co,p->l.sg,p->l.bound,entry_identity,reuse_entries);p->backend=std::chrono::duration<double>(std::chrono::steady_clock::now()-s).count();return r;});
  inflight.push_back(std::move(wk));if(done)finish(*done);
 #endif
  };
