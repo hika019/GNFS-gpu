@@ -185,3 +185,11 @@ executed/s3seg.sh new3-i6-0800 new3 800 100 6 && py -I validation/step5-entry/an
 | nsys-new3-tiles800.json | nsysの集計（`analyze_nsys.py`の出力） |
 | executed/ | 実際に使ったスクリプトと診断変種のdiff |
 | gpu-time.csv、manifest.json | GPU時間、来歴 |
+
+## #1の受入判定の追補（2026-12-03 JST）
+
+当時のbase/new3のbinary hashを照合し、現在利用可能なNsight ComputeでDRAM read/writeを計測した。
+同一16Kタイル3領域でread約89%・write約91〜94%の減少を確認し、全440タイルの交互各3回でも
+同じ証明書・一意集合とunique relations/s改善を再確認した。最新masterの実サイズ16K bitmapも非融合参照と全word一致した。
+これにより#1の「DRAM未計測」という保留を解消した。完全な条件・生データ・受入判定は
+[`validation/issue1/README.md`](../issue1/README.md)を参照。#14全体の完了を意味するものではない。

@@ -38,6 +38,7 @@ with tempfile.TemporaryDirectory(prefix='gnfs-fused-') as temp:
         # GNFS_FK_MIN=64 moves prime powers without an FK basis to the rare list.
         variants = [('legacy', {'GNFS_FUSED_SIEVE': '0'}),
                     ('fused', {'GNFS_FUSED_SIEVE': '1'}),
+                    ('bitmap-audit', {'GNFS_FUSED_SIEVE': '1', 'GNFS_SIEVE_BITMAP_AUDIT': '1'}),
                     ('bucket-spill', {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_BUCKET_CAP': '1', 'GNFS_FUSED_SPILL_CAP': '100000'}),
                     ('segments', {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_SEGMENT_BITS': '4'}),
                     ('segments-spill', {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_SEGMENT_BITS': '3', 'GNFS_FUSED_BUCKET_CAP': '1', 'GNFS_FUSED_SPILL_CAP': '100000'}),
@@ -80,6 +81,8 @@ with tempfile.TemporaryDirectory(prefix='gnfs-fused-') as temp:
                 expected = rows
             assert rows == expected, (case, name)
             counts = {k: int(v) for k, v in re.findall(r'profile count=(\w+) total=(\d+)', result.stderr)}
+            if name == 'bitmap-audit':
+                assert result.stderr.count('sieve_bitmap_audit width=63 height=15 matched_words=30 points=945') == 3, result.stderr
             assert 'resieve_fallback' not in counts or name.startswith(('queue-cap', 'resieve-queue', 'resieve-slots', 'hit-cap')), (name, counts)
             inplace_queued += counts.get('resieve_inplace_queued', 0)
             before = counts.get('resieve_hits_before_filter', 0)
@@ -167,6 +170,8 @@ with tempfile.TemporaryDirectory(prefix='gnfs-fused-') as temp:
                    '--B', '100', '--lp', '300', '--width', str(width), '--height', '2',
                    '--tiles', '1', '--audit', '--sieve-only', '--relation-dir', str(directory), *extra]
             flags = dict(env, GNFS_FUSED_SIEVE='0' if mode == '0' else '1')
+            if label == 'wide' and mode == '1':
+                flags['GNFS_SIEVE_BITMAP_AUDIT'] = '1'
             if label == 'default-small' and mode == '1':
                 flags.pop('GNFS_FUSED_SIEVE', None)
             if mode == 'chunk':
@@ -176,6 +181,8 @@ with tempfile.TemporaryDirectory(prefix='gnfs-fused-') as temp:
             result = subprocess.run(cmd, env=flags,
                                     capture_output=True, text=True, timeout=120)
             assert result.returncode == 0, result.stderr
+            if label == 'wide' and mode == '1':
+                assert 'sieve_bitmap_audit width=16384 height=2 matched_words=1024 points=32768' in result.stderr
             rows = [line for line in (directory / 'tile-0.rels').read_text().splitlines()
                     if not line.startswith('#')]
             assert ('count=fused_tiles' in result.stderr) == (label == 'wide' and mode != '0'), result.stderr

@@ -1,0 +1,192 @@
+[2026-12-03 21:34:10.661+09:00] N_bits=426 degree=5 m=85929023079929582341300876912262115322982178270717893028044979815252504649992726116433583439777014362220066336734120524284584100 Y0=-6609443966230879173354928 Y1=3019289573719089101 skew_log2=17 coefficients=162701294768398148225220474201,2994015704010707384479578,3337023120753308351,-237493449237168,-2106919822,10080, backend=CUDA
+[2026-12-03 21:34:10.662+09:00] B=6000000 lp=268435456 k=2 width=16384 height=8192 tiles=1 q=0 q-range=1001500:1003000 lpb=0:0 mfb=128:128
+[2026-12-03 21:34:11.640+09:00] factor base: rational=413312 algebraic=412832 seconds=0.979387 fb_hash0=c701d48fa659f179 fb_hash1=fc557f9bf4d70d00 cofactor rho_budget=131072 ecm_curves=4 B1=100
+[2026-12-03 21:34:11.678+09:00] nvrtc cache=hit compile_seconds=0 setup_seconds=0.004256
+[2026-12-03 21:34:11.851+09:00] sieve_bitmap_audit width=16384 height=8192 matched_words=4194304 points=134217728
+[2026-12-03 21:34:11.874+09:00] profile resieve_tile side=0 candidates=57894 sparse_roots_walked=0 lattice_points_enumerated=0 bucket_records_scanned=208580 trial_primes=0 coordinate_roots=1900 hits=258349
+[2026-12-03 21:34:11.912+09:00] profile resieve_tile side=1 candidates=57894 sparse_roots_walked=410572 lattice_points_enumerated=64021559 bucket_records_scanned=0 trial_primes=1 coordinate_roots=2038 hits=590751
+[2026-12-03 21:34:11.922+09:00] tile=0 first_tile=0 batch_tiles=1 q=1001501:140810 limbs=9 points=134217728 residual_candidates=25418 rejected=32476 gpu_cofactor_sides=50836 gpu_rejected_sides=47588 cpu_cofactor_sides=0 verified=295 total=295 backend_seconds=0.264943 audit_verify_seconds=0.0037737 rels_per_sec=1095.44
+[2026-12-03 21:34:11.922+09:00] time backend_seconds=0.264943 host_seconds=0.0037737 wall_seconds=0.269345 progress_log_seconds=3.46e-05 progress_lines=1 verify_seconds=0.0015282 commit_seconds=0.0020699 queue_wait_seconds=0.265129 host_other_seconds=0.0001756
+[2026-12-03 21:34:11.922+09:00] entry_sharing hits=0 builds=0 bypass=2 lock_wait_ns=0 live_bytes=0 peak_bytes=0
+[2026-12-03 21:34:11.922+09:00] gpu_memory requested_peak=1188926508 reserved_peak=1296688384 live_bucket_peak=1209682688 allocs=53 cache_hits=75 trims=0 h2d_bytes=13247152 d2h_bytes=8002072
+[2026-12-03 21:34:11.922+09:00] sieve-only: new relations=295 duplicates_skipped=0 dedup=exact factorization=not_attempted
+[2026-12-03 21:34:11.923+09:00] profile kernel=scan_add64 seconds=0.0000 launches=4
+[2026-12-03 21:34:11.924+09:00] profile kernel=scan_block64 seconds=0.0001 launches=6
+[2026-12-03 21:34:11.924+09:00] profile kernel=cof_wide_select seconds=0.0000 launches=4
+[2026-12-03 21:34:11.924+09:00] profile kernel=cof_finish seconds=0.0000 launches=1
+[2026-12-03 21:34:11.925+09:00] profile kernel=cof_select seconds=0.0000 launches=1
+[2026-12-03 21:34:11.925+09:00] profile kernel=cof_wide_quick seconds=0.0000 launches=1
+[2026-12-03 21:34:11.925+09:00] profile kernel=cof_quick seconds=0.0002 launches=1
+[2026-12-03 21:34:11.925+09:00] profile kernel=cof_keep seconds=0.0000 launches=1
+[2026-12-03 21:34:11.926+09:00] profile kernel=hit_compact seconds=0.0001 launches=4
+[2026-12-03 21:34:11.926+09:00] profile kernel=cof_coop seconds=0.0011 launches=1
+[2026-12-03 21:34:11.926+09:00] profile kernel=hit_sizes seconds=0.0000 launches=4
+[2026-12-03 21:34:11.926+09:00] profile kernel=wide_output seconds=0.0000 launches=1
+[2026-12-03 21:34:11.926+09:00] profile kernel=cof_wide_skip seconds=0.0000 launches=4
+[2026-12-03 21:34:11.927+09:00] profile kernel=walk mode=3 fk seconds=0.0009 launches=2
+[2026-12-03 21:34:11.927+09:00] profile kernel=walk mode=3 sparse seconds=0.0010 launches=1
+[2026-12-03 21:34:11.927+09:00] profile kernel=csr_fits seconds=0.0000 launches=2
+[2026-12-03 21:34:11.927+09:00] profile kernel=trial_hits seconds=0.0000 launches=1
+[2026-12-03 21:34:11.927+09:00] profile kernel=bucket_hits seconds=0.0000 launches=1
+[2026-12-03 21:34:11.928+09:00] profile kernel=queue_csr seconds=0.0000 launches=1
+[2026-12-03 21:34:11.928+09:00] profile kernel=coarse_bits seconds=0.0000 launches=1
+[2026-12-03 21:34:11.928+09:00] profile kernel=wide_mark seconds=0.0132 launches=1
+[2026-12-03 21:34:11.928+09:00] profile kernel=dense_rows seconds=0.0004 launches=2
+[2026-12-03 21:34:11.928+09:00] profile kernel=bits_list seconds=0.0000 launches=1
+[2026-12-03 21:34:11.929+09:00] profile kernel=scan_add32 seconds=0.0001 launches=13
+[2026-12-03 21:34:11.929+09:00] profile kernel=exact_side_list seconds=0.0000 launches=1
+[2026-12-03 21:34:11.929+09:00] profile kernel=bitmap_compare seconds=0.0001 launches=1
+[2026-12-03 21:34:11.929+09:00] profile kernel=slots_inplace seconds=0.0001 launches=2
+[2026-12-03 21:34:11.929+09:00] profile kernel=entry_stats seconds=0.0000 launches=2
+[2026-12-03 21:34:11.930+09:00] profile kernel=walk mode=0 fk seconds=0.0125 launches=3
+[2026-12-03 21:34:11.930+09:00] profile kernel=wide_strip_csr seconds=0.0002 launches=2
+[2026-12-03 21:34:11.930+09:00] profile kernel=bit_scan_block seconds=0.0001 launches=1
+[2026-12-03 21:34:11.930+09:00] profile kernel=walk_fk seconds=0.0133 launches=5
+[2026-12-03 21:34:11.930+09:00] profile kernel=walk mode=0 dense seconds=0.0059 launches=2
+[2026-12-03 21:34:11.931+09:00] profile kernel=make_entries seconds=0.0001 launches=2
+[2026-12-03 21:34:11.931+09:00] profile kernel=row_pre_mark seconds=0.0053 launches=2
+[2026-12-03 21:34:11.931+09:00] profile kernel=wide_filter seconds=0.0000 launches=1
+[2026-12-03 21:34:11.931+09:00] profile kernel=walk seconds=0.0130 launches=5
+[2026-12-03 21:34:11.931+09:00] profile kernel=entry_hits seconds=0.0078 launches=3
+[2026-12-03 21:34:11.932+09:00] profile kernel=bucket_walk seconds=0.0054 launches=8
+[2026-12-03 21:34:11.932+09:00] profile kernel=wide_pack seconds=0.0002 launches=1
+[2026-12-03 21:34:11.932+09:00] profile kernel=walk mode=0 sparse seconds=0.0062 launches=2
+[2026-12-03 21:34:11.932+09:00] profile kernel=walk_small seconds=0.0212 launches=6
+[2026-12-03 21:34:11.932+09:00] profile kernel=dense_prep seconds=0.0000 launches=2
+[2026-12-03 21:34:11.933+09:00] profile kernel=scan_block32 seconds=0.0002 launches=18
+[2026-12-03 21:34:11.933+09:00] profile count=cof_both total=295
+[2026-12-03 21:34:11.933+09:00] profile count=cof_ok1 total=1199
+[2026-12-03 21:34:11.933+09:00] profile count=cof_ok0 total=2049
+[2026-12-03 21:34:11.933+09:00] profile count=wide_cheap1 total=0
+[2026-12-03 21:34:11.933+09:00] profile count=hits1 total=590751
+[2026-12-03 21:34:11.934+09:00] profile count=resieve_csr_wide1 total=0
+[2026-12-03 21:34:11.934+09:00] profile count=resieve_queue_peak1 total=13
+[2026-12-03 21:34:11.934+09:00] profile count=resieve_live_bytes1 total=8568348
+[2026-12-03 21:34:11.934+09:00] profile count=resieve_queued1 total=13
+[2026-12-03 21:34:11.934+09:00] profile count=resieve_hits_before_filter total=849100
+[2026-12-03 21:34:11.935+09:00] profile count=resieve_slot_total1 total=926304
+[2026-12-03 21:34:11.935+09:00] profile count=resieve_dup1 total=777
+[2026-12-03 21:34:11.935+09:00] profile count=resieve_candidates1 total=57894
+[2026-12-03 21:34:11.935+09:00] profile count=rh1_17 total=5
+[2026-12-03 21:34:11.935+09:00] profile count=rs1_9 total=1
+[2026-12-03 21:34:11.935+09:00] profile count=rs1_10 total=1
+[2026-12-03 21:34:11.935+09:00] profile count=rh1_18 total=2
+[2026-12-03 21:34:11.936+09:00] profile count=rh1_16 total=30
+[2026-12-03 21:34:11.936+09:00] profile count=rs1_8 total=2
+[2026-12-03 21:34:11.936+09:00] profile count=rs1_7 total=12
+[2026-12-03 21:34:11.936+09:00] profile count=rh1_20 total=1
+[2026-12-03 21:34:11.936+09:00] profile count=rd1_14 total=51
+[2026-12-03 21:34:11.936+09:00] profile count=rd1_13 total=249
+[2026-12-03 21:34:11.937+09:00] profile count=rd1_2 total=140
+[2026-12-03 21:34:11.937+09:00] profile count=rd1_3 total=807
+[2026-12-03 21:34:11.937+09:00] profile count=rs1_5 total=1747
+[2026-12-03 21:34:11.937+09:00] profile count=rd0_0 total=2137
+[2026-12-03 21:34:11.937+09:00] profile count=rd0_7 total=704
+[2026-12-03 21:34:11.937+09:00] profile count=rd1_12 total=792
+[2026-12-03 21:34:11.937+09:00] profile count=wide_cheap0 total=0
+[2026-12-03 21:34:11.938+09:00] profile count=rh1_7 total=1333
+[2026-12-03 21:34:11.938+09:00] profile count=rs1_0 total=252
+[2026-12-03 21:34:11.938+09:00] profile count=rd1_9 total=7999
+[2026-12-03 21:34:11.938+09:00] profile count=rh1_10 total=15751
+[2026-12-03 21:34:11.938+09:00] profile count=resieve_inplace_queued total=13
+[2026-12-03 21:34:11.938+09:00] profile count=rs1_4 total=11502
+[2026-12-03 21:34:11.939+09:00] profile count=resieve_live_peak0 total=4631540
+[2026-12-03 21:34:11.939+09:00] profile count=rd1_4 total=2583
+[2026-12-03 21:34:11.939+09:00] profile count=rs1_2 total=16381
+[2026-12-03 21:34:11.939+09:00] profile count=rd1_10 total=4500
+[2026-12-03 21:34:11.939+09:00] profile count=resieve_live_bytes0 total=4631540
+[2026-12-03 21:34:11.940+09:00] profile count=resieve_csr_wide0 total=0
+[2026-12-03 21:34:11.940+09:00] profile count=rs1_6 total=149
+[2026-12-03 21:34:11.940+09:00] profile count=resieve_csr_bytes0 total=1264976
+[2026-12-03 21:34:11.940+09:00] profile count=rd1_11 total=2105
+[2026-12-03 21:34:11.940+09:00] profile count=resieve_queued0 total=0
+[2026-12-03 21:34:11.940+09:00] profile count=rs0_6 total=1
+[2026-12-03 21:34:11.941+09:00] profile count=rh1_5 total=12
+[2026-12-03 21:34:11.941+09:00] profile count=resieve_live_peak1 total=8568348
+[2026-12-03 21:34:11.941+09:00] profile count=rs0_1 total=26332
+[2026-12-03 21:34:11.941+09:00] profile count=resieve_slot_total0 total=926304
+[2026-12-03 21:34:11.941+09:00] profile count=rd1_5 total=5990
+[2026-12-03 21:34:11.941+09:00] profile count=rh0_7 total=2589
+[2026-12-03 21:34:11.941+09:00] profile count=resieve_candidates0 total=57894
+[2026-12-03 21:34:11.942+09:00] profile count=rh0_11 total=10
+[2026-12-03 21:34:11.942+09:00] profile count=rh0_8 total=675
+[2026-12-03 21:34:11.942+09:00] profile count=fused_rare0 total=7
+[2026-12-03 21:34:11.942+09:00] profile count=rd0_8 total=162
+[2026-12-03 21:34:11.942+09:00] profile count=rh0_10 total=42
+[2026-12-03 21:34:11.942+09:00] profile count=resieve_live_master_peak1 total=19606744
+[2026-12-03 21:34:11.943+09:00] profile count=points total=134217728
+[2026-12-03 21:34:11.943+09:00] profile count=rh0_9 total=182
+[2026-12-03 21:34:11.943+09:00] profile count=rd0_5 total=6018
+[2026-12-03 21:34:11.943+09:00] profile count=fused_bucket_stored0 total=208580
+[2026-12-03 21:34:11.943+09:00] profile count=rh1_15 total=162
+[2026-12-03 21:34:11.943+09:00] profile count=rs0_2 total=21971
+[2026-12-03 21:34:11.944+09:00] profile count=rs0_5 total=61
+[2026-12-03 21:34:11.944+09:00] profile count=fused_bucket_slots0 total=6684672
+[2026-12-03 21:34:11.944+09:00] profile count=rd0_2 total=12593
+[2026-12-03 21:34:11.944+09:00] profile count=rh1_8 total=5238
+[2026-12-03 21:34:11.944+09:00] profile count=entry_normal total=826089
+[2026-12-03 21:34:11.944+09:00] profile count=fused_spilled1 total=0
+[2026-12-03 21:34:11.945+09:00] profile count=rh1_13 total=2610
+[2026-12-03 21:34:11.945+09:00] profile count=resieve_hits_max0 total=11
+[2026-12-03 21:34:11.945+09:00] profile count=resieve_live_master_bytes0 total=16780580
+[2026-12-03 21:34:11.945+09:00] profile count=rh0_4 total=18607
+[2026-12-03 21:34:11.945+09:00] profile count=pending total=1102
+[2026-12-03 21:34:11.945+09:00] profile count=resieve_slot_used0 total=258349
+[2026-12-03 21:34:11.946+09:00] profile count=rd0_4 total=11167
+[2026-12-03 21:34:11.946+09:00] profile count=rh0_6 total=7491
+[2026-12-03 21:34:11.946+09:00] profile count=wide_pending1 total=0
+[2026-12-03 21:34:11.946+09:00] profile count=rs0_0 total=5150
+[2026-12-03 21:34:11.946+09:00] profile count=fused_bucket_stored1 total=64021559
+[2026-12-03 21:34:11.946+09:00] profile count=resieve_inplace_blocks total=114
+[2026-12-03 21:34:11.947+09:00] profile count=rd1_7 total=11794
+[2026-12-03 21:34:11.947+09:00] profile count=marked total=57894
+[2026-12-03 21:34:11.947+09:00] profile count=rd0_10 total=2
+[2026-12-03 21:34:11.947+09:00] profile count=resieve_hits_max1 total=20
+[2026-12-03 21:34:11.947+09:00] profile count=resieve_slot_used1 total=590738
+[2026-12-03 21:34:11.947+09:00] profile count=rs0_3 total=3985
+[2026-12-03 21:34:11.948+09:00] profile count=rd1_6 total=9832
+[2026-12-03 21:34:11.948+09:00] profile count=rd1_15 total=14
+[2026-12-03 21:34:11.948+09:00] profile count=rs1_1 total=3936
+[2026-12-03 21:34:11.948+09:00] profile count=rh0_3 total=11289
+[2026-12-03 21:34:11.948+09:00] profile count=hits0 total=258349
+[2026-12-03 21:34:11.948+09:00] profile count=rd0_6 total=2436
+[2026-12-03 21:34:11.948+09:00] profile count=entry_requested_bytes total=13232640
+[2026-12-03 21:34:11.949+09:00] profile count=resieve_live_master_peak0 total=16780580
+[2026-12-03 21:34:11.949+09:00] profile count=fused_bucket_max_fill0_permille_sum total=335
+[2026-12-03 21:34:11.949+09:00] profile count=fused_tiles total=1
+[2026-12-03 21:34:11.949+09:00] profile count=wide_pending0 total=0
+[2026-12-03 21:34:11.949+09:00] profile count=fused_spilled0 total=0
+[2026-12-03 21:34:11.950+09:00] profile count=fused_bucket_full_keys0 total=0
+[2026-12-03 21:34:11.950+09:00] profile count=fused_side1_uncertain total=0
+[2026-12-03 21:34:11.950+09:00] profile count=rh1_6 total=188
+[2026-12-03 21:34:11.950+09:00] profile count=rh1_11 total=13131
+[2026-12-03 21:34:11.950+09:00] profile count=fused_side0_kept total=78476
+[2026-12-03 21:34:11.950+09:00] profile count=rs0_4 total=394
+[2026-12-03 21:34:11.951+09:00] profile count=fused_bucket_records0 total=208580
+[2026-12-03 21:34:11.951+09:00] profile count=rh1_14 total=710
+[2026-12-03 21:34:11.951+09:00] profile count=fused_bucket_max_fill1_permille_sum total=803
+[2026-12-03 21:34:11.951+09:00] profile count=rd0_1 total=7373
+[2026-12-03 21:34:11.951+09:00] profile count=fused_rare1 total=3
+[2026-12-03 21:34:11.951+09:00] profile count=rh0_5 total=15133
+[2026-12-03 21:34:11.952+09:00] profile count=rh1_12 total=6989
+[2026-12-03 21:34:11.952+09:00] profile count=rd0_3 total=15277
+[2026-12-03 21:34:11.952+09:00] profile count=resieve_queue_peak0 total=0
+[2026-12-03 21:34:11.952+09:00] profile count=entry_generated total=826144
+[2026-12-03 21:34:11.952+09:00] profile count=rd1_8 total=11026
+[2026-12-03 21:34:11.952+09:00] profile count=resieve_live_master_bytes1 total=19606744
+[2026-12-03 21:34:11.953+09:00] profile count=rd1_1 total=12
+[2026-12-03 21:34:11.953+09:00] profile count=rh1_9 total=11732
+[2026-12-03 21:34:11.953+09:00] profile count=fused_bucket_slots1 total=84246528
+[2026-12-03 21:34:11.953+09:00] profile count=rs1_3 total=23911
+[2026-12-03 21:34:11.953+09:00] profile count=resieve_hits_after_filter total=385850
+[2026-12-03 21:34:11.953+09:00] profile count=fused_bucket_records1 total=64021559
+[2026-12-03 21:34:11.954+09:00] profile count=rd0_9 total=25
+[2026-12-03 21:34:11.954+09:00] profile count=fused_bucket_full_keys1 total=0
+[2026-12-03 21:34:11.954+09:00] profile count=rh0_2 total=1876
+[2026-12-03 21:34:11.954+09:00] profile count=filtered total=25418
+[2026-12-03 21:34:11.954+09:00] profile count=resieve_csr_bytes1 total=2594584
+[2026-12-03 21:34:11.954+09:00] profile count=entry_exception_fallbacks total=0
+[2026-12-03 21:34:11.955+09:00] profile count=entry_builds total=2
+[2026-12-03 21:34:11.955+09:00] profile count=resieve_dup0 total=277
+[2026-12-03 21:34:11.955+09:00] profile count=entry_rounded_bytes total=16793600
+[2026-12-03 21:34:11.955+09:00] profile count=entry_exceptions total=55

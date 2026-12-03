@@ -540,6 +540,7 @@ extern "C" __global__ void wide_mark_list(const V* list,V m,Tile t,WideSpec sp,c
 // Candidate bitmap -> exclusive per-word prefix (scan of bit_counts) -> positions in
 // row-major order.  Only n/32 words are scanned instead of one 32-bit flag per point.
 extern "C" __global__ void bit_counts(V nw,const V* bits,V* counts){V k=blockIdx.x*blockDim.x+threadIdx.x;if(k<nw)counts[k]=__popc(bits[k]);else if(k==nw)counts[k]=0;}
+extern "C" __global__ void bitmap_compare(V nw,const V* a,const V* b,V* first){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<nw&&a[i]!=b[i])atomicMin(first,i);}
 extern "C" __global__ void bits_list(V nw,const V* bits,const V* rank,V* pos){V k=blockIdx.x*blockDim.x+threadIdx.x;if(k>=nw)return;V b=bits[k],o=rank[k];while(b){pos[o++]=k*32+V(__ffs(b)-1);b&=b-1;}}
 // Exercise production bit_rank and point reconstruction independently of sieving.
 extern "C" __global__ void bitmap_rank_probe(V nc,Tile t,const V* positions,const V* bits,const V* rank,V* ranks,V* present,Candidate* coords){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc)return;bool found;ranks[i]=bit_rank(bits,rank,positions[i],found);present[i]=found;coords[i]=point(t,positions[i]);}
