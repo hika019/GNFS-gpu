@@ -39,7 +39,7 @@ PRのcacheは通常PRのmerge refに保存されるため、masterでの初回ca
 
 参照: [setup-bazel 0.15.0のcache仕様](https://github.com/bazel-contrib/setup-bazel/blob/0.15.0/README.md)。
 
-## ローカル検証
+## ローカル検証（初期設定）
 
 CIのCPU16対象とnvrtc_smokeに`--build_python_zip=false --test_output=errors`を付けてWindowsで実行する。
 CLIも同じflagでbuildし、既存のmsieve_e2eでCLI経由のrunfiles参照と外部実行ファイル呼出しを検証する。
@@ -69,3 +69,16 @@ setup-bazelの新versionはcache keyにarchitectureを加えるため、内蔵di
 新しいkeyはOS/architecture、Bazel/module hash、commit SHAを含み、次commitからはcompatible prefixで復元する。
 従来のBUILD hashだけのimmutable keyと異なり、ソースだけ変えたcommitの出力も保存できる。
 Bazelは復元した個々の出力を入力hashで検証する。新setup-bazel自身のBazelisk/repository cacheは新namespaceで初回準備になる。
+
+## PR #61 の Windows 障害への対応（2026-12-03 JST）
+
+[run 47020576915](https://github.com/hika019/GNFS-gpu/actions/runs/47020576915) はUbuntu成功、Windowsは16件中14件成功・2件失敗だった。
+`msieve_smoke` と `msieve_e2e` が、runfiles内の `msieve.exe` / `gnfs.exe` を解決する時点で
+`NotADirectoryError: [WinError 267]` になった。数学処理を始める前の実行ファイル参照の障害である。
+旧namespaceのdisk cacheから10,913 actionsを復元していたが、cacheが原因かどうかはログだけでは確定できない。
+ローカルのdirectory runfiles設定では両テストをcacheなしで実行して成功し、hosted runnerとの差が残る。
+
+Windowsでは従来の `--build_python_zip=true` に戻し、Linuxのみ `false` を使う。
+併せてdisk cacheを `gnfs-bazel-v2-` に分け、旧cacheのfallbackを外して、launcher形式の変更をcleanなcacheで検証する。
+依存取得用cacheとNode.js 24対応Actionは維持する。初回は再コンパイルが必要。
+上記の5分23秒は修正前の測定であり、修正後の時間の根拠にはしない。
