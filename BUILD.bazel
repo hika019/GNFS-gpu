@@ -419,3 +419,15 @@ py_test(
     tags = ["manual", "requires-gpu", "no-remote-exec", "no-cache"],
     python_version = "3.12",
 )
+
+py_test(
+    name = "inflight_gpu",
+    srcs = ["tests/inflight_gpu.py"],
+    main = "tests/inflight_gpu.py",
+    deps = ["@rules_python//python/runfiles"],
+    args = ["$(rlocationpath :gnfs_native)"],
+    data = [":gnfs_native"],
+    tags = ["manual", "requires-gpu", "no-remote-exec", "no-cache"],
+    python_version = "3.12",
+    timeout = "long",
+)

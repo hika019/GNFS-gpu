@@ -56,32 +56,44 @@ static Driver& driver(){static Driver d;return d;}
 struct Ledger{std::atomic<U> requested{0},requested_peak{0},bucket{0},bucket_peak{0},cached{0},reserved{0},reserved_peak{0},allocs{0},hits{0},trims{0},h2d{0},d2h{0};
  static void up(std::atomic<U>& x,std::atomic<U>& peak,U n){U v=x.fetch_add(n,std::memory_order_relaxed)+n,p=peak.load(std::memory_order_relaxed);while(v>p&&!peak.compare_exchange_weak(p,v,std::memory_order_relaxed)){}}
  static void down(std::atomic<U>& x,U n){x.fetch_sub(n,std::memory_order_relaxed);}};
+struct SharingStats{std::atomic<U> hits{0},builds{0},bypass{0},wait_ns{0},live{0},peak{0};};
+static SharingStats& sharing_stats(){static SharingStats s;return s;}
 static Ledger& ledger(){static Ledger l;return l;}
-struct Pool{std::mutex m;std::map<Handle,std::multimap<size_t,CUdeviceptr>> free;
+struct Pool{std::mutex m;std::map<Handle,std::multimap<size_t,CUdeviceptr>> free;std::multimap<size_t,CUdeviceptr> completed;
  static size_t bucket(size_t n){size_t b=256;while(b<n)b<<=1;return b;}
- CUdeviceptr get(size_t bytes){size_t b=bucket(bytes);auto& g=ledger();Ledger::up(g.requested,g.requested_peak,bytes);Ledger::up(g.bucket,g.bucket_peak,b);{std::lock_guard<std::mutex> l(m);auto& f=free[current_stream()];auto it=f.find(b);if(it!=f.end()){auto p=it->second;f.erase(it);Ledger::down(g.cached,b);g.hits.fetch_add(1,std::memory_order_relaxed);return p;}}CUdeviceptr p=0;int r=driver().cuMemAlloc_v2(&p,b);if(r==2){trim();g.trims.fetch_add(1,std::memory_order_relaxed);r=driver().cuMemAlloc_v2(&p,b);}if(r){Ledger::down(g.requested,bytes);Ledger::down(g.bucket,b);}driver().check(r,"cuMemAlloc_v2");g.allocs.fetch_add(1,std::memory_order_relaxed);Ledger::up(g.reserved,g.reserved_peak,b);return p;}
- void put(CUdeviceptr p,size_t bytes){size_t b=bucket(bytes);auto& g=ledger();Ledger::down(g.requested,bytes);Ledger::down(g.bucket,b);g.cached.fetch_add(b,std::memory_order_relaxed);std::lock_guard<std::mutex> l(m);free[current_stream()].emplace(b,p);}
- void trim(){std::lock_guard<std::mutex> l(m);driver().cuCtxSynchronize();for(auto& s:free){for(auto& kv:s.second){driver().cuMemFree_v2(kv.second);Ledger::down(ledger().cached,kv.first);Ledger::down(ledger().reserved,kv.first);}s.second.clear();}}
+ CUdeviceptr get(size_t bytes,bool shared=false){size_t b=bucket(bytes);auto& g=ledger();Ledger::up(g.requested,g.requested_peak,bytes);Ledger::up(g.bucket,g.bucket_peak,b);{std::lock_guard<std::mutex> l(m);auto& f=shared?completed:free[current_stream()];auto it=f.find(b);if(it!=f.end()){auto p=it->second;f.erase(it);Ledger::down(g.cached,b);g.hits.fetch_add(1,std::memory_order_relaxed);return p;}}CUdeviceptr p=0;int r=driver().cuMemAlloc_v2(&p,b);if(r==2){trim();g.trims.fetch_add(1,std::memory_order_relaxed);r=driver().cuMemAlloc_v2(&p,b);}if(r){Ledger::down(g.requested,bytes);Ledger::down(g.bucket,b);}driver().check(r,"cuMemAlloc_v2");g.allocs.fetch_add(1,std::memory_order_relaxed);Ledger::up(g.reserved,g.reserved_peak,b);return p;}
+ void put(CUdeviceptr p,size_t bytes,bool done=false){size_t b=bucket(bytes);auto& g=ledger();Ledger::down(g.requested,bytes);Ledger::down(g.bucket,b);g.cached.fetch_add(b,std::memory_order_relaxed);std::lock_guard<std::mutex> l(m);(done?completed:free[current_stream()]).emplace(b,p);}
+ void trim(){std::lock_guard<std::mutex> l(m);driver().cuCtxSynchronize();for(auto& s:free){for(auto& kv:s.second){driver().cuMemFree_v2(kv.second);Ledger::down(ledger().cached,kv.first);Ledger::down(ledger().reserved,kv.first);}s.second.clear();}for(auto& kv:completed){driver().cuMemFree_v2(kv.second);Ledger::down(ledger().cached,kv.first);Ledger::down(ledger().reserved,kv.first);}completed.clear();}
 };
-GpuMemoryStats gpu_memory_stats(){auto& g=ledger();auto x=[](const std::atomic<U>& a){return a.load(std::memory_order_relaxed);};return {x(g.requested),x(g.requested_peak),x(g.bucket),x(g.bucket_peak),x(g.cached),x(g.reserved),x(g.reserved_peak),x(g.allocs),x(g.hits),x(g.trims),x(g.h2d),x(g.d2h)};}
+GpuMemoryStats gpu_memory_stats(){auto& e=sharing_stats();auto counter=[](const std::atomic<U>& x){return static_cast<unsigned long long>(x.load(std::memory_order_relaxed));};fprintf(stderr,"%sentry_sharing hits=%llu builds=%llu bypass=%llu lock_wait_ns=%llu live_bytes=%llu peak_bytes=%llu\n",log_stamp().c_str(),counter(e.hits),counter(e.builds),counter(e.bypass),counter(e.wait_ns),counter(e.live),counter(e.peak));auto& g=ledger();auto x=[](const std::atomic<U>& a){return a.load(std::memory_order_relaxed);};return {x(g.requested),x(g.requested_peak),x(g.bucket),x(g.bucket_peak),x(g.cached),x(g.reserved),x(g.reserved_peak),x(g.allocs),x(g.hits),x(g.trims),x(g.h2d),x(g.d2h)};}
 static Pool& pool(){static Pool* p=new Pool;return *p;} // intentionally leaked: outlives static destruction order
 // All copies are stream-ordered on this thread's stream (never the legacy stream,
 // which would not order against non-blocking streams). Host-to-device copies from
 // pageable memory are staged before the call returns; get/dtoh wait for the stream.
 static void dtoh(void* dst,CUdeviceptr src,size_t bytes){if(!bytes)return;ledger().d2h.fetch_add(bytes,std::memory_order_relaxed);CK(cuMemcpyDtoHAsync_v2(dst,src,bytes,current_stream()));driver().synchronize_stream();}
-template<class T> struct Dev{CUdeviceptr p=0;size_t n;explicit Dev(size_t n_):n(n_){if(n>SIZE_MAX/sizeof(T))throw std::runtime_error("device allocation size overflow");if(n)p=pool().get(n*sizeof(T));}~Dev(){release();}void release(){if(p){pool().put(p,n*sizeof(T));p=0;n=0;}}Dev(const Dev&)=delete;void upload(const T* a){if(n){ledger().h2d.fetch_add(n*sizeof(T),std::memory_order_relaxed);CK(cuMemcpyHtoDAsync_v2(p,a,n*sizeof(T),current_stream()));}}void zero(){if(n)CK(cuMemsetD8Async(p,0,n*sizeof(T),current_stream()));}T get(size_t i){T a;dtoh(&a,p+i*sizeof(T),sizeof(T));return a;}};
+template<class T> struct Dev{CUdeviceptr p=0;size_t n;explicit Dev(size_t n_,bool shared=false):n(n_){if(n>SIZE_MAX/sizeof(T))throw std::runtime_error("device allocation size overflow");if(n)p=pool().get(n*sizeof(T),shared);}~Dev(){release();}void release(bool done=false){if(p){pool().put(p,n*sizeof(T),done);p=0;n=0;}}Dev(const Dev&)=delete;void upload(const T* a){if(n){ledger().h2d.fetch_add(n*sizeof(T),std::memory_order_relaxed);CK(cuMemcpyHtoDAsync_v2(p,a,n*sizeof(T),current_stream()));}}void zero(){if(n)CK(cuMemsetD8Async(p,0,n*sizeof(T),current_stream()));}T get(size_t i){T a;dtoh(&a,p+i*sizeof(T),sizeof(T));return a;}};
 // Non-blocking streams, leased by the thread that runs one tile and returned idle.
+// Shared immutable entry tables stay alive until this stream's last reader has
+// completed, including early-return, chunk-split and allocation-failure paths.
+static std::vector<std::shared_ptr<void>>& stream_holds(){thread_local std::vector<std::shared_ptr<void>> v;return v;}
 struct StreamLease{Handle s=nullptr;
  static std::mutex& m(){static auto* x=new std::mutex;return *x;}static std::vector<Handle>& idle(){static auto* v=new std::vector<Handle>;return *v;}
  StreamLease(){{std::lock_guard<std::mutex> l(m());if(!idle().empty()){s=idle().back();idle().pop_back();}}if(!s)CK(cuStreamCreate(&s,1/*CU_STREAM_NON_BLOCKING*/));current_stream()=s;driver().attach_timer(s);}
- ~StreamLease(){try{driver().synchronize_stream();}catch(...){/* the operation's checked copies report CUDA errors; retain pending samples */}driver().detach_timer();current_stream()=nullptr;std::lock_guard<std::mutex> l(m());idle().push_back(s);}
+ ~StreamLease(){bool complete=false;try{driver().synchronize_stream();complete=true;stream_holds().clear();}catch(...){
+   // Failed synchronization cannot establish that readers are finished. Retain
+   // their tables for the process lifetime rather than recycle pending memory.
+   static auto* failed=new std::vector<std::shared_ptr<void>>;
+   std::lock_guard<std::mutex> l(m());failed->insert(failed->end(),stream_holds().begin(),stream_holds().end());stream_holds().clear();
+  }driver().detach_timer();current_stream()=nullptr;if(complete){std::lock_guard<std::mutex> l(m());idle().push_back(s);}}
  StreamLease(const StreamLease&)=delete;};
 constexpr int BLOCK=128;
 inline int grid(U n){return int((n+BLOCK-1)/BLOCK);}
 #define K(name,n,...) driver().launch(#name,grid(n),BLOCK,__VA_ARGS__)
 template<class T> void scan(CUdeviceptr in,CUdeviceptr out,V n){if(!n)return;V blocks=V(grid(n));Dev<T> totals(blocks);driver().launch(sizeof(T)==8?"scan_block64":"scan_block32",blocks,BLOCK,in,out,totals.p,n);if(blocks>1){Dev<T> offsets(blocks);scan<T>(totals.p,offsets.p,blocks);driver().launch(sizeof(T)==8?"scan_add64":"scan_add32",blocks,BLOCK,out,offsets.p,n);}}
 // Device-resident factor base (one per side), replaced only when the host vector changes.
-struct Resident{const FBRoot* host=nullptr;size_t n=0;std::unique_ptr<Dev<FBRoot>> dev;V density_min=0,bucket_min=0;double density=0,bucket_density=0;}; // density: cached sum of 1/mod over roots with mod >= density_min
+struct EntryContext{std::shared_ptr<const FactorBaseIdentity> identity;bool reuse=false,split=false;};
+static EntryContext& entry_context(){thread_local EntryContext c;return c;}
+struct Resident{const FBRoot* host=nullptr;size_t n=0;std::shared_ptr<const FactorBaseIdentity> identity;std::unique_ptr<Dev<FBRoot>> dev;V density_min=0,bucket_min=0;double density=0,bucket_density=0;}; // density: cached sum of 1/mod over roots with mod >= density_min
 static std::array<Resident,2>& resident(){static auto* r=new std::array<Resident,2>;return *r;}
 static std::mutex& resident_mutex(){static auto* m=new std::mutex;return *m;} // tiles in flight share the resident base
 // Entries per side: [base | extra], each sorted by modulus.  Dense congruences
@@ -90,7 +102,7 @@ static std::mutex& resident_mutex(){static auto* m=new std::mutex;return *m;} //
 // every point of its lattice: it is never walked, its weight is a constant score
 // bias and q joins the trial-division list.
 struct Group{V lo,hi;bool dense;bool cooperative=false;bool fk=false;};
-struct SideEntries{std::unique_ptr<Dev<DeviceEntry>> es;std::unique_ptr<Dev<ExceptionEntry>> exceptions;std::vector<Group> groups;std::unique_ptr<Dev<V>> trial,roots;std::unique_ptr<Dev<U>> recip,rrecip;V ntrial=0,nroots=0,bias=0;double density=0,bucket_density=0;}; // recip: Barrett constants floor((2^64-1)/p) of the trial primes; density: sum of 1/mod over sparse roots (expected hits per point)
+struct SideEntries{std::shared_ptr<Dev<DeviceEntry>> es;std::shared_ptr<Dev<ExceptionEntry>> exceptions;std::vector<Group> groups;std::shared_ptr<Dev<V>> trial,roots;std::shared_ptr<Dev<U>> recip,rrecip;V ntrial=0,nroots=0,bias=0;double density=0,bucket_density=0;}; // recip: Barrett constants floor((2^64-1)/p) of the trial primes; density: sum of 1/mod over sparse roots (expected hits per point)
 static constexpr V WALK_CHUNK=64;
 // Resieve output of walk/walk_fk/trial_hits/bucket_hits (layout shared with the device).
 struct HitOut{CUdeviceptr bits=0,rank=0,cnt=0,off=0,primes=0,queue=0,state=0,coarse=0;V stride=0,qcap=0,hcap=0;int mode=0,wide=0;};
@@ -113,13 +125,13 @@ static V coop_max(){static V c=env_v("GNFS_COOP_MAX",512);return c;} // warp-per
 // RSA-129: w*128 was the joint optimum of the legacy score and resieve; with the
 // warp-aggregated fused bucket walk it moved to about w*32 (w=8192 and 16384).
 static V fk_min(Tile t){static V f=env_v("GNFS_FK_MIN",0);return f?f:V(std::min<U>(U(t.w)*(fused_enabled(t)?32:128),UINT32_MAX));}
-static SideEntries build_entries(int side,Tile t,const std::vector<FBRoot>& base,const std::vector<FBRoot>& extra,Dev<V>& error){
+static SideEntries build_entries_raw(int side,Tile t,const std::vector<FBRoot>& base,const std::vector<FBRoot>& extra,Dev<V>& error,bool shared=false){
  auto& r=resident()[size_t(side)];std::lock_guard<std::mutex> resident_lock(resident_mutex());
  // A replacement waits for every stream (other tiles may still read the old base), and
  // the new upload completes before any other stream can see it.
- if(r.host!=base.data()||r.n!=base.size()){if(r.dev)CK(cuCtxSynchronize());r.dev=std::make_unique<Dev<FBRoot>>(base.size());r.dev->upload(base.data());driver().synchronize_stream();r.host=base.data();r.n=base.size();r.density_min=r.bucket_min=0;}
- SideEntries s;V nb=V(base.size()),nx=V(extra.size());s.es=std::make_unique<Dev<DeviceEntry>>(size_t(nb)+nx);
- V capacity=V(std::min<size_t>({s.es->n,std::max<size_t>(1,s.es->n/8),std::max<V>(1,env_v("GNFS_ENTRY_EXCEPTION_CAP",256))}));s.exceptions=std::make_unique<Dev<ExceptionEntry>>(capacity);
+ if(r.identity!=entry_context().identity||r.host!=base.data()||r.n!=base.size()){if(r.dev)CK(cuCtxSynchronize());r.dev=std::make_unique<Dev<FBRoot>>(base.size());r.dev->upload(base.data());driver().synchronize_stream();r.host=base.data();r.n=base.size();r.identity=entry_context().identity;r.density_min=r.bucket_min=0;}
+ SideEntries s;V nb=V(base.size()),nx=V(extra.size());s.es=std::make_shared<Dev<DeviceEntry>>(size_t(nb)+nx,shared);
+ V capacity=V(std::min<size_t>({s.es->n,std::max<size_t>(1,s.es->n/8),std::max<V>(1,env_v("GNFS_ENTRY_EXCEPTION_CAP",256))}));s.exceptions=std::make_shared<Dev<ExceptionEntry>>(capacity,shared);
  Dev<V> count(1);count.zero();Dev<FBRoot> x(nx);if(nx)x.upload(extra.data());
  if(nb)K(make_entries,nb,r.dev->p,nb,t,s.es->p,s.exceptions->p,capacity,count.p,error.p);
  if(nx)K(make_entries,nx,x.p,nx,t,s.es->p+U(nb)*sizeof(DeviceEntry),s.exceptions->p,capacity,count.p,error.p);
@@ -141,18 +153,64 @@ static SideEntries build_entries(int side,Tile t,const std::vector<FBRoot>& base
  std::sort(tp.begin(),tp.end());tp.erase(std::unique(tp.begin(),tp.end()),tp.end());
  V rw=resieve_coord()==1?3:2;
  if(resieve_coord()&&!rt.empty()){std::vector<V> cp;for(size_t i=0;i<rt.size();i+=rw)cp.push_back(rt[i]);std::sort(cp.begin(),cp.end());std::vector<V> rest;std::set_difference(tp.begin(),tp.end(),cp.begin(),cp.end(),std::back_inserter(rest));tp=rest;
-  s.nroots=V(rt.size()/rw);s.roots=std::make_unique<Dev<V>>(size_t(s.nroots)*(rw==3?3:4));
+  s.nroots=V(rt.size()/rw);s.roots=std::make_shared<Dev<V>>(size_t(s.nroots)*(rw==3?3:4),shared);
   if(rw==2){std::vector<std::pair<V,V>> pr(s.nroots);for(V i=0;i<s.nroots;i++)pr[i]={rt[2*i],rt[2*i+1]};std::stable_sort(pr.begin(),pr.end(),[](auto& x,auto& y){return x.first<y.first;});
    std::vector<V> idx(s.nroots),gs;for(V i=0;i<s.nroots;i++){idx[i]=pr[i].second;if(!i||pr[i].first!=pr[i-1].first)gs.push_back(i);}gs.push_back(s.nroots);
    Dev<V> di(idx.size()),dg(gs.size());di.upload(idx.data());dg.upload(gs.data());K(dense_prep,gs.size()-1,s.es->p,di.p,dg.p,V(gs.size()-1),t,s.roots->p);}
-  else s.roots->upload(rt.data());if(rw==3){std::vector<U> rr(s.nroots);for(V i=0;i<s.nroots;i++)rr[i]=UINT64_MAX/rt[3*i];s.rrecip=std::make_unique<Dev<U>>(rr.size());s.rrecip->upload(rr.data());}}
- s.ntrial=V(tp.size());s.trial=std::make_unique<Dev<V>>(tp.size());s.trial->upload(tp.data());
- std::vector<U> rp(tp.size());for(size_t i=0;i<tp.size();i++)rp[i]=UINT64_MAX/tp[i];s.recip=std::make_unique<Dev<U>>(rp.size());s.recip->upload(rp.data());
+  else s.roots->upload(rt.data());if(rw==3){std::vector<U> rr(s.nroots);for(V i=0;i<s.nroots;i++)rr[i]=UINT64_MAX/rt[3*i];s.rrecip=std::make_shared<Dev<U>>(rr.size(),shared);s.rrecip->upload(rr.data());}}
+ s.ntrial=V(tp.size());s.trial=std::make_shared<Dev<V>>(tp.size(),shared);s.trial->upload(tp.data());
+ std::vector<U> rp(tp.size());for(size_t i=0;i<tp.size();i++)rp[i]=UINT64_MAX/tp[i];s.recip=std::make_shared<Dev<U>>(rp.size(),shared);s.recip->upload(rp.data());
  driver().count("entry_builds",1);driver().count("entry_generated",U(nb)+nx);
  driver().count("entry_requested_bytes",U(s.es->n)*sizeof(DeviceEntry)+U(s.exceptions->n)*sizeof(ExceptionEntry));
  driver().count("entry_rounded_bytes",(s.es->n?Pool::bucket(s.es->n*sizeof(DeviceEntry)):0)+(s.exceptions->n?Pool::bucket(s.exceptions->n*sizeof(ExceptionEntry)):0));
  if(driver().profile&&s.es->n){Dev<V> normals(1);normals.zero();K(entry_stats,s.es->n,s.es->p,V(s.es->n),normals.p);driver().count("entry_normal",normals.get(0));}
  return s;}
+// Only executing stream leases retain tables: the index owns weak references.
+// No completed-q LRU or persistent device cache. Width-dependent dense row origins
+// are private to each tile; the full basis, job identity and extra roots form the key.
+struct EntryRecord{
+ std::shared_ptr<const FactorBaseIdentity> identity;
+ SideEntries data;Dev<V> error{1,true};Handle ready=nullptr;U bytes=0;bool published=false;
+ ~EntryRecord(){
+  // A published record's last owner is dropped only after every reader completed.
+  // Return these blocks to a dedicated cross-stream pool. Unpublished failures
+  // still use the producer's stream-ordered pool and cannot race future readers.
+  if(published){data.es->release(true);data.exceptions->release(true);data.trial->release(true);data.recip->release(true);if(data.roots)data.roots->release(true);if(data.rrecip)data.rrecip->release(true);error.release(true);}
+  if(ready)driver().cuEventDestroy_v2(ready);if(bytes)Ledger::down(sharing_stats().live,bytes);
+ }
+};
+struct EntrySharing{
+ std::mutex mutex;std::map<std::vector<U>,std::weak_ptr<EntryRecord>> live;
+};
+static EntrySharing& entry_sharing(){static auto* c=new EntrySharing;return *c;}
+static SideEntries build_entries(int side,Tile t,const std::vector<FBRoot>& base,const std::vector<FBRoot>& extra,Dev<V>& error){
+ auto& ctx=entry_context();auto& stats=sharing_stats();
+ // No publication/event overhead if a basis cannot recur, unless internally split.
+ if(!env_v("GNFS_ENTRY_SHARING",1)||(!ctx.reuse&&!ctx.split)){stats.bypass.fetch_add(1,std::memory_order_relaxed);return build_entries_raw(side,t,base,extra,error);}
+ std::vector<U> key{U(reinterpret_cast<uintptr_t>(ctx.identity.get())),U(side),U(reinterpret_cast<uintptr_t>(base.data())),U(base.size()),U(t.a0),U(t.a1),U(t.b0),U(t.b1),t.w};
+ for(auto z:extra){key.push_back(z.p);key.push_back(z.mod);key.push_back(z.r);key.push_back(z.projective);}
+ auto& cache=entry_sharing();auto started=std::chrono::steady_clock::now();std::unique_lock<std::mutex> lock(cache.mutex);
+ stats.wait_ns.fetch_add(U(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-started).count()),std::memory_order_relaxed);
+ for(auto i=cache.live.begin();i!=cache.live.end();)if(i->second.expired())i=cache.live.erase(i);else ++i;
+ std::shared_ptr<EntryRecord> record;
+ auto found=cache.live.find(key);if(found!=cache.live.end())record=found->second.lock();
+ if(record)stats.hits.fetch_add(1,std::memory_order_relaxed);
+ else{
+  stats.builds.fetch_add(1,std::memory_order_relaxed);record=std::make_shared<EntryRecord>();record->identity=ctx.identity;record->error.zero();
+  Tile origin=t;origin.lo=origin.j0=0;record->data=build_entries_raw(side,origin,base,extra,record->error,true);
+  auto rounded=[](size_t n,size_t element){return n?U(Pool::bucket(n*element)):U(0);};auto& s=record->data;
+  record->bytes=rounded(s.es->n,sizeof(DeviceEntry))+rounded(s.exceptions->n,sizeof(ExceptionEntry))+rounded(s.trial->n,4)+rounded(s.recip->n,8)+rounded(s.roots?s.roots->n:0,4)+rounded(s.rrecip?s.rrecip->n:0,8)+256;
+  Ledger::up(stats.live,stats.peak,record->bytes);
+  CK(cuEventCreate(&record->ready,2));CK(cuEventRecord(record->ready,current_stream()));cache.live[key]=record;
+ }
+ auto& holds=stream_holds();auto held=std::find(holds.begin(),holds.end(),record);if(held!=holds.end())holds.erase(held);holds.push_back(record);record->published=true;lock.unlock();
+ // Keep each reader's reference through its checked completion, on all exit paths.
+ CK(cuStreamWaitEvent(current_stream(),record->ready,0));
+ SideEntries out=record->data;V nr=resieve_coord()==2?out.nroots:0;
+ if(nr)out.roots=std::make_shared<Dev<V>>(size_t(nr)*4);
+ K(entry_tile,std::max<V>(nr,1),nr,record->data.roots?record->data.roots->p:CUdeviceptr(0),nr?out.roots->p:CUdeviceptr(0),t,record->error.p,error.p);
+ return out;
+}
 static void walk_all(const SideEntries& s,Tile t,CUdeviceptr score,HitOut h){
  int mode=h.mode;
  for(auto g:s.groups){if(g.lo==g.hi||(mode!=0&&g.dense))continue;V ne=g.hi-g.lo,chunk=g.dense?1:WALK_CHUNK;U tasks=U(ne)*((t.h+chunk-1)/chunk);CUdeviceptr es=s.es->p+U(g.lo)*sizeof(DeviceEntry);
@@ -281,6 +339,10 @@ static U resieve_side(int side,const SideEntries& e,const Captured* cap,Tile t,V
  if(driver().profile)resieve_stats(side,e,cap,t,nc,S,queued,out,live,prev_master+U(nc)*64*4+2*(U(nc)+1)*8+out.hits*4);
  return out.hits;}
 struct ChunkSplit{};
+// Every successful chunk ends in checked D2H copies, and ChunkSplit is raised
+// only after checked count/error copies. Those readers have completed. Keep the
+// latest two side tables for the next internal chunk, not every previous width.
+static void entry_chunk_complete(){auto& holds=stream_holds();if(holds.size()>2)holds.erase(holds.begin(),holds.end()-2);}
 static V candidate_chunk(){static V c=std::max<V>(1,env_v("GNFS_CANDIDATE_CHUNK",1u<<21));return c;}
 static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot>*,2>& base,const std::array<std::vector<FBRoot>,2>& extra,Options o,WideSpec sp,const std::vector<V>& coeff,const std::vector<V>& signs,const std::vector<V>& bound){
  current_kernel_stage()="setup";
@@ -400,20 +462,22 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
 // logical tile coordinates; at h=1 split columns.
 static WideBatch gpu_split(Tile t,const std::array<const std::vector<FBRoot>*,2>& base,const std::array<std::vector<FBRoot>,2>& extra,Options o,WideSpec sp,const std::vector<V>& coeff,const std::vector<V>& signs,const std::vector<V>& bound){
  bool one=t.h==1&&t.w==1;if(o.all&&!one&&U(t.w)*t.h>U(candidate_chunk())*3/2)driver().count("candidate_chunk_presplits",1);
- else try{return gpu_wide_chunk(t,base,extra,o,sp,coeff,signs,bound);}catch(const ChunkSplit&){driver().count("candidate_chunk_splits",1);}catch(const CudaError& e){if(e.code!=2||one)throw;pool().trim();}
+ else try{auto batch=gpu_wide_chunk(t,base,extra,o,sp,coeff,signs,bound);entry_chunk_complete();return batch;}catch(const ChunkSplit&){driver().count("candidate_chunk_splits",1);entry_chunk_complete();}catch(const CudaError& e){if(e.code!=2||one)throw;driver().synchronize_stream();stream_holds().clear();pool().trim();}
  Tile left=t,right=t;V offset;
  if(t.h>1){left.h=t.h/2;right.h=t.h-left.h;right.j0+=left.h;offset=left.h*t.w;}
  else{left.w=t.w/2;right.w=t.w-left.w;right.lo+=left.w;offset=left.w;}
+ entry_context().split=true;
  auto a=gpu_split(left,base,extra,o,sp,coeff,signs,bound),b=gpu_split(right,base,extra,o,sp,coeff,signs,bound);
  for(auto& c:b.candidates)c.pos+=offset;
  a.points+=b.points;a.rejected+=b.rejected;a.candidates.insert(a.candidates.end(),b.candidates.begin(),b.candidates.end());a.residuals.insert(a.residuals.end(),b.residuals.begin(),b.residuals.end());a.factor_status.insert(a.factor_status.end(),b.factor_status.begin(),b.factor_status.end());a.factors.insert(a.factors.end(),b.factors.begin(),b.factors.end());a.factor_stride=std::max(a.factor_stride,b.factor_stride);for(int side=0;side<2;side++){U start=a.hit_primes[side].size();for(size_t i=1;i<b.hit_offsets[side].size();i++)a.hit_offsets[side].push_back(start+b.hit_offsets[side][i]);a.hit_primes[side].insert(a.hit_primes[side].end(),b.hit_primes[side].begin(),b.hit_primes[side].end());}return a;
 }
-WideBatch gpu_wide_batch(Tile t,const std::array<const std::vector<FBRoot>*,2>& base,const std::array<std::vector<FBRoot>,2>& extra,Options o,WideSpec sp,const std::vector<V>& coeff,const std::vector<V>& signs,const std::vector<V>& bound){
+WideBatch gpu_wide_batch(Tile t,const std::array<const std::vector<FBRoot>*,2>& base,const std::array<std::vector<FBRoot>,2>& extra,Options o,WideSpec sp,const std::vector<V>& coeff,const std::vector<V>& signs,const std::vector<V>& bound,const std::shared_ptr<const FactorBaseIdentity>& identity,bool reuse_entries){
  // The pipeline may call from a worker thread; bind the primary context there.
  driver().check(driver().cuCtxSetCurrent(driver().ctx),"cuCtxSetCurrent");
+ entry_context()={identity,reuse_entries};
  auto sorted=[](const std::vector<FBRoot>& v){return std::is_sorted(v.begin(),v.end(),[](const FBRoot& a,const FBRoot& b){return a.mod<b.mod;});};
  StreamLease lease; // this tile's work runs on its own stream, concurrently with other tiles
- for(int side=0;side<2;side++){std::lock_guard<std::mutex> resident_lock(resident_mutex());auto& r=resident()[size_t(side)];bool fresh=r.host!=base[side]->data()||r.n!=base[side]->size();if((fresh&&!sorted(*base[side]))||!sorted(extra[side]))throw std::logic_error("factor-base roots must be sorted by modulus");} // the base is checked once per upload
+ for(int side=0;side<2;side++){std::lock_guard<std::mutex> resident_lock(resident_mutex());auto& r=resident()[size_t(side)];bool fresh=r.identity!=identity||r.host!=base[side]->data()||r.n!=base[side]->size();if((fresh&&!sorted(*base[side]))||!sorted(extra[side]))throw std::logic_error("factor-base roots must be sorted by modulus");} // the base is checked once per upload
  return gpu_split(t,base,extra,o,sp,coeff,signs,bound);
 }
 

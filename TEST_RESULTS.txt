@@ -1290,3 +1290,19 @@ NOT ADOPTED: immutable shared cache (event + reader ownership, 128 MiB LRU), exa
   #7 remains open; this change does not claim all of #16's sharing proposals completed.
 ARTIFACTS: validation/step5d/README.md, measurements.json, ncu CSVs, measure.py, summarize.py,
   ncu.ps1 and entry-cache-prototype.diff. No Linux/other-GPU/other-polynomial or full 16K performance run.
+
+
+2026-12-03 JST: inflight Entry sharing after PR59/master 98fad00
+- Immutable weak index shares only identical job/FB/basis/side/width/extra roots.
+  CUDA ready event + stream-owned references; completed shared buffers use a dedicated cross-stream pool.
+  q_tiles=1 / inflight=1 bypass publication unless a tile is internally split.
+- S3 full 1760 tiles, 3 runs interleaved: PR59 wall median 6.61531 [6.58567,6.76090] s;
+  sharing 6.61710 [6.57230,7.06463] s. No end-to-end speedup claim.
+  Builds 3520 -> 581/593/599; hits 2939/2927/2921 (~83%).
+  Reserved peak median 1252263424 -> 1252651520 B; no S3 VRAM reduction claim.
+  All ordered certificates equal fd2c062296e5275513d4a52d5b7ed1082a3c3a70064072e40e2fa1b40d8d7ca5.
+- q_tiles=1/4/16 short A/B, inflight=1/4/6 certificates agree; all sharing live_bytes=0 at process end.
+- Commands, hashes, manifests, measurements and limitations: validation/inflight/README.md and measurements.json.
+- Final bazel test: //:unit //:wide_unit //:advanced_unit //:cpu_e2e //:nvrtc_smoke //:inflight_gpu //:fused_gpu
+  --test_output=errors --local_test_jobs=1: 7 PASS (4 cached); elapsed 185.687 s.
+  Fresh inflight_gpu 104.9 s (45 audit conditions), fused_gpu 50.9 s, nvrtc_smoke 23.0 s.

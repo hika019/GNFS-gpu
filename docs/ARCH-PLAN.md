@@ -400,3 +400,14 @@ graph TD
   の完走と、S3のend-to-end wallの改善（確認できず）。Closeするかは所有者の判断。
 
 証跡: `validation/step5c/README.md`の「追補2」。
+
+
+### 2026-12-03: PR59後のinflight共有
+
+- PR #59はmaster `98fad00`へマージ済み。新ブランチ`codex/inflight-entry-sharing`で#16の残りを対応した。
+- 完了済みqを保持するLRUを使わず、同じjob/FB・basis・side・幅・追加rootの実行中streamだけでEntry/trial tableを共有する。
+  初期化event、読取り完了までの所有権、完了済み共有buffer専用pool、q_tiles=1/inflight=1のbypassを実装した。
+- S3全1760tileでは構築3520→581..599回（約83%減）。wall中央値6.61531→6.61710秒、予約peak中央値1.25226→1.25265 GB。
+  高速化やS3のVRAM削減とは判定しない。q_tiles=1/4/16とinflight=1/4/6で順序付きcertificateが一致した。
+- #16の圧縮側の受入証跡はPR59、inflight共有の寿命・実予約量・同値の証跡は`validation/inflight/README.md`にまとめる。
+  #7の永続cache、resident lock範囲縮小、異なるqのblock単位消費は未採用。#13の全VRAM予算管理は別課題。
