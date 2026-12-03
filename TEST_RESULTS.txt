@@ -1321,5 +1321,5 @@ ARTIFACTS: validation/step5d/README.md, measurements.json, ncu CSVs, measure.py,
   entry_gpu PASS; final advanced_gpu PASS (52.1 s, CUBIN cache enabled, test-result cache disabled).
 - Reproduction, full commands, binary hashes, raw measurements and limits: validation/issue20/.
   Candidate/residual outputs and finish hit lists still grow with output count; CSR/streaming remains open.
-  #20 is partial and is not closed. Linux measurements are excluded from Close criteria by owner instruction.
-  Linux RAM and full-large-tile exact audit were not run; Linux measurements do not block closure.
+  #20 meets its stated acceptance criteria and will close on PR #62 merge. CSR/streaming are further implementation proposals, not additional Close gates.
+  Linux measurements are excluded from Close criteria by owner instruction. Linux RAM and full-large-tile exact audit were not run.

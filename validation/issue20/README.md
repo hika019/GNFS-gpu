@@ -13,7 +13,7 @@ GPUの結果をCPU oracleへ流用せず、64bit score、全FB合同式の独立
 16K×8Kの場合、score 2本は2 GiBから最大4 MiB、rankは512 MiBから最大1 MiBへ減る。
 exactのgood配列は128 MiBから16 MiBになる。これは対象配列のサイズであり、プロセス全体のRAM上限ではない。
 候補・残余の返り値、CPU finishでのhit出力、最終relation、FB等は別途必要。
-特に全点候補となる入力の返り値はタイルの点数に依存する。hitのCSR化・返り値のstreamingは未実施で、#20全体はCloseしない。
+特に全点候補となる入力の返り値はタイルの点数に依存する。hitのCSR化・返り値のstreamingは未実施の改善案として残るが、#20に明記された受入条件には含まれない。
 
 ## 旧oracleとの比較
 
@@ -66,4 +66,14 @@ GPU検証には既存のprime power・projective・例外Entry・複数stream・
 `entry_gpu`は成功。最終コードの`advanced_gpu`もcacheなしテスト実行で成功（52.1秒、NVRTC CUBIN cache使用）。
 cache指定前の`advanced_gpu`は、子プロセスごとに同じdevice programを再コンパイルしていたため中断し、再実行した。
 Linux実機でのRAM測定は未実施だが、所有者の指示によりLinux環境での計測はClose条件に含めない。
-大タイル全域でのexact audit、全返り値のbounded-memory化は未実施。#20をOpenとする理由にLinux未計測は含めない。
+大タイル全域でのexact audit、全返り値のbounded-memory化は未実施。これらの追加実装案を必須条件にはせず、下記の受入条件の充足によりPR #62のマージ時に#20をCloseする。
+
+## #20の受入条件と判定
+
+- 独立検証の維持: CPUによる合同式の列挙・norm計算・exact判定を維持し、GPU auditが成功。
+- 旧oracleとの全点小領域比較: `--all`の横分割領域と65×3のexact領域を含む旧新比較で証明書・順序・件数が一致。exactは79件すべて一致。
+- 同一論理tileの差分: 6つの固定領域で元の座標・pos・seedを保ち、全36 runが一致。
+- RAM peak・時間の計測: `results.json`に各runのbinary hash・コマンド・process wall・peak working setを記録。
+- exact auditを無効化しない: bitset化後もexact判定を実行し、CPU/GPUテストが成功。
+
+判定: 記載された受入条件を満たす。CSR化・streamingなど提案中の全方式の採用をCloseの追加条件にはしない。
