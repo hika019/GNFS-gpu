@@ -16,16 +16,24 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: bazel-contrib/setup-bazel@0.15.0
+      - uses: actions/checkout@v7.0.1
+      - uses: bazel-contrib/setup-bazel@0.19.2
         with:
           bazelisk-cache: true
           repository-cache: true
-          # The repository cache stores downloads, not compiled LLVM/C++ outputs.
-          disk-cache: ${{ github.workflow }}
           # CI executes with runfiles; repeatedly packaging Python runtimes as zipapps is unnecessary.
           bazelrc: |
             build --build_python_zip=false
+            build --disk_cache=${{ runner.os == 'Windows' && 'D:/_bazel-disk' || '/home/runner/.cache/bazel-disk' }}
+      - name: Restore compiled outputs
+        uses: actions/cache@v6.1.0
+        with:
+          path: ${{ runner.os == 'Windows' && 'D:/_bazel-disk' || '/home/runner/.cache/bazel-disk' }}
+          # Save changed outputs per commit, with dependency-compatible fallback.
+          key: gnfs-bazel-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.bazelversion', 'MODULE.bazel', 'MODULE.bazel.lock') }}-${{ github.sha }}
+          restore-keys: |
+            gnfs-bazel-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.bazelversion', 'MODULE.bazel', 'MODULE.bazel.lock') }}-
+            setup-bazel-1-${{ runner.os == 'Windows' && 'win32' || 'linux' }}-disk-CPU build and test-
       - name: CPU tests
         run: bazel test //:unit //:wide_unit //:cpu_e2e //:scale_cpu //:advanced_unit //:advanced_cpu //:finish_unit //:polyselect_unit //:progress_e2e //:bench_unit //:msieve_smoke //:msieve_e2e //:postprocess_compare_unit //:kernel_timing_unit //:timing_study_unit //:wddm_unit --test_output=all
       # Linux NVRTC is deferred while its runtime/toolchain issue is investigated (#45).

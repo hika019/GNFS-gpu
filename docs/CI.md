@@ -26,7 +26,7 @@ Bazel 8.5.0のrules_python 1.9.3はnativeの`--build_python_zip`を参照する�
 
 ## 修正
 
-- setup-bazelのdisk-cacheをworkflow単位で有効化する。既存のBazelisk/repository cacheも維持する。
+- Bazelのdisk cacheを有効化する。既存のBazelisk/repository cacheも維持する。
 - CI専用bazelrcで`build --build_python_zip=false`を指定し、runfiles/manifestで実行する。
   利用者の通常ビルドや配布形式は変更しない。
 - feature branchのpushでは起動せず、pull_requestで検証する。masterへのpushと手動実行は維持する。
@@ -46,3 +46,26 @@ CLIも同じflagでbuildし、既存のmsieve_e2eでCLI経由のrunfiles参照�
 
 Windowsで上記17テスト成功（5件cached）。Python test 12件を新規実行し、msieve_e2eも成功した。
 ローカルBazel経過時間は101.045秒だが、既存action cacheが温まった環境なのでGitHub Actionsの短縮幅とは比較しない。
+
+
+## Actions上のcold/warm比較とNode.js 24移行
+
+PR #61初回の[Windows job](https://github.com/hika019/GNFS-gpu/actions/runs/47016389176/job/143946791823)は17分58秒で、
+CPU工程15分26秒、NVRTC 47秒、CLI build 71秒。disk cacheが空だったため全体短縮にはならなかった。
+zip処理はログから消え、msieve_e2e本体は旧33.6秒から4.9秒になったが、依存ビルドが支配的だった。
+
+同じcommitの[Windowsだけの再実行](https://github.com/hika019/GNFS-gpu/actions/runs/47016389176/job/143955761071)は成功し、
+17分58秒→5分23秒（約70%減）になった。CPU工程は217秒、NVRTC 7秒、CLI build 63秒。
+約34MBのdisk cacheを復元し、CPU工程は10,938 disk cache hits・969 internal actionsでlocal compileは0。
+この比較は同一commit再実行なので、ソース変更後やcacheが空の実行にも同じ時間を保証する値ではない。
+CLIの別invocationやBazelの解析・cache materializationには引き続き時間がかかる。
+
+このrunでNode.js 20非推奨警告の対象はcheckout@v4とsetup-bazel@0.15.0だった。
+checkout@v7.0.1、setup-bazel@0.19.2、actions/cache@v6.1.0のaction.ymlは全て`using: node24`。
+GitHub hosted runnerの2.338.2はcheckoutのNode24最低要件2.327.1を満たす。
+
+setup-bazelの新versionはcache keyにarchitectureを加えるため、内蔵disk-cacheの単純なversion更新では旧cacheを見つけられない。
+ビルドcacheをactions/cacheへ移し、同じ実保存pathと旧key prefixをfallbackにして移行する。
+新しいkeyはOS/architecture、Bazel/module hash、commit SHAを含み、次commitからはcompatible prefixで復元する。
+従来のBUILD hashだけのimmutable keyと異なり、ソースだけ変えたcommitの出力も保存できる。
+Bazelは復元した個々の出力を入力hashで検証する。新setup-bazel自身のBazelisk/repository cacheは新namespaceで初回準備になる。
