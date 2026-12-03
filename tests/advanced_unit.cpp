@@ -9,6 +9,20 @@ using Big=boost::multiprecision::cpp_int;
 struct R {std::vector<std::string> odd;};
 static unsigned rank64(const std::vector<U>& a){U p[64]{};unsigned r=0;for(U x:a){for(unsigned j=0;j<64&&x;j++)if(x&(U(1)<<j)){if(!p[j]){p[j]=x;++r;break;}x^=p[j];}}return r;}
 int main(){std::mt19937_64 rng(29);
+ // Device compression preserves the congruence, not the unused original r.
+ // Exercise both charts, prime powers, exceptional determinants and translations
+ // against the original root equation rather than against another packed row.
+ static_assert(sizeof(Entry)==32&&sizeof(DeviceEntry)==16&&sizeof(ExceptionEntry)==28);
+ unsigned normal_entries=0,exception_entries=0;
+ for(V m:{2u,4u,8u,9u,25u,49u,257u,65537u,4294967295u})for(V chart=0;chart<2;chart++)for(V trial=0;trial<100;trial++){
+  V p=m==4||m==8?2:m==9||m==4294967295u?3:m==25?5:m==49?7:m;
+  FBRoot z{p,m,V(rng()%m),chart};Tile t{I(rng()%31)-15,I(rng()%31)-15,I(rng()%31)-15,I(rng()%31)-15,I(rng()%61)-30,I(rng()%61)-30,15,11};
+  bool ok=true;Entry original=make_entry(z,t,ok);assert(ok);ExceptionEntry exception(original);DeviceEntry packed(original,&exception);Entry e=packed.get(t);Entry fallback=DeviceEntry(z,original.weight).get(t);
+  assert(e.p==original.p&&e.mod==original.mod&&e.weight==original.weight);
+  (e.divisor==1&&e.step==e.mod?normal_entries:exception_entries)++;
+  for(V pos=0;pos<t.w*t.h;pos++){auto c=point(t,pos);bool expected=chart?mod(c.b,m)==mul(z.r,mod(c.a,m),m):mod(c.a,m)==mul(z.r,mod(c.b,m),m);assert(hit(e,t,pos)==expected);assert(hit(original,t,pos)==expected);assert(hit(fallback,t,pos)==expected);}
+ }
+ assert(normal_entries&&exception_entries);
  for(int i=0;i<50000;i++){U a=rng(),b=rng(),n=rng()|1;if(n==1)n=3;if(i%17==0)n=UINT64_MAX;if(i%19==0)n=3;Big prod=Big(a)*b;assert(high_mul(a,b)==(prod>>64).convert_to<U>());Mont64 m(n);assert(m.dec(m.enc(a))==a%n);assert(m.dec(m.prod(m.enc(a),m.enc(b)))==(prod%n).convert_to<U>());assert(m.dec(m.pow(m.enc(a),V(b)))==powmod(a%n,V(b),n));}
  std::cout<<"50000 Montgomery/high-half differential tests OK\n";
  for(int i=0;i<50000;i++){V m=2+V(rng()%(UINT32_MAX-1)),w=1+V(rng()%std::min<V>(m-1,500)),h=1+V(rng()%300);SparseRows s{m,rng()%m,rng()%m,w,h};std::vector<V> ref;for(V y=0;y<h;y++)if((s.a*y+s.b)%m<w)ref.push_back(y);assert(sparse_prefix(s,h)==ref.size());V lo=0;for(U k=0;k<ref.size();k++){V y=sparse_select(s,k,lo);assert(y==ref[k]);lo=y+1;}V n=V(rng()%h);U sum=0;for(V j=0;j<n;j++)sum+=(s.a*j+s.b)/m;assert(floor_sum(n,m,s.a,s.b)==sum);}

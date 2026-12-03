@@ -364,6 +364,22 @@ graph TD
 
 証跡: `validation/step5c/README.md`の「追補」。
 
+### PR #58マージ後の選定（2026-12-03 JST）
+
+- closed PR #58/#57/#56/#53とopen issueを再確認した。#58は`069bf77`へマージされ、#4・#15はClosed。
+  最終実装`7b032bf`の追加検証は`validation/step5c/README.md`の追補2に記録されている。
+  初期の「#4は未実施」という記述は当時の状態で、最新の判定ではない。
+- 次は順5d（#16・#7）のEntry表現・再利用を選定し、`codex/arch-5d-entry-cache`を作成した。
+  CPU参照の32-byte Entryは維持し、GPU通常rootは16-byte descriptor、例外は28-byte別表へ分ける。
+  同じFB・格子基底・幅のEntry/trial表のimmutable cacheも試作し、eventとreaderの所有権を検証した。
+  ただしS3全領域でwallが+5.5%となったため本体採用は見送り、再現用patchに残す。#7はOpenのまま。
+- `q_tiles=1/4/16`、cache eviction、複数stream、内部chunk、例外表overflowを独立CPU参照と比較する。
+  時間・VRAMは同じ論理領域の旧新A/Bで判定し、生成回数の削減だけを高速化とはしない。
+- #13（全VRAM予算）、#17/#8（残余幅）、#20の未対応部分は引き続き別のOpen課題として扱う。
+  この段階では#7・#16を自動Closeする判定はしていない。
+
+証跡・再現手順: `validation/step5d/README.md`。
+
 ### 順5cの追補2（2026-12-03 JST）
 
 - 最終コード7b032bfのまま、#4の受入条件を測定で確かめ直した（コードは変更していない）。テストはBazelのcacheを使わず、

@@ -1268,3 +1268,25 @@ GPU time (conservative wall incl. CPU-bound audits): 2895 s (48.3 min) of the 60
 NOT COMPLETED: --exact-audit of one real S3 tile (8192x4096, B=6M): stopped at the 600 s time box, peak RSS 185,372,672 B, whole-device
   GPU memory 2611 MiB (2042 MiB before start), 11,702 CPU-s; extrapolated from the same geometry at 8 rows (327.8 CPU-s per 65,536 points)
   about 168,000 CPU-s, ~2.4 h on 20 threads. S3 end-to-end gain not confirmed. NOT RUN: Linux build.
+
+2026-12-03 JST: ARCH-PLAN step 5d, GPU Entry packing; basis-cache prototype rejected
+BASE: PR #58 merge 069bf77, executable SHA-256 2e866252b49e7d28be966474e9f0bab44be14167fb3901c44ce60bab464f13ef.
+SELECTED: CPU Entry stays 32 B. GPU normal descriptors are 16 B (p,mod,alpha,weight), exceptions use a
+  bounded 28 B table; overflow keeps the original root inline and reconstructs it at consumers. No added
+  count D2H in normal execution. Executable SHA-256 c8f69787fa54ef0f7c485428bc5990f243e00eec669493505ee8f0f29a6cf6a6.
+TESTS: PASS //:unit //:wide_unit //:advanced_unit //:cpu_e2e //:nvrtc_smoke //:entry_gpu //:fused_gpu;
+  build //:gnfs_native. entry_gpu: q_tiles 1/4/16, dense modes 0/1/2, normal/capacity-1 exceptions,
+  multiple streams and bounded chunks, --audit --exact-audit. CPU tests cover p != mod prime powers,
+  both charts, negative origins and uint32-limit moduli. Unchanged CPU tests include valid Bazel caches.
+MEASURED: interleaved 3-run warm A/B; same ordered certificates on every run and inflight 1/4/6.
+  Short q_tiles=1: 1.07118 -> 1.06234 s, q_tiles=4: 1.17683 -> 1.17539 s, q_tiles=16: 1.12774 -> 1.11023 s.
+  Full S3 1760 tiles: native median 7.26221 [6.69461,7.32675] -> 7.05186 [6.67644,7.23041] s; ranges overlap,
+  no E2E speedup claim. Pool reserved peak median 1352836608 -> 1252259328 B (-7.4%).
+  Normal fraction 99.984-99.988%. Entry rounded allocation per side build 16777216 -> 8396800 B.
+  ncu first 6 bucket_walk launches: load sectors 32171641 -> 16458000 (-48.8%), registers/thread 40 -> 40;
+  kernel 1.869 -> 1.916 ms (serialized replay, no kernel speedup claim). Certificates agree.
+NOT ADOPTED: immutable shared cache (event + reader ownership, 128 MiB LRU), exact audits/eviction tests pass,
+  but separate full-S3 A/B 6.70847 -> 7.07592 s (+5.5%). Reproducible patch and measurements saved.
+  #7 remains open; this change does not claim all of #16's sharing proposals completed.
+ARTIFACTS: validation/step5d/README.md, measurements.json, ncu CSVs, measure.py, summarize.py,
+  ncu.ps1 and entry-cache-prototype.diff. No Linux/other-GPU/other-polynomial or full 16K performance run.

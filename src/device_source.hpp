@@ -19,8 +19,37 @@ struct Tile { I a0,a1,b0,b1,lo,j0; V w,h; };
 // overflow; lattice construction bounds q by INT64_MAX.
 HD inline U tile_q(Tile t){U d=U(t.a0)*U(t.b1)-U(t.a1)*U(t.b0);return d>>63?U(0)-d:d;}
 struct Entry { V p,mod,r,weight,step,slope,divisor,rowcoef; }; // affine pullback; step=m/gcd(A,m)
+struct FBRoot { V p,mod,r,projective; }; // immutable prime-power root
+HD inline Entry make_entry(FBRoot z,Tile t,bool& ok);
+// Exceptional pullbacks retain every congruence field except the unused root r.
+struct ExceptionEntry {
+ V p,mod,weight,step,slope,divisor,rowcoef;
+ HD ExceptionEntry() = default;
+ HD explicit ExceptionEntry(Entry e):p(e.p),mod(e.mod),weight(e.weight),step(e.step),slope(e.slope),divisor(e.divisor),rowcoef(e.rowcoef){}
+ HD operator Entry()const{return {p,mod,0,weight,step,slope,divisor,rowcoef};}
+};
+// Normal roots need only p, modulus, the combined slope alpha and integer weight.
+// The weight's high bit tags exceptions (weights are < 2048). Their first two
+// words hold an immutable exception address; alpha holds its slot index.
+// Keep the full CPU Entry as an independent reference and for legacy audits.
+struct DeviceEntry {
+ V p,mod,alpha,weight;
+ HD DeviceEntry() = default;
+ HD DeviceEntry(Entry e,const ExceptionEntry* exception=nullptr,V index=0){
+  if(e.divisor==1&&e.step==e.mod){p=e.p;mod=e.mod;alpha=V(U(e.slope)*e.rowcoef%e.mod);weight=e.weight;}
+  else{U address=reinterpret_cast<U>(exception);p=V(address);mod=V(address>>32);alpha=index;weight=e.weight|0x80000000u;}
+ }
+ // If the bounded exception table fills, keep the original root inline and
+ // reconstruct just that exceptional pullback at its consumer. No host wait,
+ // pointer to temporary FB storage, allocation retry or dropped root is needed.
+ HD DeviceEntry(FBRoot z,V w):p(z.p),mod(z.mod),alpha(z.r),weight(w|0xc0000000u|(z.projective?0x20000000u:0)){}
+ HD Entry get(Tile t)const{
+  if(weight&0x80000000u){if(weight&0x40000000u){bool ok=true;return make_entry(FBRoot{p,mod,alpha,V((weight>>29)&1)},t,ok);}return Entry(*reinterpret_cast<const ExceptionEntry*>((U(mod)<<32)|p));}
+  return {p,mod,0,weight,mod,alpha,1,1};
+ }
+};
+static_assert(sizeof(DeviceEntry)==16&&sizeof(ExceptionEntry)==28,"device entry ABI");
 struct Row { V first,step,count; };
-struct FBRoot { V p,mod,r,projective; }; // factor-base root (prime power modulus); uploaded once to the device
 struct Candidate { V pos; I a,b; };
 struct Side { U n,rem; U factors[MAXF]; V size,small,status; }; // 0 pending, 1 done, 2 reject, 3 unresolved, 4 overflow
 struct Result { Candidate c; Side s[2]; };
@@ -274,7 +303,17 @@ extern "C" __global__ void scan_add64(U* out,const U* off,V n){V i=blockIdx.x*bl
 // inside namespace gnfs in generated NVRTC source
 // Factor-base roots are resident on the device; each tile pulls them back to its
 // lattice here instead of on the host (the CPU loop dominated large tiles).
-extern "C" __global__ void make_entries(const FBRoot* rs,V n,Tile t,Entry* out,V* error){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=n)return;bool ok=true;out[i]=make_entry(rs[i],t,ok);if(!ok)atomicExch(error,1);}
+extern "C" __global__ void make_entries(const FBRoot* rs,V n,Tile t,DeviceEntry* out,ExceptionEntry* exceptions,V capacity,V* count,V* error){
+ V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=n)return;bool ok=true;Entry e=make_entry(rs[i],t,ok);
+ if(e.divisor==1&&e.step==e.mod)out[i]=DeviceEntry(e);
+ else{V k=atomicAdd(count,1u);if(k<capacity){exceptions[k]=ExceptionEntry(e);out[i]=DeviceEntry(e,exceptions+k,k);}else out[i]=DeviceEntry(rs[i],e.weight);}
+ if(!ok)atomicExch(error,1);
+}
+// Profile-only normal/exception ratio; no counters in the production kernel.
+extern "C" __global__ void entry_stats(const DeviceEntry* es,V n,V* normals){
+ V i=blockIdx.x*blockDim.x+threadIdx.x;bool normal=i<n&&!(es[i].weight&0x80000000u);
+ V mask=__ballot_sync(0xffffffffu,normal);if(!(threadIdx.x&31))atomicAdd(normals,V(__popc(mask)));
+}
 // Sieve walk. One thread owns one congruence over `chunk` consecutive rows.
 // For divisor==1 (almost all entries) the first hit of row y is (a*y+b) mod m,
 // updated by one addition per row; other entries use the exact row() pullback.
@@ -299,8 +338,8 @@ extern "C" __global__ void coarse_bits(V nw,const V* bits,V* coarse){V c=blockId
 __device__ inline V bit_rank(const V* bits,const V* rank,V pos,bool& hit){V w=bits[pos>>5],b=pos&31;hit=(w>>b)&1;return rank[pos>>5]+__popc(w&((1u<<b)-1));}
 __device__ inline void hit_emit(const HitOut& h,V j,V p){U z=hit_slot(h,j,1);if(h.mode==2)h.primes[off_at(h.off,h.wide,j)+z]=p;else if(h.mode==3){if(z<h.stride)h.primes[U(j)*h.stride+z]=p;else{V s=atomicAdd(h.state,1u);if(s<h.qcap){h.queue[2*U(s)]=j;h.queue[2*U(s)+1]=p;}}}}
 __device__ inline void hit_at(const HitOut& h,V pos,V p){V c=pos>>8;if(!((__ldg(h.coarse+(c>>5))>>(c&31))&1))return;bool hit;V j=bit_rank(h.bits,h.rank,pos,hit);if(hit)hit_emit(h,j,p);}
-extern "C" __global__ void walk(const Entry* es,V ne,Tile t,V chunk,U base,U count,V* score,HitOut h){
- U id=U(blockIdx.x)*blockDim.x+threadIdx.x;if(id>=count)return;id+=base;Entry e=es[id%ne];V y0=V(id/ne)*chunk;if(y0>=t.h)return;V y1=t.h-y0<chunk?t.h:y0+chunk;
+extern "C" __global__ void walk(const DeviceEntry* es,V ne,Tile t,V chunk,U base,U count,V* score,HitOut h){
+ U id=U(blockIdx.x)*blockDim.x+threadIdx.x;if(id>=count)return;id+=base;Entry e=es[id%ne].get(t);V y0=V(id/ne)*chunk;if(y0>=t.h)return;V y1=t.h-y0<chunk?t.h:y0+chunk;
  auto act=[&](V pos){if(!h.mode)atomicAdd(score+pos,e.weight);else hit_at(h,pos,e.p);};
  if(e.divisor==1&&e.step==e.mod){U m=e.step,a=mul(e.slope,e.rowcoef,m);Row r=row(e,t,y0);U x=r.first;for(V y=y0;y<y1;y++){for(U xx=x;xx<t.w;xx+=m)act(y*t.w+V(xx));x+=a;if(x>=m)x-=m;}return;}
  for(V y=y0;y<y1;y++){Row r=row(e,t,y);for(V k=0;k<r.count;k++)act(y*t.w+r.first+k*r.step);}
@@ -310,8 +349,8 @@ extern "C" __global__ void walk(const Entry* es,V ne,Tile t,V chunk,U base,U cou
 // Thread id = chunk*ne + entry: chunk 0 runs FK for eligible entries; entries that are
 // not eligible (divisor > 1, unusual tile origin) walk rows [chunk*64, +64) exactly
 // as in walk, so no single thread ever owns a full-height row loop.
-extern "C" __global__ void walk_fk(const Entry* es,V ne,Tile t,U count,V* score,HitOut h){
- U id=U(blockIdx.x)*blockDim.x+threadIdx.x;if(id>=count)return;Entry e=es[id%ne];V chunk=V(id/ne);bool ok=fk_ok(e,t);if(ok&&chunk)return;
+extern "C" __global__ void walk_fk(const DeviceEntry* es,V ne,Tile t,U count,V* score,HitOut h){
+ U id=U(blockIdx.x)*blockDim.x+threadIdx.x;if(id>=count)return;Entry e=es[id%ne].get(t);V chunk=V(id/ne);bool ok=fk_ok(e,t);if(ok&&chunk)return;
  auto act=[&](V pos){if(!h.mode)atomicAdd(score+pos,e.weight);else hit_at(h,pos,e.p);};
  if(ok){I w=t.w,ht=t.h;FK f=fk_reduce(I(e.mod),I(mul(e.slope,e.rowcoef,e.mod)),w);I x=-t.lo,y=-t.j0;while(y<0)fk_next(f,w,x,y);while(y<ht){act(V(y)*t.w+V(x));fk_next(f,w,x,y);}return;}
  V y0=chunk*64;if(y0>=t.h)return;V y1=t.h-y0<64?t.h:y0+64;for(V y=y0;y<y1;y++){Row r=row(e,t,y);for(V k=0;k<r.count;k++)act(y*t.w+r.first+k*r.step);}
@@ -323,8 +362,8 @@ extern "C" __global__ void walk_fk(const Entry* es,V ne,Tile t,U count,V* score,
 // row_sieve then owns one row in shared memory: the dense congruences (mod < w) and
 // the row's bucket are accumulated with shared atomics and the row is added to global
 // memory once, coalesced.  Weights are < 2048 (64*ln(2^32) < 1420) and w <= 2^21.
-extern "C" __global__ void fk_scatter(const Entry* es,V ne,Tile t,U count,V* buckets,V* bcount,V cap,V* score){
- U id=U(blockIdx.x)*blockDim.x+threadIdx.x;if(id>=count)return;Entry e=es[id%ne];V chunk=V(id/ne);bool ok=fk_ok(e,t);if(ok&&chunk)return;
+extern "C" __global__ void fk_scatter(const DeviceEntry* es,V ne,Tile t,U count,V* buckets,V* bcount,V cap,V* score){
+ U id=U(blockIdx.x)*blockDim.x+threadIdx.x;if(id>=count)return;Entry e=es[id%ne].get(t);V chunk=V(id/ne);bool ok=fk_ok(e,t);if(ok&&chunk)return;
  auto act=[&](V y,V x){V k=atomicAdd(bcount+y,1u);if(k<cap)buckets[U(y)*cap+k]=(x<<11)|e.weight;else atomicAdd(score+U(y)*t.w+x,e.weight);};
  if(ok){I w=t.w,h=t.h;FK f=fk_reduce(I(e.mod),I(mul(e.slope,e.rowcoef,e.mod)),w);I x=-t.lo,y=-t.j0;while(y<0)fk_next(f,w,x,y);while(y<h){act(V(y),V(x));fk_next(f,w,x,y);}return;}
  V y0=chunk*64;if(y0>=t.h)return;V y1=t.h-y0<64?t.h:y0+64;for(V y=y0;y<y1;y++){Row r=row(e,t,y);for(V k=0;k<r.count;k++)atomicAdd(score+U(y)*t.w+r.first+k*r.step,e.weight);}
@@ -333,17 +372,17 @@ extern "C" __global__ void fk_scatter(const Entry* es,V ne,Tile t,U count,V* buc
 // moduli, many hits per row) are walked by a whole warp per entry. One block scores
 // the column segment [x0,x0+sw) of row y; key selects its bucket. Spilled records
 // of a full bucket are found by scanning the side's bounded spill pool.
-__device__ inline void row_scores(const Entry* es,const V* ranges,V nr,Tile t,V y,V x0,V sw,V key,const V* buckets,const V* bcount,V cap,const V* spill,V scap,const V* state,V* sh){
+__device__ inline void row_scores(const DeviceEntry* es,const V* ranges,V nr,Tile t,V y,V x0,V sw,V key,const V* buckets,const V* bcount,V cap,const V* spill,V scap,const V* state,V* sh){
  V tid=threadIdx.x,nt=blockDim.x,lane=tid&31,warp=tid>>5,nw=nt>>5;bool whole=sw==t.w;
  for(V x=tid;x<sw;x+=nt)sh[x]=0;__syncthreads();
  for(V g=0;g<nr;g++){V lo=ranges[3*g],hi=ranges[3*g+1];
-  if(ranges[3*g+2]){for(V i=lo+warp;i<hi;i+=nw){Entry e=es[i];Row r{};if(lane==0){r=row(e,t,y);if(!whole)r=row_segment(r,x0,x0+sw);}r.first=__shfl_sync(0xffffffffu,r.first,0);r.step=__shfl_sync(0xffffffffu,r.step,0);r.count=__shfl_sync(0xffffffffu,r.count,0);for(V k=lane;k<r.count;k+=32)atomicAdd(sh+r.first+k*r.step,e.weight);}}
-  else for(V i=lo+tid;i<hi;i+=nt){Entry e=es[i];Row r=row(e,t,y);if(!whole)r=row_segment(r,x0,x0+sw);for(V k=0;k<r.count;k++)atomicAdd(sh+r.first+k*r.step,e.weight);}}
+  if(ranges[3*g+2]){for(V i=lo+warp;i<hi;i+=nw){Entry e=es[i].get(t);Row r{};if(lane==0){r=row(e,t,y);if(!whole)r=row_segment(r,x0,x0+sw);}r.first=__shfl_sync(0xffffffffu,r.first,0);r.step=__shfl_sync(0xffffffffu,r.step,0);r.count=__shfl_sync(0xffffffffu,r.count,0);for(V k=lane;k<r.count;k+=32)atomicAdd(sh+r.first+k*r.step,e.weight);}}
+  else for(V i=lo+tid;i<hi;i+=nt){Entry e=es[i].get(t);Row r=row(e,t,y);if(!whole)r=row_segment(r,x0,x0+sw);for(V k=0;k<r.count;k++)atomicAdd(sh+r.first+k*r.step,e.weight);}}
  V c=bcount[key],n=c<cap?c:cap;const V* b=buckets+U(key)*cap;for(V k=tid;k<n;k+=nt){V v=b[k];atomicAdd(sh+(v>>11)-x0,v&2047u);}
  if(spill&&c>cap){V m=state[1]<scap?state[1]:scap;for(V k=tid;k<m;k+=nt)if(spill[2*U(k)]==key){V v=spill[2*U(k)+1];atomicAdd(sh+(v>>11)-x0,v&2047u);}}
  __syncthreads();
 }
-extern "C" __global__ void row_sieve(const Entry* es,const V* ranges,V nr,Tile t,const V* buckets,const V* bcount,V cap,V* score){
+extern "C" __global__ void row_sieve(const DeviceEntry* es,const V* ranges,V nr,Tile t,const V* buckets,const V* bcount,V cap,V* score){
  extern __shared__ V sh[];row_scores(es,ranges,nr,t,blockIdx.x,0,t.w,blockIdx.x,buckets,bcount,cap,nullptr,0,nullptr,sh);
  V* out=score+U(blockIdx.x)*t.w;for(V x=threadIdx.x;x<t.w;x+=blockDim.x)out[x]+=sh[x];
 }
@@ -366,12 +405,12 @@ __device__ inline void bucket_store(V key,V k,V n,V x,V step,V weight,V* buckets
 // share rows: one atomic per row and warp reserves slots for all hitting lanes.
 // kind 1: one thread per entry enumerates its FK hits; entries without an FK basis
 // join the rare list. kind 2: rows [64c,64c+64) of each rare entry.
-extern "C" __global__ void bucket_walk(const Entry* es,V ne,Tile t,U base,U count,int kind,const V* gate,V* buckets,V* bcount,V cap,V nseg,V shift,V* spill,V scap,V* rare,V rcap,V* nrare,V* state,V* hp,V* hs){
+extern "C" __global__ void bucket_walk(const DeviceEntry* es,V ne,Tile t,U base,U count,int kind,const V* gate,V* buckets,V* bcount,V cap,V nseg,V shift,V* spill,V scap,V* rare,V rcap,V* nrare,V* state,V* hp,V* hs){
  U id=U(blockIdx.x)*blockDim.x+threadIdx.x;if(id>=count)return;id+=base;V nch=(t.h+63)/64,entry,chunk;
  if(kind==0){U wi=id/32,ei=wi/nch*32+(id&31);if(ei>=ne)return;entry=V(ei);chunk=V(wi%nch);}
  else if(kind==1){if(id>=ne)return;entry=V(id);chunk=0;}
  else{U slot=id/nch;if(slot>=rcap||slot>=*nrare)return;entry=rare[slot];chunk=V(id%nch);}
- Entry e=es[entry];
+ Entry e=es[entry].get(t);
  auto put=[&](V y,V x){V pos=y*t.w+x;if(gate&&!((gate[pos>>5]>>(pos&31))&1))return;V key=y*nseg+(x>>shift);bucket_store(key,atomicAdd(bcount+key,1u),1,x,0,e.weight,buckets,cap,spill,scap,state,e.p,hp,hs);};
  if(kind==1){if(!fk_ok(e,t)){V r=atomicAdd(nrare,1u);if(r<rcap)rare[r]=entry;else atomicExch(state,1u);return;}
   FK f=fk_reduce(I(e.mod),I(mul(e.slope,e.rowcoef,e.mod)),t.w);I x=-t.lo,y=-t.j0;while(y<0)fk_next(f,t.w,x,y);while(y<I(t.h)){put(V(y),V(x));fk_next(f,t.w,x,y);}return;}
@@ -389,9 +428,9 @@ extern "C" __global__ void bucket_walk(const Entry* es,V ne,Tile t,U base,U coun
 }
 // Small moduli have thousands of hits per row. Share each congruence across a
 // warp so the p=2 thread does not serialize an entire half-row of atomic adds.
-extern "C" __global__ void walk_small(const Entry* es,V ne,Tile t,U base,U count,V* score){
+extern "C" __global__ void walk_small(const DeviceEntry* es,V ne,Tile t,U base,U count,V* score){
  U thread=U(blockIdx.x)*blockDim.x+threadIdx.x,warp=thread/32;if(warp>=count)return;
- V lane=threadIdx.x%32;U id=base+warp;Entry e=es[id%ne];V y=V(id/ne);Row r{};
+ V lane=threadIdx.x%32;U id=base+warp;Entry e=es[id%ne].get(t);V y=V(id/ne);Row r{};
  if(lane==0)r=row(e,t,y);
  r.first=__shfl_sync(0xffffffff,r.first,0);r.step=__shfl_sync(0xffffffff,r.step,0);r.count=__shfl_sync(0xffffffff,r.count,0);
  for(V k=lane;k<r.count;k+=32)atomicAdd(score+y*t.w+r.first+k*r.step,e.weight);
@@ -457,7 +496,7 @@ __device__ inline int norm_decision_d(const double* dc,V d,double a,double b,U a
 // only uncertain norms leave for the limb kernel. Side 0 emits proven/uncertain
 // positions; the high position bit records a proof, and the final kernel checks
 // primitive coordinates. Tile positions are <2^30, so bit 31 is always free.
-extern "C" __global__ void row_pre_mark(const Entry* es,const V* ranges,V nr,Tile t,V nseg,V shift,const V* buckets,const V* bcount,V bcap,const V* spill,V scap,const V* gate,V* state,const double* dc,const float* fc,V degree,V bias,U margin,int shift_f,int coeff_shift,V* positions,V* scores,V capacity,V* output_gate){
+extern "C" __global__ void row_pre_mark(const DeviceEntry* es,const V* ranges,V nr,Tile t,V nseg,V shift,const V* buckets,const V* bcount,V bcap,const V* spill,V scap,const V* gate,V* state,const double* dc,const float* fc,V degree,V bias,U margin,int shift_f,int coeff_shift,V* positions,V* scores,V capacity,V* output_gate){
  if(*state)return;extern __shared__ V sh[];V key=blockIdx.x,y=key/nseg,x0=(key-y*nseg)<<shift;U span=U(1)<<shift;V sw=U(t.w-x0)<span?t.w-x0:V(span);
  if(gate){bool active=false;for(V x=threadIdx.x;x<sw;x+=blockDim.x){V i=y*t.w+x0+x;active|=(gate[i>>5]>>(i&31))&1;}if(!__syncthreads_or(active))return;}
  row_scores(es,ranges,nr,t,y,x0,sw,key,buckets,bcount,bcap,spill,scap,state,sh);
@@ -528,8 +567,8 @@ extern "C" __global__ void dense_hits(V nc,const Candidate* cs,const V* roots,co
 // thread per prime). If the congruence cannot take a root of p (divisor > 1), p is
 // trial-divided once instead (M = 0 on its first root, M = 1 skips the others). At most
 // one root of p hits a coprime point, so each prime is emitted at most once.
-extern "C" __global__ void dense_prep(const Entry* es,const V* idx,const V* groups,V ng,Tile t,V* roots){V g=blockIdx.x*blockDim.x+threadIdx.x;if(g>=ng)return;bool all=true;
- for(V k=groups[g];k<groups[g+1];k++){Entry e=es[idx[k]];V* q=roots+4*U(k);q[0]=e.p;if(e.divisor!=1||e.step!=e.mod){all=false;continue;}q[1]=V(mul(e.slope,e.rowcoef,e.mod));q[2]=row(e,t,0).first;q[3]=V((U(1)<<32)/e.mod);}
+extern "C" __global__ void dense_prep(const DeviceEntry* es,const V* idx,const V* groups,V ng,Tile t,V* roots){V g=blockIdx.x*blockDim.x+threadIdx.x;if(g>=ng)return;bool all=true;
+ for(V k=groups[g];k<groups[g+1];k++){Entry e=es[idx[k]].get(t);V* q=roots+4*U(k);q[0]=e.p;if(e.divisor!=1||e.step!=e.mod){all=false;continue;}q[1]=V(mul(e.slope,e.rowcoef,e.mod));q[2]=row(e,t,0).first;q[3]=V((U(1)<<32)/e.mod);}
  if(!all)for(V k=groups[g];k<groups[g+1];k++){V* q=roots+4*U(k);q[1]=q[2]=0;q[3]=k==groups[g]?0:1;}}
 extern "C" __global__ void dense_rows(V nc,const Candidate* cs,V w,const V* roots,V nr,V L,const V* norms,int side,HitOut h){
  U i=(U(blockIdx.x)*blockDim.x+threadIdx.x)>>5;V lane=threadIdx.x&31;if(i>=nc)return;V pos=cs[i].pos,y=pos/w,x=pos-y*w;U local=0;const V* n=norms+(i*2+side)*L;V len=wlen(n,L);
@@ -552,7 +591,7 @@ extern "C" __global__ void slots_inplace(V nc,V stride,const void* off,int wide,
 // Queued pairs fill the rest of their candidate's range (fill is zeroed).
 extern "C" __global__ void queue_csr(V nq,V stride,const V* queue,V* fill,const void* off,int wide,V* primes){V s=blockIdx.x*blockDim.x+threadIdx.x;if(s>=nq)return;V j=queue[2*U(s)];V z=atomicAdd(fill+j,1u);primes[off_at(off,wide,j)+stride+z]=queue[2*U(s)+1];}
 // Profile only: lattice points a walk of es[0,ne) enumerates (its hits in the tile).
-extern "C" __global__ void entry_hits(const Entry* es,V ne,Tile t,U* total){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=ne)return;Entry e=es[i];U n=0;
+extern "C" __global__ void entry_hits(const DeviceEntry* es,V ne,Tile t,U* total){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=ne)return;Entry e=es[i].get(t);U n=0;
  if(e.divisor==1&&e.step==e.mod&&e.mod>=t.w)n=sparse_prefix(sparse_rows(e,t),t.h);else for(V y=0;y<t.h;y++)n+=row(e,t,y).count;atomicAdd((unsigned long long*)total,(unsigned long long)n);}
 // Side-0 resieve from its gated fused buckets: bucket_walk stored the prime of every
 // sparse side-0 hit at a side-1 survivor (a superset of the candidates) beside its

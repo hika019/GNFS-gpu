@@ -320,6 +320,19 @@ py_test(
 )
 
 py_test(
+    name = "entry_gpu",
+    srcs = ["tests/entry_gpu.py"],
+    main = "tests/entry_gpu.py",
+    deps = ["@rules_python//python/runfiles"],
+    args = ["$(rlocationpath :gnfs_native)"],
+    data = [":gnfs_native"],
+    tags = ["manual", "requires-gpu", "no-remote-exec", "no-cache"],
+    size = "large",
+    timeout = "long",
+    python_version = "3.12",
+)
+
+py_test(
     name = "gpu_e2e",
     srcs = ["tests/run.py"],
     main = "tests/run.py",
