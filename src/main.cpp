@@ -111,13 +111,25 @@ static Big fromlimbs(const V* a,V L){Big x=0;for(V i=L;i--;){x<<=32;x+=a[i];}ret
 static Big side_bound(Options,int);
 struct Layout{WideSpec spec;std::vector<V> co,sg,bound;};
 static Layout layout(const Polynomial& f,Tile t,Options o){Big b0=side_bound(o,0),b1=side_bound(o,1),bound=std::max(b0,b1);Big M=1;for(V pos:{V(0),t.w-1,(t.h-1)*t.w,t.w*t.h-1}){auto c=point(t,pos);M=std::max(M,Big(mag(c.a)));M=std::max(M,Big(mag(c.b)));}Big sum=0;for(auto& x:f.c)sum+=ab(x);Big normbound=std::max(Big(sum*power(M,f.degree())),Big((ab(f.g1)+ab(f.g0))*M));U L=(std::max(bits(normbound),bits(bound))+31)/32;if(L>UINT32_MAX/2)throw std::runtime_error("limb index representation exhausted");Layout l{{V(L),f.degree()},{},{},{}};P co{f.g0,f.g1};co.insert(co.end(),f.c.begin(),f.c.end());for(auto& x:co){auto a=limbs(x,V(L));l.co.insert(l.co.end(),a.begin(),a.end());l.sg.push_back(x<0);}l.bound=limbs(b0,V(L));auto b=limbs(b1,V(L));l.bound.insert(l.bound.end(),b.begin(),b.end());return l;}
-// Independently enumerate the congruence rows, indexing only selected candidates.
+// Independently enumerate the congruence rows; selected candidates are in pos order.
 using HitLists=std::array<std::vector<std::vector<V>>,2>;
+static constexpr V cpu_reference_points=1u<<18;
 static HitLists collect_hits(Tile t,const std::array<std::vector<Entry>,2>& es,const std::vector<Candidate>& cs){
- HitLists hits;if(cs.empty())return hits;std::vector<V> rank(size_t(t.w)*t.h,UINT32_MAX);for(size_t i=0;i<cs.size();i++){if(cs[i].pos>=rank.size()||rank[cs[i].pos]!=UINT32_MAX)throw std::logic_error("invalid candidate rank");rank[cs[i].pos]=V(i);}
- for(int side=0;side<2;side++){hits[side].resize(cs.size());for(auto e:es[side])for(V y=0;y<t.h;y++){auto r=row(e,t,y);for(V k=0;k<r.count;k++){V j=rank[y*t.w+r.first+k*r.step];if(j!=UINT32_MAX)hits[side][j].push_back(e.p);}}}return hits;
+ HitLists hits;if(cs.empty())return hits;U points=U(t.w)*t.h;
+ for(size_t i=0;i<cs.size();i++)if(cs[i].pos>=points||(i&&cs[i-1].pos>=cs[i].pos))throw std::logic_error("invalid candidate rank");
+ for(auto& side:hits)side.resize(cs.size());
+ std::vector<V> rank(size_t(std::min<U>(points,cpu_reference_points)),UINT32_MAX);size_t next=0;
+ for(U begin=0;begin<points;begin+=rank.size()){
+  U end=std::min<U>(points,begin+rank.size());std::fill(rank.begin(),rank.end(),UINT32_MAX);
+  size_t first=next;while(next<cs.size()&&cs[next].pos<end){rank[cs[next].pos-begin]=V(next);++next;}if(first==next)continue;
+  for(int side=0;side<2;side++)for(auto e:es[side])for(U y=begin/t.w;y<=(end-1)/t.w;y++){
+   auto r=row(e,t,V(y));U base=y*t.w+r.first;if(!r.count)continue;
+   U k=base<begin?(begin-base+r.step-1)/r.step:0;
+   for(;k<r.count&&base+k*r.step<end;k++){V j=rank[size_t(base+k*r.step-begin)];if(j!=UINT32_MAX)hits[side][j].push_back(e.p);}
+  }
+ }return hits;
 }
-static WideBatch cpu_wide(Tile t,const std::array<std::vector<Entry>,2>& es,Options o,const Layout& l){
+static WideBatch cpu_wide_chunk(Tile t,const std::array<std::vector<Entry>,2>& es,Options o,const Layout& l){
  WideBatch out;out.points=U(t.w)*t.h;V L=l.spec.limbs;
  std::array<std::vector<U>,2> score{std::vector<U>(out.points),std::vector<U>(out.points)};
  for(int s=0;s<2;s++)for(auto e:es[s])for(V y=0;y<t.h;y++){auto r=row(e,t,y);for(V k=0;k<r.count;k++)score[s][y*t.w+r.first+k*r.step]+=e.weight;}
@@ -133,6 +145,24 @@ static WideBatch cpu_wide(Tile t,const std::array<std::vector<Entry>,2>& es,Opti
  if(tile_q(t)>UINT32_MAX)while(!wrem64(r+L,tile_q(t),L))wdiv64(r+L,tile_q(t),L);
  if(wcmp(r,l.bound.data(),L)>0||wcmp(r+L,l.bound.data()+L,L)>0){out.rejected++;continue;}out.candidates.push_back(cs[i]);out.residuals.insert(out.residuals.end(),r,r+2*L);}
  return out;
+}
+// Bound temporary scores, norms and hit lists independently of logical tile size.
+// Only the returned candidates/residuals grow with the selected output. Preserve
+// original positions, so downstream finite-budget seeds and shard order are unchanged.
+static WideBatch cpu_wide(Tile t,const std::array<std::vector<Entry>,2>& es,Options o,const Layout& l){
+ WideBatch out;out.points=U(t.w)*t.h;
+ if(out.points<=cpu_reference_points)return cpu_wide_chunk(t,es,o,l);
+ auto visit=[&](auto&& self,Tile part,V offset)->void{
+  if(U(part.w)*part.h>cpu_reference_points){Tile left=part,right=part;V delta;
+   if(part.h>1){left.h=part.h/2;right.h-=left.h;right.j0+=left.h;delta=left.h*part.w;}
+   else{left.w=part.w/2;right.w-=left.w;right.lo+=left.w;delta=left.w;}
+   self(self,left,offset);self(self,right,offset+delta);return;
+  }
+  auto chunk=cpu_wide_chunk(part,es,o,l);out.rejected+=chunk.rejected;
+  for(auto c:chunk.candidates){c.pos+=offset;out.candidates.push_back(c);}
+  out.residuals.insert(out.residuals.end(),chunk.residuals.begin(),chunk.residuals.end());
+ };
+ visit(visit,t,0);return out;
 }
 // Audit scratch is bounded by points, including CPU scores, norms, hit lists and
 // ranks. Compare each reference chunk directly with the GPU CSR; do not expand
@@ -222,14 +252,15 @@ static bool exact_cofactor(Big r,const Options& o,U seed,V& count){
   todo.push_back(d);todo.push_back(x/d);}
  return true;}
 static std::vector<V> exact_relations(const Polynomial& f,Tile t,U q,const std::vector<V>& primes,const Options& o){
- V n=t.w*t.h;std::vector<char> good(n);Big bound=cofactor_bound(o);unsigned T=std::max(1u,std::thread::hardware_concurrency());
- auto work=[&](unsigned id){for(V i=id;i<n;i+=T){auto c=point(t,i);if(c.b==0||gcd(mag(c.a),mag(c.b))!=1)continue;bool ok=true;
+ V n=t.w*t.h;size_t words=(size_t(n)+63)/64;std::vector<U> good(words);unsigned T=unsigned(std::min<size_t>(words,std::max(1u,std::thread::hardware_concurrency())));
+ // A word belongs to one worker, so independent point decisions need no atomics.
+ auto work=[&](unsigned id){for(size_t word=id;word<words;word+=T)for(U bit=0;bit<64&&U(word)*64+bit<n;bit++){V i=V(U(word)*64+bit);auto c=point(t,i);if(c.b==0||gcd(mag(c.a),mag(c.b))!=1)continue;bool ok=true;
   for(int s=0;s<2&&ok;s++){Big x=ab(norm(f,c,s));if(x==0){ok=false;break;}V L=std::max<V>(1,V((bits(x)+31)/32));auto a=limbs(x,L);
    auto strip=[&](V p){while(wrem(a.data(),p,L)==0)wdiv(a.data(),p,L);};for(V p:primes)strip(p);if(s==1&&q>1){while(!wrem64(a.data(),q,L))wdiv64(a.data(),q,L);}
    Big r=fromlimbs(a.data(),L);V count=0;if(r>side_bound(o,s)||!exact_cofactor(r,side_options(o,s),U(i)*2+s+1,count))ok=false;}
-  good[i]=ok;}};
+  if(ok)good[word]|=U(1)<<bit;}};
  std::vector<std::thread> pool;for(unsigned id=0;id<T;id++)pool.emplace_back(work,id);for(auto& th:pool)th.join();
- std::vector<V> out;for(V i=0;i<n;i++)if(good[i])out.push_back(i);return out;}
+ std::vector<V> out;for(V i=0;i<n;i++)if((good[i/64]>>(i%64))&1)out.push_back(i);return out;}
 // Append-only local journal. One complete newline-terminated record per tile;
 // an interrupted final record is discarded on resume. No claim of fsync/power-loss durability.
 struct Journal {

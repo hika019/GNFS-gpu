@@ -1306,3 +1306,19 @@ ARTIFACTS: validation/step5d/README.md, measurements.json, ncu CSVs, measure.py,
 - Final bazel test: //:unit //:wide_unit //:advanced_unit //:cpu_e2e //:nvrtc_smoke //:inflight_gpu //:fused_gpu
   --test_output=errors --local_test_jobs=1: 7 PASS (4 cached); elapsed 185.687 s.
   Fresh inflight_gpu 104.9 s (45 audit conditions), fused_gpu 50.9 s, nvrtc_smoke 23.0 s.
+
+2026-12-03 JST: #20 bounded CPU reference scratch (base 81a90fe)
+- 64-bit CPU scores use <=262144-point subtiles (<=4 MiB), hit rank <=1 MiB.
+  Original logical positions/order/seeds retained, including one-row horizontal splits.
+  Exact audit good flags use a bitset; each word is owned by one worker (no atomic/racy bit updates).
+- Original dense oracle vs final binary, 6 identical domains x 3 interleaved old/new runs:
+  all 36 runs agree on ordered factor certificates and candidate/reject/verified/exact counters.
+  262145x1: 9507 verified; process peak median 57651200 -> 38572032 B.
+  4096x2049: 124198 verified; peak 676048896 -> 658264064 B; wall median 7.800 -> 4.768 s.
+  RSA129 16384x1024 B=3000 (zero candidates): peak 274608128 -> 10366976 B; wall 2.190 -> 1.387 s.
+  These are CPU reference diagnostics, not GPU collection throughput measurements.
+- CPU16 + NVRTC: 17 fresh tests PASS, including 4 original-oracle boundary snapshots in advanced_cpu.
+  entry_gpu PASS; final advanced_gpu PASS (52.1 s, CUBIN cache enabled, test-result cache disabled).
+- Reproduction, full commands, binary hashes, raw measurements and limits: validation/issue20/.
+  Candidate/residual outputs and finish hit lists still grow with output count; CSR/streaming remains open.
+  #20 is partial and is not closed. Linux RAM and full-large-tile exact audit were not run.

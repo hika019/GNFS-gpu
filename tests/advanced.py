@@ -1,5 +1,5 @@
 """CADO polynomial pair, exact raw certificates, resumable shard and sparse GPU path."""
-import argparse, subprocess, tempfile, math, re, os, random
+import argparse, subprocess, tempfile, math, re, os, random, hashlib
 from collections import Counter
 from pathlib import Path
 p=argparse.ArgumentParser();p.add_argument('binary');p.add_argument('--cpu',action='store_true');args=p.parse_args()
@@ -181,4 +181,25 @@ with tempfile.TemporaryDirectory() as temp:
         d=temp/('loss-'+'-'.join(map(str,extra)));run(N,*cfg,'--relation-dir',d/'exact',env=env);run(N,*cfg,'--relation-dir',d/'geo',env=geo)
         E,G=set(keys(d/'exact')),set(keys(d/'geo'));assert G<E,(len(G),len(E))
         print(f'heuristic loss with {" ".join(map(str,extra))}: exact {len(E)} distinct, heuristic {len(G)}, exact recovers {len(E-G)}')
+    if args.cpu:
+        # Snapshots from the original dense 64-bit CPU oracle (98fad00).
+        # Cover vertical and horizontal chunk boundaries, translated special-q,
+        # and a non-word-aligned exact-audit bitset; keep certificate order too.
+        fixtures = [
+            ('band-tail', 1024, 513, [], 'b4714c0f0fc645eafb0711422512ed829bdebce29d867229bbdac3d448a4cc2f'),
+            ('row-split', 262145, 1, ['--all'], 'f341082b0cab3318002e2ea0523fdc59bc652a880dbecbd545f2e8c934ababc6'),
+            ('exact-tail', 65, 3, ['--all', '--exact-audit'], 'f3fb861f29dac4932ecf658bac89225e2e126df51c81e55978e44dc08e296466'),
+            ('special-q', 1024, 257, ['--q-min', '3001', '--q-max', '3100'], '1f9f6b9a58c68acf4354dc36b9878e6ec08cd39d47912477c7099e7db18f6823'),
+        ]
+        for name, width, height, extra, expected in fixtures:
+            folder=temp/('reference-'+name)
+            result=run(1000000016000000063, '--B', 3000, '--lp', 60000, '--width', width,
+                '--height', height, '--tiles', 1, '--sieve-only', '--relation-dir', folder, *extra,
+                env=dict(os.environ, GNFS_GEOMETRIC_DEDUP='0'))
+            shard=(folder/'tile-0.rels').read_text()
+            records='\n'.join(s for s in shard.splitlines() if not s.startswith('# Total '))
+            assert hashlib.sha256(records.encode()).hexdigest()==expected, name
+            if name=='exact-tail':
+                assert 'exact_audit total exact=79 backend=79 both=79 missed_by_sieve=0 missed_by_cofactor=0' in result.stderr
+        print('bounded CPU reference: original dense oracle certificates match all boundary fixtures')
 print('advanced integration tests OK')

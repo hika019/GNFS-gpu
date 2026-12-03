@@ -59,7 +59,7 @@
 | 17 | 補因子・証明書の圧縮 | 未解決 | — |
 | 18 | bitmap rank・candidate表現 | 未解決 | `sizeof(Candidate)==24` |
 | 19 | FB生成のRAMピーク | 未解決 | `main.cpp:100` partsが関数終了まで残る |
-| 20 | CPU参照・auditのメモリ | 未解決 | `cpu_wide` が全点64bit score 2本 |
+| 20 | CPU参照・auditのメモリ | 部分的（CPU score/rankを262,144点単位へ、exact goodをbitsetへ。hit出力のCSR化・streamingは未実施） | `validation/issue20/README.md` |
 | 21 | importメタデータの外部記憶 | 移行期のみ。**統合→#33/#38** | Python経路は将来置換 |
 | 22 | native後段の疎行列・平方根 | **判断待ち（#42）**。#42でMsieve採用なら `filter.hpp` は小規模オラクル扱いになり、P0の根拠が弱まる | `Rel.odd` が文字列キー |
 | 24–28 | 段階別データフロー等の設計 | 判断待ち（#41・#44が先行ゲート） | — |
