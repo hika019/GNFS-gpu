@@ -65,4 +65,5 @@ bazel test //:entry_gpu --test_output=errors --nocache_test_results --local_test
 GPU検証には既存のprime power・projective・例外Entry・複数stream・chunk境界と、CPU/GPU候補・残余・hit証明書の独立比較を含む。
 `entry_gpu`は成功。最終コードの`advanced_gpu`もcacheなしテスト実行で成功（52.1秒、NVRTC CUBIN cache使用）。
 cache指定前の`advanced_gpu`は、子プロセスごとに同じdevice programを再コンパイルしていたため中断し、再実行した。
-Linux実機でのRAM測定、大タイル全域でのexact audit、全返り値のbounded-memory化は未実施。
+Linux実機でのRAM測定は未実施だが、所有者の指示によりLinux環境での計測はClose条件に含めない。
+大タイル全域でのexact audit、全返り値のbounded-memory化は未実施。#20をOpenとする理由にLinux未計測は含めない。
