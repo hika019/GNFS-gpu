@@ -1,0 +1,240 @@
+{
+  "ab": {
+    "s3": {
+      "old": {
+        "wall_seconds": {
+          "median": 7.12408,
+          "min": 7.07237,
+          "max": 7.24484
+        },
+        "process_wall_seconds": {
+          "median": 8.308434499980649,
+          "min": 8.23989480000455,
+          "max": 8.436881600006018
+        },
+        "gpu_memory_requested_peak": {
+          "median": 603164708,
+          "min": 588798288,
+          "max": 643364236
+        },
+        "gpu_memory_reserved_peak": {
+          "median": 1252663808,
+          "min": 1252651520,
+          "max": 1252667904
+        }
+      },
+      "new": {
+        "wall_seconds": {
+          "median": 7.18919,
+          "min": 7.10037,
+          "max": 7.39339
+        },
+        "process_wall_seconds": {
+          "median": 8.39996089998749,
+          "min": 8.310598300013226,
+          "max": 8.615837200020906
+        },
+        "gpu_memory_requested_peak": {
+          "median": 680707780,
+          "min": 587295356,
+          "max": 695706116
+        },
+        "gpu_memory_reserved_peak": {
+          "median": 1252649984,
+          "min": 1252625408,
+          "max": 1252666368
+        }
+      }
+    },
+    "16k": {
+      "old": {
+        "wall_seconds": {
+          "median": 5.12034,
+          "min": 5.11954,
+          "max": 5.15527
+        },
+        "process_wall_seconds": {
+          "median": 6.270794700016268,
+          "min": 6.256711900001392,
+          "max": 6.32876719997148
+        },
+        "gpu_memory_requested_peak": {
+          "median": 2686080172,
+          "min": 2672784504,
+          "max": 2699375840
+        },
+        "gpu_memory_reserved_peak": {
+          "median": 4551047936,
+          "min": 4551040000,
+          "max": 4551048192
+        }
+      },
+      "new": {
+        "wall_seconds": {
+          "median": 5.09973,
+          "min": 5.06494,
+          "max": 5.10129
+        },
+        "process_wall_seconds": {
+          "median": 6.237701800011564,
+          "min": 6.171723999985261,
+          "max": 6.243057100014994
+        },
+        "gpu_memory_requested_peak": {
+          "median": 2672784384,
+          "min": 2659488836,
+          "max": 2686080172
+        },
+        "gpu_memory_reserved_peak": {
+          "median": 4550982656,
+          "min": 4534220800,
+          "max": 4551031808
+        }
+      }
+    }
+  },
+  "events": {
+    "s3": {
+      "old": {
+        "wall_seconds": {
+          "median": 0.694974,
+          "min": 0.694974,
+          "max": 0.694974
+        },
+        "process_wall_seconds": {
+          "median": 1.8842934000131208,
+          "min": 1.8842934000131208,
+          "max": 1.8842934000131208
+        },
+        "gpu_memory_requested_peak": {
+          "median": 149826740,
+          "min": 149826740,
+          "max": 149826740
+        },
+        "gpu_memory_reserved_peak": {
+          "median": 222683392,
+          "min": 222683392,
+          "max": 222683392
+        },
+        "all_scan_ms": 29.04294401
+      },
+      "new": {
+        "wall_seconds": {
+          "median": 0.697514,
+          "min": 0.697514,
+          "max": 0.697514
+        },
+        "process_wall_seconds": {
+          "median": 1.8421995000098832,
+          "min": 1.8421995000098832,
+          "max": 1.8421995000098832
+        },
+        "gpu_memory_requested_peak": {
+          "median": 149826740,
+          "min": 149826740,
+          "max": 149826740
+        },
+        "gpu_memory_reserved_peak": {
+          "median": 222683136,
+          "min": 222683136,
+          "max": 222683136
+        },
+        "all_scan_ms": 25.92483204
+      }
+    },
+    "16k": {
+      "old": {
+        "wall_seconds": {
+          "median": 1.33225,
+          "min": 1.33225,
+          "max": 1.33225
+        },
+        "process_wall_seconds": {
+          "median": 2.501321200019447,
+          "min": 2.501321200019447,
+          "max": 2.501321200019447
+        },
+        "gpu_memory_requested_peak": {
+          "median": 465280100,
+          "min": 465280100,
+          "max": 465280100
+        },
+        "gpu_memory_reserved_peak": {
+          "median": 772356096,
+          "min": 772356096,
+          "max": 772356096
+        },
+        "all_scan_ms": 34.01126397
+      },
+      "new": {
+        "wall_seconds": {
+          "median": 1.23134,
+          "min": 1.23134,
+          "max": 1.23134
+        },
+        "process_wall_seconds": {
+          "median": 2.363322999997763,
+          "min": 2.363322999997763,
+          "max": 2.363322999997763
+        },
+        "gpu_memory_requested_peak": {
+          "median": 465280100,
+          "min": 465280100,
+          "max": 465280100
+        },
+        "gpu_memory_reserved_peak": {
+          "median": 772356096,
+          "min": 772356096,
+          "max": 772356096
+        },
+        "all_scan_ms": 28.152736072
+      }
+    }
+  },
+  "ncu": {
+    "old": {
+      "bitmap_scan": {
+        "launches": 6,
+        "time_ns": 34688.0,
+        "dram_read_bytes": 13792256.0,
+        "dram_write_bytes": 3382400.0,
+        "l2_hit_pct_range": [
+          50.66,
+          93.36
+        ]
+      },
+      "bit_rank_consumers": {
+        "launches": 3,
+        "time_ns": 570048.0,
+        "dram_read_bytes": 16110464.0,
+        "dram_write_bytes": 128.0,
+        "l2_hit_pct_range": [
+          96.29,
+          98.21
+        ]
+      }
+    },
+    "new": {
+      "bitmap_scan": {
+        "launches": 5,
+        "time_ns": 25600.0,
+        "dram_read_bytes": 9233280.0,
+        "dram_write_bytes": 1152.0,
+        "l2_hit_pct_range": [
+          50.6,
+          92.49
+        ]
+      },
+      "bit_rank_consumers": {
+        "launches": 3,
+        "time_ns": 566336.0,
+        "dram_read_bytes": 17042560.0,
+        "dram_write_bytes": 256.0,
+        "l2_hit_pct_range": [
+          94.46,
+          98.24
+        ]
+      }
+    }
+  }
+}

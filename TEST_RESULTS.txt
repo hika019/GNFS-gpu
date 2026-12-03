@@ -1323,3 +1323,21 @@ ARTIFACTS: validation/step5d/README.md, measurements.json, ncu CSVs, measure.py,
   Candidate/residual outputs and finish hit lists still grow with output count; CSR/streaming remains open.
   #20 meets its stated acceptance criteria and will close on PR #62 merge. CSR/streaming are further implementation proposals, not additional Close gates.
   Linux measurements are excluded from Close criteria by owner instruction. Linux RAM and full-large-tile exact audit were not run.
+
+2026-12-03 JST: #18 bitmap prefix fusion after PR62/master 1075781
+- Direct bitmap popcount + block exclusive scan removes the word-count temporary; total count is a separate scalar.
+  Rank has exactly nw words, avoiding sentinel-driven pool doubling (16K rank body 16 MiB vs old rank+wc 64 MiB).
+- bitmap_gpu: 36 cases PASS, including word/block/recursive/tail boundaries, zero/one/random,
+  independent point/rank/list checks and guards. Maximum logical tile 4294967295 points tested with
+  actual GPU bitmap/rank allocations; max output list is sampled, smaller lists checked exhaustively.
+- Interleaved full-domain old/new x3: S3 1760 tiles and 16K 440 tiles, all ordered certificates agree.
+  Native medians S3 7.12408 -> 7.18919 s; 16K 5.12034 -> 5.09973 s. No E2E speedup claim.
+  Reserved peak medians S3 1252663808 -> 1252649984 B; 16K 4551047936 -> 4550982656 B.
+  No meaningful whole-program reserved peak reduction; requested peak varies with stream overlap.
+- Separate Nsight S3 1-tile replay: bitmap prefix 6 -> 5 launches, 34.688 -> 25.600 us;
+  bit_rank consumer kernels 570.048 -> 566.336 us. L2 hit ranges and raw metrics saved.
+- Fresh GPU suite: bitmap_gpu/advanced_gpu/fused_gpu/gpu128_unit 4 PASS (0.7/31.5/46.9/0.5 s).
+  CPU16 + NVRTC 17 PASS (5 valid test-cache hits); nvrtc_smoke also passed fresh for this source.
+- Proofs, manifests, reproduction, raw JSON/CSV, binary hashes and limitations: validation/issue18/.
+  #18's stated acceptance criteria met; two-level rank and Candidate ABI compression remain optional proposals.
+  Linux measurement is excluded from Close criteria. #20 is Closed after PR62 merge.

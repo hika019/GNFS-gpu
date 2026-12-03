@@ -1,0 +1,41 @@
+Executing tests from //:bitmap_gpu
+-----------------------------------------------------------------------------
+[2026-12-03 12:07:24.023+00:00] nvrtc cache=hit compile_seconds=0 setup_seconds=0.003775
+[2026-12-03 12:07:24.159+00:00] nvrtc cache=hit compile_seconds=0 setup_seconds=0.0032857
+empty bitmap count and guards OK
+empty bitmap count and guards OK
+empty bitmap count and guards OK
+points=1 pattern=0 selected=0 rank, point, order and guards OK
+points=1 pattern=1 selected=1 rank, point, order and guards OK
+points=1 pattern=2 selected=0 rank, point, order and guards OK
+points=31 pattern=0 selected=0 rank, point, order and guards OK
+points=31 pattern=1 selected=31 rank, point, order and guards OK
+points=31 pattern=2 selected=15 rank, point, order and guards OK
+points=32 pattern=0 selected=0 rank, point, order and guards OK
+points=32 pattern=1 selected=32 rank, point, order and guards OK
+points=32 pattern=2 selected=16 rank, point, order and guards OK
+points=33 pattern=0 selected=0 rank, point, order and guards OK
+points=33 pattern=1 selected=33 rank, point, order and guards OK
+points=33 pattern=2 selected=16 rank, point, order and guards OK
+points=4063 pattern=0 selected=0 rank, point, order and guards OK
+points=4063 pattern=1 selected=4063 rank, point, order and guards OK
+points=4063 pattern=2 selected=2074 rank, point, order and guards OK
+points=4096 pattern=0 selected=0 rank, point, order and guards OK
+points=4096 pattern=1 selected=4096 rank, point, order and guards OK
+points=4096 pattern=2 selected=2092 rank, point, order and guards OK
+points=4097 pattern=0 selected=0 rank, point, order and guards OK
+points=4097 pattern=1 selected=4097 rank, point, order and guards OK
+points=4097 pattern=2 selected=2092 rank, point, order and guards OK
+points=524287 pattern=0 selected=0 rank, point, order and guards OK
+points=524287 pattern=1 selected=524287 rank, point, order and guards OK
+points=524287 pattern=2 selected=263037 rank, point, order and guards OK
+points=524288 pattern=0 selected=0 rank, point, order and guards OK
+points=524288 pattern=1 selected=524288 rank, point, order and guards OK
+points=524288 pattern=2 selected=263037 rank, point, order and guards OK
+points=524289 pattern=0 selected=0 rank, point, order and guards OK
+points=524289 pattern=1 selected=524289 rank, point, order and guards OK
+points=524289 pattern=2 selected=263037 rank, point, order and guards OK
+points=4294967295 pattern=0 selected=0 rank, point, order and guards OK
+points=4294967295 pattern=1 selected=4294967295 rank, point, order and guards OK
+points=4294967295 pattern=2 selected=2147483647 rank, point, order and guards OK
+bitmap scan boundaries through maximum logical tile OK

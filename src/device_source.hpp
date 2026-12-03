@@ -288,15 +288,17 @@ HD inline bool wnorm(V* out,V* neg,V* temp,const V* co,const V* signs,V degree,V
 
 struct WideSpec { V limbs, degree; };
 // Exclusive scan: each block scans its own 128 elements, then host recursively scans block totals.
-template<class T> __device__ void scan_block(const T* in,T* out,T* totals,V n,T* a){
+template<class T,bool Bits=false> __device__ void scan_block(const T* in,T* out,T* totals,V n,T* a){
  V lane=threadIdx.x,i=blockIdx.x*blockDim.x+lane;
- a[lane]=i<n?in[i]:0;__syncthreads();
+ a[lane]=i<n?(Bits?T(__popc(V(in[i]))):in[i]):0;__syncthreads();
  for(V step=1;step<blockDim.x;step*=2){V k=(lane+1)*2*step-1;if(k<blockDim.x)a[k]+=a[k-step];__syncthreads();}
  if(lane==0){totals[blockIdx.x]=a[blockDim.x-1];a[blockDim.x-1]=0;}__syncthreads();
  for(V step=blockDim.x/2;step;step/=2){V k=(lane+1)*2*step-1;if(k<blockDim.x){T x=a[k-step];a[k-step]=a[k];a[k]+=x;}__syncthreads();}
  if(i<n)out[i]=a[lane];
 }
 extern "C" __global__ void scan_block32(const V* in,V* out,V* totals,V n){__shared__ V a[128];scan_block(in,out,totals,n,a);}
+// Read bitmap words directly: no tile-sized popcount temporary or sentinel.
+extern "C" __global__ void bit_scan_block(const V* bits,V* rank,V* totals,V nw){__shared__ V a[128];scan_block<V,true>(bits,rank,totals,nw,a);}
 extern "C" __global__ void scan_block64(const U* in,U* out,U* totals,V n){__shared__ U a[128];scan_block(in,out,totals,n,a);}
 extern "C" __global__ void scan_add32(V* out,const V* off,V n){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n)out[i]+=off[blockIdx.x];}
 extern "C" __global__ void scan_add64(U* out,const U* off,V n){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n)out[i]+=off[blockIdx.x];}
@@ -539,6 +541,8 @@ extern "C" __global__ void wide_mark_list(const V* list,V m,Tile t,WideSpec sp,c
 // row-major order.  Only n/32 words are scanned instead of one 32-bit flag per point.
 extern "C" __global__ void bit_counts(V nw,const V* bits,V* counts){V k=blockIdx.x*blockDim.x+threadIdx.x;if(k<nw)counts[k]=__popc(bits[k]);else if(k==nw)counts[k]=0;}
 extern "C" __global__ void bits_list(V nw,const V* bits,const V* rank,V* pos){V k=blockIdx.x*blockDim.x+threadIdx.x;if(k>=nw)return;V b=bits[k],o=rank[k];while(b){pos[o++]=k*32+V(__ffs(b)-1);b&=b-1;}}
+// Exercise production bit_rank and point reconstruction independently of sieving.
+extern "C" __global__ void bitmap_rank_probe(V nc,Tile t,const V* positions,const V* bits,const V* rank,V* ranks,V* present,Candidate* coords){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc)return;bool found;ranks[i]=bit_rank(bits,rank,positions[i],found);present[i]=found;coords[i]=point(t,positions[i]);}
 extern "C" __global__ void wide_pack(V nc,Tile t,WideSpec sp,const V* co,const V* signs,const V* pos,Candidate* cs,V* residuals,V* error){V k=blockIdx.x*blockDim.x+threadIdx.x;if(k>=nc)return;V L=sp.limbs;Candidate c=point(t,pos[k]);cs[k]=c;V* r=residuals+U(k)*2*L;V neg[WMAX],tmp[WMAX];
  if(!wnorm(r,neg,tmp,co,signs,1,L,c.a,c.b)||!wnorm(r+L,neg,tmp,co+U(2)*L,signs+2,sp.degree,L,c.a,c.b))atomicExch(error,1);}
 // Barrett reduction by a 32-bit p with m=floor((2^64-1)/p): the estimate q is at most
