@@ -158,6 +158,15 @@ cc_test(
     timeout = "long",
 )
 
+cc_test(
+    name = "bitmap_gpu",
+    srcs = ["tests/bitmap_gpu.cpp"],
+    copts = ["-std=c++17", "-UNDEBUG"],
+    deps = [":gpu_kernels"],
+    tags = ["manual", "requires-gpu", "no-remote-exec", "no-cache"],
+    timeout = "long",
+)
+
 py_test(
     name = "native_wide_e2e",
     srcs = ["tests/native_wide.py"],

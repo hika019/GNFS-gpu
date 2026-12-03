@@ -57,6 +57,8 @@ struct Library{
 // Compile the real GNFS device source without creating a CUDA context.
 std::vector<char> compile_device_code(int major,int minor,bool cache=false);
 using CUdeviceptr=unsigned long long;using Handle=void*;
+// rank has nw uint32 words; count is a separate scalar. Tail bits must be zero.
+void gpu_bitmap_rank(CUdeviceptr bits,CUdeviceptr rank,CUdeviceptr count,unsigned nw);
 // CUDA stream used by launches and memory operations issued from this host thread
 // (nullptr = legacy default stream). gpu_wide_batch leases one per tile in flight.
 inline Handle& current_stream(){thread_local Handle s=nullptr;return s;}

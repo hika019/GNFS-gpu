@@ -89,7 +89,13 @@ struct StreamLease{Handle s=nullptr;
 constexpr int BLOCK=128;
 inline int grid(U n){return int((n+BLOCK-1)/BLOCK);}
 #define K(name,n,...) driver().launch(#name,grid(n),BLOCK,__VA_ARGS__)
-template<class T> void scan(CUdeviceptr in,CUdeviceptr out,V n){if(!n)return;V blocks=V(grid(n));Dev<T> totals(blocks);driver().launch(sizeof(T)==8?"scan_block64":"scan_block32",blocks,BLOCK,in,out,totals.p,n);if(blocks>1){Dev<T> offsets(blocks);scan<T>(totals.p,offsets.p,blocks);driver().launch(sizeof(T)==8?"scan_add64":"scan_add32",blocks,BLOCK,out,offsets.p,n);}}
+template<class T> void scan(CUdeviceptr in,CUdeviceptr out,V n,CUdeviceptr sum=0){if(!n)return;V blocks=V(grid(n));Dev<T> totals(blocks==1&&sum?0:blocks);driver().launch(sizeof(T)==8?"scan_block64":"scan_block32",blocks,BLOCK,in,out,blocks==1&&sum?sum:totals.p,n);if(blocks>1){Dev<T> offsets(blocks);scan<T>(totals.p,offsets.p,blocks,sum);driver().launch(sizeof(T)==8?"scan_add64":"scan_add32",blocks,BLOCK,out,offsets.p,n);}}
+void gpu_bitmap_rank(CUdeviceptr bits,CUdeviceptr rank,CUdeviceptr count,unsigned nw){
+ if(!nw){CK(cuMemsetD8Async(count,0,sizeof(V),current_stream()));return;}
+ V blocks=V(grid(nw));Dev<V> totals(blocks==1?0:blocks);
+ driver().launch("bit_scan_block",blocks,BLOCK,bits,rank,blocks==1?count:totals.p,V(nw));
+ if(blocks>1){Dev<V> offsets(blocks);scan<V>(totals.p,offsets.p,blocks,count);K(scan_add32,nw,rank,offsets.p,V(nw));}
+}
 // Device-resident factor base (one per side), replaced only when the host vector changes.
 struct EntryContext{std::shared_ptr<const FactorBaseIdentity> identity;bool reuse=false,split=false;};
 static EntryContext& entry_context(){thread_local EntryContext c;return c;}
@@ -378,8 +384,8 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
   if(full)K(wide_mark,n,t,sp,co.p,sg.p,dco.p,s0.p,s1.p,ent[0].bias,ent[1].bias,o,margin,bits.p,error.p);
  }
 
- Dev<V> rank(size_t(nw)+1);{Dev<V> wc(size_t(nw)+1);K(bit_counts,U(nw)+1,nw,bits.p,wc.p);scan<V>(wc.p,rank.p,nw+1);}
- V nc=rank.get(nw);if(error.get(0))throw std::logic_error("GPU limb bound overflow or entry inverse failure");if(nc>candidate_chunk()&&(t.h>1||t.w>1))throw ChunkSplit{};driver().count("points",n);driver().count("marked",nc);if(!nc)return b;
+ Dev<V> rank(nw);V nc;{Dev<V> count(1);gpu_bitmap_rank(bits.p,rank.p,count.p,nw);nc=count.get(0);}
+ if(error.get(0))throw std::logic_error("GPU limb bound overflow or entry inverse failure");if(nc>candidate_chunk()&&(t.h>1||t.w>1))throw ChunkSplit{};driver().count("points",n);driver().count("marked",nc);if(!nc)return b;
  current_kernel_stage()="resieve";
  Dev<Candidate> cs(nc);Dev<V> res(size_t(nc)*2*L);{Dev<V> pos(nc);K(bits_list,nw,nw,bits.p,rank.p,pos.p);K(wide_pack,nc,nc,t,sp,co.p,sg.p,pos.p,cs.p,res.p,error.p);}co.release();sg.release();
  Dev<V> coarse((U(nw)+255)/256);K(coarse_bits,U(coarse.n)*32,nw,bits.p,coarse.p);
