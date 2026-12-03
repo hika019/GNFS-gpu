@@ -19,8 +19,37 @@ struct Tile { I a0,a1,b0,b1,lo,j0; V w,h; };
 // overflow; lattice construction bounds q by INT64_MAX.
 HD inline U tile_q(Tile t){U d=U(t.a0)*U(t.b1)-U(t.a1)*U(t.b0);return d>>63?U(0)-d:d;}
 struct Entry { V p,mod,r,weight,step,slope,divisor,rowcoef; }; // affine pullback; step=m/gcd(A,m)
+struct FBRoot { V p,mod,r,projective; }; // immutable prime-power root
+HD inline Entry make_entry(FBRoot z,Tile t,bool& ok);
+// Exceptional pullbacks retain every congruence field except the unused root r.
+struct ExceptionEntry {
+ V p,mod,weight,step,slope,divisor,rowcoef;
+ HD ExceptionEntry() = default;
+ HD explicit ExceptionEntry(Entry e):p(e.p),mod(e.mod),weight(e.weight),step(e.step),slope(e.slope),divisor(e.divisor),rowcoef(e.rowcoef){}
+ HD operator Entry()const{return {p,mod,0,weight,step,slope,divisor,rowcoef};}
+};
+// Normal roots need only p, modulus, the combined slope alpha and integer weight.
+// The weight's high bit tags exceptions (weights are < 2048). Their first two
+// words hold an immutable exception address; alpha holds its slot index.
+// Keep the full CPU Entry as an independent reference and for legacy audits.
+struct DeviceEntry {
+ V p,mod,alpha,weight;
+ HD DeviceEntry() = default;
+ HD DeviceEntry(Entry e,const ExceptionEntry* exception=nullptr,V index=0){
+  if(e.divisor==1&&e.step==e.mod){p=e.p;mod=e.mod;alpha=V(U(e.slope)*e.rowcoef%e.mod);weight=e.weight;}
+  else{U address=reinterpret_cast<U>(exception);p=V(address);mod=V(address>>32);alpha=index;weight=e.weight|0x80000000u;}
+ }
+ // If the bounded exception table fills, keep the original root inline and
+ // reconstruct just that exceptional pullback at its consumer. No host wait,
+ // pointer to temporary FB storage, allocation retry or dropped root is needed.
+ HD DeviceEntry(FBRoot z,V w):p(z.p),mod(z.mod),alpha(z.r),weight(w|0xc0000000u|(z.projective?0x20000000u:0)){}
+ HD Entry get(Tile t)const{
+  if(weight&0x80000000u){if(weight&0x40000000u){bool ok=true;return make_entry(FBRoot{p,mod,alpha,V((weight>>29)&1)},t,ok);}return Entry(*reinterpret_cast<const ExceptionEntry*>((U(mod)<<32)|p));}
+  return {p,mod,0,weight,mod,alpha,1,1};
+ }
+};
+static_assert(sizeof(DeviceEntry)==16&&sizeof(ExceptionEntry)==28,"device entry ABI");
 struct Row { V first,step,count; };
-struct FBRoot { V p,mod,r,projective; }; // factor-base root (prime power modulus); uploaded once to the device
 struct Candidate { V pos; I a,b; };
 struct Side { U n,rem; U factors[MAXF]; V size,small,status; }; // 0 pending, 1 done, 2 reject, 3 unresolved, 4 overflow
 struct Result { Candidate c; Side s[2]; };

@@ -90,7 +90,7 @@ static std::mutex& resident_mutex(){static auto* m=new std::mutex;return *m;} //
 // every point of its lattice: it is never walked, its weight is a constant score
 // bias and q joins the trial-division list.
 struct Group{V lo,hi;bool dense;bool cooperative=false;bool fk=false;};
-struct SideEntries{std::unique_ptr<Dev<Entry>> es;std::vector<Group> groups;std::unique_ptr<Dev<V>> trial,roots;std::unique_ptr<Dev<U>> recip,rrecip;V ntrial=0,nroots=0,bias=0;double density=0,bucket_density=0;}; // recip: Barrett constants floor((2^64-1)/p) of the trial primes; density: sum of 1/mod over sparse roots (expected hits per point)
+struct SideEntries{std::unique_ptr<Dev<DeviceEntry>> es;std::unique_ptr<Dev<ExceptionEntry>> exceptions;std::vector<Group> groups;std::unique_ptr<Dev<V>> trial,roots;std::unique_ptr<Dev<U>> recip,rrecip;V ntrial=0,nroots=0,bias=0;double density=0,bucket_density=0;}; // recip: Barrett constants floor((2^64-1)/p) of the trial primes; density: sum of 1/mod over sparse roots (expected hits per point)
 static constexpr V WALK_CHUNK=64;
 // Resieve output of walk/walk_fk/trial_hits/bucket_hits (layout shared with the device).
 struct HitOut{CUdeviceptr bits=0,rank=0,cnt=0,off=0,primes=0,queue=0,state=0,coarse=0;V stride=0,qcap=0,hcap=0;int mode=0,wide=0;};
@@ -118,9 +118,12 @@ static SideEntries build_entries(int side,Tile t,const std::vector<FBRoot>& base
  // A replacement waits for every stream (other tiles may still read the old base), and
  // the new upload completes before any other stream can see it.
  if(r.host!=base.data()||r.n!=base.size()){if(r.dev)CK(cuCtxSynchronize());r.dev=std::make_unique<Dev<FBRoot>>(base.size());r.dev->upload(base.data());driver().synchronize_stream();r.host=base.data();r.n=base.size();r.density_min=r.bucket_min=0;}
- SideEntries s;V nb=V(base.size()),nx=V(extra.size());s.es=std::make_unique<Dev<Entry>>(size_t(nb)+nx);
- if(nb)K(make_entries,nb,r.dev->p,nb,t,s.es->p,error.p);
- if(nx){Dev<FBRoot> x(nx);x.upload(extra.data());K(make_entries,nx,x.p,nx,t,s.es->p+U(nb)*sizeof(Entry),error.p);}
+ SideEntries s;V nb=V(base.size()),nx=V(extra.size());s.es=std::make_unique<Dev<DeviceEntry>>(size_t(nb)+nx);
+ V capacity=V(std::min<size_t>({s.es->n,std::max<size_t>(1,s.es->n/8),std::max<V>(1,env_v("GNFS_ENTRY_EXCEPTION_CAP",256))}));s.exceptions=std::make_unique<Dev<ExceptionEntry>>(capacity);
+ Dev<V> count(1);count.zero();Dev<FBRoot> x(nx);if(nx)x.upload(extra.data());
+ if(nb)K(make_entries,nb,r.dev->p,nb,t,s.es->p,s.exceptions->p,capacity,count.p,error.p);
+ if(nx)K(make_entries,nx,x.p,nx,t,s.es->p+U(nb)*sizeof(DeviceEntry),s.exceptions->p,capacity,count.p,error.p);
+ if(driver().profile){V total=count.get(0);driver().count("entry_exceptions",total);driver().count("entry_exception_fallbacks",total>capacity?total-capacity:0);}
  std::vector<V> tp,rt;U det=tile_q(t);if(side==1&&det>UINT32_MAX)s.bias+=weight(det);
  auto add=[&](const std::vector<FBRoot>& v,V offset){V nv=V(v.size()),dense=V(std::lower_bound(v.begin(),v.end(),t.w,[](const FBRoot& z,V w){return z.mod<w;})-v.begin());
   for(V i=0;i<dense;i++){tp.push_back(v[i].p);if(v[i].mod!=v[i].p||!resieve_coord())continue;if(resieve_coord()==1){rt.push_back(v[i].p);rt.push_back(v[i].r);rt.push_back(v[i].projective!=0);continue;}
@@ -145,10 +148,14 @@ static SideEntries build_entries(int side,Tile t,const std::vector<FBRoot>& base
   else s.roots->upload(rt.data());if(rw==3){std::vector<U> rr(s.nroots);for(V i=0;i<s.nroots;i++)rr[i]=UINT64_MAX/rt[3*i];s.rrecip=std::make_unique<Dev<U>>(rr.size());s.rrecip->upload(rr.data());}}
  s.ntrial=V(tp.size());s.trial=std::make_unique<Dev<V>>(tp.size());s.trial->upload(tp.data());
  std::vector<U> rp(tp.size());for(size_t i=0;i<tp.size();i++)rp[i]=UINT64_MAX/tp[i];s.recip=std::make_unique<Dev<U>>(rp.size());s.recip->upload(rp.data());
+ driver().count("entry_builds",1);driver().count("entry_generated",U(nb)+nx);
+ driver().count("entry_requested_bytes",U(s.es->n)*sizeof(DeviceEntry)+U(s.exceptions->n)*sizeof(ExceptionEntry));
+ driver().count("entry_rounded_bytes",(s.es->n?Pool::bucket(s.es->n*sizeof(DeviceEntry)):0)+(s.exceptions->n?Pool::bucket(s.exceptions->n*sizeof(ExceptionEntry)):0));
+ if(driver().profile&&s.es->n){Dev<V> normals(1);normals.zero();K(entry_stats,s.es->n,s.es->p,V(s.es->n),normals.p);driver().count("entry_normal",normals.get(0));}
  return s;}
 static void walk_all(const SideEntries& s,Tile t,CUdeviceptr score,HitOut h){
  int mode=h.mode;
- for(auto g:s.groups){if(g.lo==g.hi||(mode!=0&&g.dense))continue;V ne=g.hi-g.lo,chunk=g.dense?1:WALK_CHUNK;U tasks=U(ne)*((t.h+chunk-1)/chunk);CUdeviceptr es=s.es->p+U(g.lo)*sizeof(Entry);
+ for(auto g:s.groups){if(g.lo==g.hi||(mode!=0&&g.dense))continue;V ne=g.hi-g.lo,chunk=g.dense?1:WALK_CHUNK;U tasks=U(ne)*((t.h+chunk-1)/chunk);CUdeviceptr es=s.es->p+U(g.lo)*sizeof(DeviceEntry);
   if(mode==0&&g.cooperative){for(U base=0;base<tasks;){U count=std::min<U>(tasks-base,U(1)<<19);K(walk_small,count*32,es,ne,t,base,count,score);base+=count;}continue;}
   auto t0=std::chrono::steady_clock::now();
   if(g.fk){U n=U(ne)*((t.h+63)/64);K(walk_fk,n,es,ne,t,n,score,h);}
@@ -167,7 +174,7 @@ static void score_side(const SideEntries& s,Tile t,CUdeviceptr score){
  auto t0=std::chrono::steady_clock::now();
  V cap=V(std::min<double>(double(t.w)*s.density*1.25+256,double(t.w)));Dev<V> buckets(size_t(t.h)*cap),bcount(t.h);bcount.zero();
  std::vector<V> ranges;for(auto g:s.groups){if(g.lo==g.hi)continue;if(g.dense){ranges.push_back(g.lo);ranges.push_back(g.hi);ranges.push_back(g.cooperative);continue;}
-  V ne=g.hi-g.lo;CUdeviceptr es=s.es->p+U(g.lo)*sizeof(Entry);if(!g.fk){U tasks=U(ne)*((t.h+WALK_CHUNK-1)/WALK_CHUNK);for(U base=0;base<tasks;){U count=std::min<U>(tasks-base,U(1)<<24);K(walk,count,es,ne,t,WALK_CHUNK,base,count,score,HitOut{});base+=count;}continue;}
+  V ne=g.hi-g.lo;CUdeviceptr es=s.es->p+U(g.lo)*sizeof(DeviceEntry);if(!g.fk){U tasks=U(ne)*((t.h+WALK_CHUNK-1)/WALK_CHUNK);for(U base=0;base<tasks;){U count=std::min<U>(tasks-base,U(1)<<24);K(walk,count,es,ne,t,WALK_CHUNK,base,count,score,HitOut{});base+=count;}continue;}
   U n=U(ne)*((t.h+63)/64);K(fk_scatter,n,es,ne,t,n,buckets.p,bcount.p,cap,score);}
  Dev<V> rg(ranges.size());rg.upload(ranges.data());
  driver().launch_shared("row_sieve",t.h,256,t.w*4,s.es->p,rg.p,V(ranges.size()/3),t,buckets.p,bcount.p,cap,score);
@@ -203,7 +210,7 @@ static bool fused_mark(Tile t,WideSpec sp,const std::array<SideEntries,2>& ent,C
   CUdeviceptr mask=side?0:gate.p;std::vector<V> ranges;V fkg=0;
   auto walk=[&](CUdeviceptr es,V ne,int kind,U tasks,CUdeviceptr list,CUdeviceptr nlist){for(U base=0;base<tasks;){U amount=std::min<U>(tasks-base,U(1)<<24);K(bucket_walk,amount,es,ne,t,base,amount,kind,mask,buckets.p,bcount.p,cap,nseg,shift,spill.p,scap,list,rcap,nlist,state.p,bk->hp.p,bk->hs.p);base+=amount;}};
   for(auto g:e.groups){if(g.lo==g.hi)continue;if(g.dense){ranges.push_back(g.lo);ranges.push_back(g.hi);ranges.push_back(g.cooperative);continue;}
-   V ne=g.hi-g.lo;CUdeviceptr es=e.es->p+U(g.lo)*sizeof(Entry);
+   V ne=g.hi-g.lo;CUdeviceptr es=e.es->p+U(g.lo)*sizeof(DeviceEntry);
    if(!g.fk){walk(es,ne,0,U((ne+31)/32)*32*nch,0,0);continue;}
    CUdeviceptr list=rare.p+U(fkg)*rcap*sizeof(V),nlist=state.p+U(3+fkg)*sizeof(V);fkg++;walk(es,ne,1,ne,list,nlist);walk(es,ne,2,U(rcap)*nch,list,nlist);}
   Dev<V> rg(ranges.size());rg.upload(ranges.data());V first=side?2:0,degree=side?sp.degree:1;
@@ -248,7 +255,7 @@ static void resieve_stats(int side,const SideEntries& e,const Captured* cap,Tile
   d.count("rh"+sd+"_"+std::to_string(std::min<U>(n,256)),1);d.count("rd"+sd+"_"+std::to_string(std::min<U>(dn,256)),1);d.count("rs"+sd+"_"+std::to_string(std::min<U>(n-dn,256)),1);d.peak("resieve_hits_max"+sd,n);}
  d.count("resieve_candidates"+sd,nc);d.count("resieve_dup"+sd,dup);d.count("resieve_slot_used"+sd,used);d.count("resieve_slot_total"+sd,U(nc)*S);d.count("resieve_queued"+sd,queued);d.peak("resieve_queue_peak"+sd,queued);
  d.count("resieve_csr_bytes"+sd,(U(nc)+1)*(c.wide?8:4)+off[nc]*4);d.count("resieve_csr_wide"+sd,c.wide);d.count("resieve_live_bytes"+sd,live);d.peak("resieve_live_peak"+sd,live);d.count("resieve_live_master_bytes"+sd,live_master);d.peak("resieve_live_master_peak"+sd,live_master);
- U roots=0,visits=0,records=0;if(!cap){Dev<U> tot(1);tot.zero();for(auto g:e.groups)if(g.lo!=g.hi&&!g.dense){roots+=g.hi-g.lo;K(entry_hits,g.hi-g.lo,e.es->p+U(g.lo)*sizeof(Entry),g.hi-g.lo,t,tot.p);}visits=tot.get(0);}
+ U roots=0,visits=0,records=0;if(!cap){Dev<U> tot(1);tot.zero();for(auto g:e.groups)if(g.lo!=g.hi&&!g.dense){roots+=g.hi-g.lo;K(entry_hits,g.hi-g.lo,e.es->p+U(g.lo)*sizeof(DeviceEntry),g.hi-g.lo,t,tot.p);}visits=tot.get(0);}
  else{std::vector<V> bc(cap->keys);dtoh(bc.data(),cap->bcount.p,bc.size()*4);for(V x:bc)records+=x;}
  fprintf(stderr,"%sprofile resieve_tile side=%d candidates=%u sparse_roots_walked=%llu lattice_points_enumerated=%llu bucket_records_scanned=%llu trial_primes=%u coordinate_roots=%u hits=%llu\n",log_stamp().c_str(),side,nc,(unsigned long long)roots,(unsigned long long)visits,(unsigned long long)records,e.ntrial,e.nroots,(unsigned long long)off[nc]);}
 static U resieve_side(int side,const SideEntries& e,const Captured* cap,Tile t,V nc,V L,CUdeviceptr cs,CUdeviceptr res,CUdeviceptr bits,CUdeviceptr rank,CUdeviceptr coarse,Csr& out,U prev,U prev_master){
