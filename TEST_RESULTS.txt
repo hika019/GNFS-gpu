@@ -1360,3 +1360,20 @@ ARTIFACTS: validation/step5d/README.md, measurements.json, ncu CSVs, measure.py,
 - Fresh final tests: bitmap_gpu (including mismatch negative cases), fused_gpu, advanced_gpu, nvrtc_smoke all PASS.
   Original acceptance criteria met; #1 closes on PR merge, #14 remains open. #18 is Closed after PR63 merge.
   Conditions, binary hashes, commands, per-run and per-kernel JSON/CSV: validation/issue1/.
+
+2026-12-03 JST measurements / 2026-12-04 documentation: #7 Entry/trial sharing acceptance, base d4e633b
+- Existing PR60 in-flight sharing unchanged; add raw build/root counters and host resident lock wait/hold telemetry.
+  No new CUDA synchronization, cache policy, lock scope/order, or mathematical behavior changes.
+- q_tiles=1/4/16 ON/OFF each3; 220/880/3520 tiles. Raw builds 440->440 / 1760->540 / 7040->850 (medians).
+  q4/q16 shared hit medians 69.318%/87.926%; resident wait 137.334->27.110 / 175.953->36.936 ms.
+  q4 native wall 3.51939->3.58453 s (+1.9%); q16 13.2793->13.2186 s, overlapping ranges. No E2E gain claim.
+- Longer q_tiles=1, 1760 tiles: uninstrumented master / final ON / final OFF native median 7.57201 / 7.47797 / 7.52457 s.
+  All bypass, no shared index wait/record allocations; no observed regression in this profile.
+  All nine ordered certificates and H2D/D2H byte counts agree.
+- Forced chunk=4096, 8 logical tiles: raw builds 288->32 (16 bypass+16 shared builds), shared hit rate 94.118%.
+  Reserved peak 2034592768->2135655424 B (+101062656 B); native 0.436322->0.411835 s but process wall increases.
+  Shared live bytes are zero at process end in all runs; pool reservations and shared-record footprint are separate metrics.
+- 33 measured runs + 11 warmups, all matched domains agree on ordered certificates and unique relation sets.
+  Fresh final tests: bench_unit 8.2 s, inflight_gpu 101.3 s (45 exact-audit conditions), advanced_gpu 31.0 s, 3 PASS.
+- #7 meets its stated acceptance criteria; closes on validation PR merge. Persistent LRU, batch inversion and lock narrowing are optional proposals.
+  Linux measurements excluded from Close criteria by owner instruction. Full evidence and reproduction: validation/issue7/.

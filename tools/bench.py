@@ -69,6 +69,8 @@ def parse_log(text):
             kernels.append({k: number(v) if k not in ('stage', 'kernel') else v for k, v in fields.items()})
         elif line.startswith('gpu_memory '):
             out.update({'gpu_memory_' + k: number(v) for k, v in fields.items()})
+        elif line.startswith('entry_sharing '):
+            out.update({'entry_sharing_' + k: int(v) for k, v in fields.items()})
         elif line.startswith('sieve-only:'):
             out['new_relations'] = int(fields['relations'])
             out['duplicates_skipped'] = int(fields['duplicates_skipped'])

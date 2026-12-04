@@ -1,0 +1,822 @@
+{
+  "matrix": {
+    "1": {
+      "off": {
+        "tiles": 220,
+        "certificate_sha256": "e15f3514fed3d460aae317c8de85a26081ccbfb225c3e5432e62b0f6308e1c1e",
+        "wall_seconds": {
+          "median": 1.03937,
+          "min": 1.0376,
+          "max": 1.05011
+        },
+        "process_wall_seconds": {
+          "median": 2.167531400016742,
+          "min": 2.104504299990367,
+          "max": 2.18454779998865
+        },
+        "gpu_memory_requested_peak": {
+          "median": 519729092,
+          "min": 510945928,
+          "max": 571149960
+        },
+        "gpu_memory_reserved_peak": {
+          "median": 1242849280,
+          "min": 1242849280,
+          "max": 1242849280
+        },
+        "entry_sharing_hits": {
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "entry_sharing_builds": {
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "entry_sharing_bypass": {
+          "median": 440,
+          "min": 440,
+          "max": 440
+        },
+        "entry_sharing_raw_builds": {
+          "median": 440,
+          "min": 440,
+          "max": 440
+        },
+        "entry_sharing_generated_roots": {
+          "median": 181751680,
+          "min": 181751680,
+          "max": 181751680
+        },
+        "entry_sharing_lock_wait_ns": {
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "entry_sharing_resident_lock_calls": {
+          "median": 880,
+          "min": 880,
+          "max": 880
+        },
+        "entry_sharing_resident_wait_ns": {
+          "median": 133585600,
+          "min": 127991700,
+          "max": 137084200
+        },
+        "entry_sharing_resident_hold_ns": {
+          "median": 140584200,
+          "min": 140140500,
+          "max": 151901000
+        },
+        "entry_sharing_peak_bytes": {
+          "median": 0,
+          "min": 0,
+          "max": 0
+        }
+      },
+      "on": {
+        "tiles": 220,
+        "certificate_sha256": "e15f3514fed3d460aae317c8de85a26081ccbfb225c3e5432e62b0f6308e1c1e",
+        "wall_seconds": {
+          "median": 1.04545,
+          "min": 1.04399,
+          "max": 1.05947
+        },
+        "process_wall_seconds": {
+          "median": 2.134404199983692,
+          "min": 2.1270071000035387,
+          "max": 2.290931900002761
+        },
+        "gpu_memory_requested_peak": {
+          "median": 516460692,
+          "min": 495357184,
+          "max": 541311228
+        },
+        "gpu_memory_reserved_peak": {
+          "median": 1242849280,
+          "min": 1242849280,
+          "max": 1242849280
+        },
+        "entry_sharing_hits": {
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "entry_sharing_builds": {
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "entry_sharing_bypass": {
+          "median": 440,
+          "min": 440,
+          "max": 440
+        },
+        "entry_sharing_raw_builds": {
+          "median": 440,
+          "min": 440,
+          "max": 440
+        },
+        "entry_sharing_generated_roots": {
+          "median": 181751680,
+          "min": 181751680,
+          "max": 181751680
+        },
+        "entry_sharing_lock_wait_ns": {
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "entry_sharing_resident_lock_calls": {
+          "median": 880,
+          "min": 880,
+          "max": 880
+        },
+        "entry_sharing_resident_wait_ns": {
+          "median": 131867400,
+          "min": 124895000,
+          "max": 134206200
+        },
+        "entry_sharing_resident_hold_ns": {
+          "median": 145107600,
+          "min": 144310100,
+          "max": 151062100
+        },
+        "entry_sharing_peak_bytes": {
+          "median": 0,
+          "min": 0,
+          "max": 0
+        }
+      }
+    },
+    "4": {
+      "off": {
+        "tiles": 880,
+        "certificate_sha256": "57994bd9e9bd823f82e3179e2d1aa3a2f935f7019b6610974b0d589f83414468",
+        "wall_seconds": {
+          "median": 3.51939,
+          "min": 3.49602,
+          "max": 3.55059
+        },
+        "process_wall_seconds": {
+          "median": 4.6843774000008125,
+          "min": 4.664385800017044,
+          "max": 4.70834779998404
+        },
+        "gpu_memory_requested_peak": {
+          "median": 666438152,
+          "min": 666438072,
+          "max": 718992708
+        },
+        "gpu_memory_reserved_peak": {
+          "median": 1252007936,
+          "min": 1252007936,
+          "max": 1252024320
+        },
+        "entry_sharing_hits": {
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "entry_sharing_builds": {
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "entry_sharing_bypass": {
+          "median": 1760,
+          "min": 1760,
+          "max": 1760
+        },
+        "entry_sharing_raw_builds": {
+          "median": 1760,
+          "min": 1760,
+          "max": 1760
+        },
+        "entry_sharing_generated_roots": {
+          "median": 727006720,
+          "min": 727006720,
+          "max": 727006720
+        },
+        "entry_sharing_lock_wait_ns": {
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "entry_sharing_resident_lock_calls": {
+          "median": 3520,
+          "min": 3520,
+          "max": 3520
+        },
+        "entry_sharing_resident_wait_ns": {
+          "median": 137334300,
+          "min": 128210000,
+          "max": 138109500
+        },
+        "entry_sharing_resident_hold_ns": {
+          "median": 414945100,
+          "min": 413407500,
+          "max": 440393800
+        },
+        "entry_sharing_peak_bytes": {
+          "median": 0,
+          "min": 0,
+          "max": 0
+        }
+      },
+      "on": {
+        "tiles": 880,
+        "certificate_sha256": "57994bd9e9bd823f82e3179e2d1aa3a2f935f7019b6610974b0d589f83414468",
+        "wall_seconds": {
+          "median": 3.58453,
+          "min": 3.55729,
+          "max": 3.71319
+        },
+        "process_wall_seconds": {
+          "median": 4.676032999996096,
+          "min": 4.636920799996005,
+          "max": 5.072588799986988
+        },
+        "gpu_memory_requested_peak": {
+          "median": 660858420,
+          "min": 559242128,
+          "max": 696432484
+        },
+        "gpu_memory_reserved_peak": {
+          "median": 1252404224,
+          "min": 1252404224,
+          "max": 1252420608
+        },
+        "entry_sharing_hits": {
+          "median": 1220,
+          "min": 1212,
+          "max": 1239
+        },
+        "entry_sharing_builds": {
+          "median": 540,
+          "min": 521,
+          "max": 548
+        },
+        "entry_sharing_bypass": {
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "entry_sharing_raw_builds": {
+          "median": 540,
+          "min": 521,
+          "max": 548
+        },
+        "entry_sharing_generated_roots": {
+          "median": 223057440,
+          "min": 215209312,
+          "max": 226362016
+        },
+        "entry_sharing_lock_wait_ns": {
+          "median": 56285100,
+          "min": 51006200,
+          "max": 79642000
+        },
+        "entry_sharing_resident_lock_calls": {
+          "median": 2300,
+          "min": 2281,
+          "max": 2308
+        },
+        "entry_sharing_resident_wait_ns": {
+          "median": 27109600,
+          "min": 19790200,
+          "max": 43920600
+        },
+        "entry_sharing_resident_hold_ns": {
+          "median": 161815100,
+          "min": 155013500,
+          "max": 195949400
+        },
+        "entry_sharing_peak_bytes": {
+          "median": 101160960,
+          "min": 101160960,
+          "max": 101160960
+        },
+        "sharing_hit_rate": {
+          "median": 0.6931818181818182,
+          "min": 0.6886363636363636,
+          "max": 0.7039772727272727
+        }
+      }
+    },
+    "16": {
+      "off": {
+        "tiles": 3520,
+        "certificate_sha256": "2312302e8b7529860bf7ff5cab89d49383be88146ad0e5a7258e595c15d7a3d7",
+        "wall_seconds": {
+          "median": 13.2793,
+          "min": 12.9802,
+          "max": 14.0162
+        },
+        "process_wall_seconds": {
+          "median": 14.524670799990417,
+          "min": 14.129721899982542,
+          "max": 15.193567200010875
+        },
+        "gpu_memory_requested_peak": {
+          "median": 832868776,
+          "min": 749653516,
+          "max": 832868920
+        },
+        "gpu_memory_reserved_peak": {
+          "median": 1252296704,
+          "min": 1252292608,
+          "max": 1252329472
+        },
+        "entry_sharing_hits": {
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "entry_sharing_builds": {
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "entry_sharing_bypass": {
+          "median": 7040,
+          "min": 7040,
+          "max": 7040
+        },
+        "entry_sharing_raw_builds": {
+          "median": 7040,
+          "min": 7040,
+          "max": 7040
+        },
+        "entry_sharing_generated_roots": {
+          "median": 2908026880,
+          "min": 2908026880,
+          "max": 2908026880
+        },
+        "entry_sharing_lock_wait_ns": {
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "entry_sharing_resident_lock_calls": {
+          "median": 14080,
+          "min": 14080,
+          "max": 14080
+        },
+        "entry_sharing_resident_wait_ns": {
+          "median": 175953100,
+          "min": 160858000,
+          "max": 184095100
+        },
+        "entry_sharing_resident_hold_ns": {
+          "median": 1753891500,
+          "min": 1616960100,
+          "max": 1771280500
+        },
+        "entry_sharing_peak_bytes": {
+          "median": 0,
+          "min": 0,
+          "max": 0
+        }
+      },
+      "on": {
+        "tiles": 3520,
+        "certificate_sha256": "2312302e8b7529860bf7ff5cab89d49383be88146ad0e5a7258e595c15d7a3d7",
+        "wall_seconds": {
+          "median": 13.2186,
+          "min": 12.8302,
+          "max": 13.3132
+        },
+        "process_wall_seconds": {
+          "median": 14.402738899982069,
+          "min": 13.931261599995196,
+          "max": 14.44100319998688
+        },
+        "gpu_memory_requested_peak": {
+          "median": 780007120,
+          "min": 696791756,
+          "max": 819808364
+        },
+        "gpu_memory_reserved_peak": {
+          "median": 1252688896,
+          "min": 1252686848,
+          "max": 1252719616
+        },
+        "entry_sharing_hits": {
+          "median": 6190,
+          "min": 6149,
+          "max": 6206
+        },
+        "entry_sharing_builds": {
+          "median": 850,
+          "min": 834,
+          "max": 891
+        },
+        "entry_sharing_bypass": {
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "entry_sharing_raw_builds": {
+          "median": 850,
+          "min": 834,
+          "max": 891
+        },
+        "entry_sharing_generated_roots": {
+          "median": 351102080,
+          "min": 344496768,
+          "max": 368041632
+        },
+        "entry_sharing_lock_wait_ns": {
+          "median": 69878600,
+          "min": 68357400,
+          "max": 90251700
+        },
+        "entry_sharing_resident_lock_calls": {
+          "median": 7890,
+          "min": 7874,
+          "max": 7931
+        },
+        "entry_sharing_resident_wait_ns": {
+          "median": 36935600,
+          "min": 36030400,
+          "max": 38246600
+        },
+        "entry_sharing_resident_hold_ns": {
+          "median": 272613300,
+          "min": 263077000,
+          "max": 273236400
+        },
+        "entry_sharing_peak_bytes": {
+          "median": 101160960,
+          "min": 101160960,
+          "max": 101160960
+        },
+        "sharing_hit_rate": {
+          "median": 0.8792613636363636,
+          "min": 0.8734375,
+          "max": 0.881534090909091
+        }
+      }
+    }
+  },
+  "overhead": {
+    "1": {
+      "baseline": {
+        "tiles": 1760,
+        "certificate_sha256": "a43a012df6f06d2935a9e15db87302492fa98f28be02545d84d9ccaa2cde80d0",
+        "wall_seconds": {
+          "median": 7.57201,
+          "min": 7.43185,
+          "max": 7.61705
+        },
+        "process_wall_seconds": {
+          "median": 8.69528509999509,
+          "min": 8.664250300003914,
+          "max": 8.720050000003539
+        },
+        "gpu_memory_requested_peak": {
+          "median": 559057820,
+          "min": 508311536,
+          "max": 616117112
+        },
+        "gpu_memory_reserved_peak": {
+          "median": 1242849280,
+          "min": 1242849280,
+          "max": 1242849280
+        },
+        "entry_sharing_hits": {
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "entry_sharing_builds": {
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "entry_sharing_bypass": {
+          "median": 3520,
+          "min": 3520,
+          "max": 3520
+        },
+        "entry_sharing_lock_wait_ns": {
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "entry_sharing_peak_bytes": {
+          "median": 0,
+          "min": 0,
+          "max": 0
+        }
+      },
+      "off": {
+        "tiles": 1760,
+        "certificate_sha256": "a43a012df6f06d2935a9e15db87302492fa98f28be02545d84d9ccaa2cde80d0",
+        "wall_seconds": {
+          "median": 7.52457,
+          "min": 7.49466,
+          "max": 7.53444
+        },
+        "process_wall_seconds": {
+          "median": 8.667608799994923,
+          "min": 8.577248799992958,
+          "max": 8.669816100009484
+        },
+        "gpu_memory_requested_peak": {
+          "median": 603078624,
+          "min": 587897928,
+          "max": 629217868
+        },
+        "gpu_memory_reserved_peak": {
+          "median": 1242849280,
+          "min": 1242849280,
+          "max": 1242849280
+        },
+        "entry_sharing_hits": {
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "entry_sharing_builds": {
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "entry_sharing_bypass": {
+          "median": 3520,
+          "min": 3520,
+          "max": 3520
+        },
+        "entry_sharing_raw_builds": {
+          "median": 3520,
+          "min": 3520,
+          "max": 3520
+        },
+        "entry_sharing_generated_roots": {
+          "median": 1454013440,
+          "min": 1454013440,
+          "max": 1454013440
+        },
+        "entry_sharing_lock_wait_ns": {
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "entry_sharing_resident_lock_calls": {
+          "median": 7040,
+          "min": 7040,
+          "max": 7040
+        },
+        "entry_sharing_resident_wait_ns": {
+          "median": 141410400,
+          "min": 140255000,
+          "max": 146592800
+        },
+        "entry_sharing_resident_hold_ns": {
+          "median": 768841200,
+          "min": 757132800,
+          "max": 776756900
+        },
+        "entry_sharing_peak_bytes": {
+          "median": 0,
+          "min": 0,
+          "max": 0
+        }
+      },
+      "on": {
+        "tiles": 1760,
+        "certificate_sha256": "a43a012df6f06d2935a9e15db87302492fa98f28be02545d84d9ccaa2cde80d0",
+        "wall_seconds": {
+          "median": 7.47797,
+          "min": 7.45177,
+          "max": 7.50073
+        },
+        "process_wall_seconds": {
+          "median": 8.637436499993782,
+          "min": 8.546788600011496,
+          "max": 8.646888000017498
+        },
+        "gpu_memory_requested_peak": {
+          "median": 507382292,
+          "min": 507011300,
+          "max": 546072800
+        },
+        "gpu_memory_reserved_peak": {
+          "median": 1242849280,
+          "min": 1242849280,
+          "max": 1242849280
+        },
+        "entry_sharing_hits": {
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "entry_sharing_builds": {
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "entry_sharing_bypass": {
+          "median": 3520,
+          "min": 3520,
+          "max": 3520
+        },
+        "entry_sharing_raw_builds": {
+          "median": 3520,
+          "min": 3520,
+          "max": 3520
+        },
+        "entry_sharing_generated_roots": {
+          "median": 1454013440,
+          "min": 1454013440,
+          "max": 1454013440
+        },
+        "entry_sharing_lock_wait_ns": {
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "entry_sharing_resident_lock_calls": {
+          "median": 7040,
+          "min": 7040,
+          "max": 7040
+        },
+        "entry_sharing_resident_wait_ns": {
+          "median": 126476400,
+          "min": 125411500,
+          "max": 161333600
+        },
+        "entry_sharing_resident_hold_ns": {
+          "median": 786472100,
+          "min": 769804900,
+          "max": 788677800
+        },
+        "entry_sharing_peak_bytes": {
+          "median": 0,
+          "min": 0,
+          "max": 0
+        }
+      }
+    }
+  },
+  "chunks": {
+    "1": {
+      "off": {
+        "tiles": 8,
+        "certificate_sha256": "392ff9a7658334a97c6dfb9c9fda03182ef6582c4f8f65a50d8ece8fda52744a",
+        "wall_seconds": {
+          "median": 0.436322,
+          "min": 0.427297,
+          "max": 0.45094
+        },
+        "process_wall_seconds": {
+          "median": 1.528376100002788,
+          "min": 1.5057876999781001,
+          "max": 1.5377008999930695
+        },
+        "gpu_memory_requested_peak": {
+          "median": 252478168,
+          "min": 237774756,
+          "max": 303309164
+        },
+        "gpu_memory_reserved_peak": {
+          "median": 2034592768,
+          "min": 2034592768,
+          "max": 2034732032
+        },
+        "entry_sharing_hits": {
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "entry_sharing_builds": {
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "entry_sharing_bypass": {
+          "median": 288,
+          "min": 288,
+          "max": 288
+        },
+        "entry_sharing_raw_builds": {
+          "median": 288,
+          "min": 288,
+          "max": 288
+        },
+        "entry_sharing_generated_roots": {
+          "median": 118964736,
+          "min": 118964736,
+          "max": 118964736
+        },
+        "entry_sharing_lock_wait_ns": {
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "entry_sharing_resident_lock_calls": {
+          "median": 304,
+          "min": 304,
+          "max": 304
+        },
+        "entry_sharing_resident_wait_ns": {
+          "median": 325043400,
+          "min": 319186600,
+          "max": 358113800
+        },
+        "entry_sharing_resident_hold_ns": {
+          "median": 190647700,
+          "min": 182829800,
+          "max": 196404900
+        },
+        "entry_sharing_peak_bytes": {
+          "median": 0,
+          "min": 0,
+          "max": 0
+        }
+      },
+      "on": {
+        "tiles": 8,
+        "certificate_sha256": "392ff9a7658334a97c6dfb9c9fda03182ef6582c4f8f65a50d8ece8fda52744a",
+        "wall_seconds": {
+          "median": 0.411835,
+          "min": 0.408459,
+          "max": 0.426861
+        },
+        "process_wall_seconds": {
+          "median": 1.591144100006204,
+          "min": 1.5355722999956924,
+          "max": 1.6452501000021584
+        },
+        "gpu_memory_requested_peak": {
+          "median": 291950640,
+          "min": 278671296,
+          "max": 291983360
+        },
+        "gpu_memory_reserved_peak": {
+          "median": 2135655424,
+          "min": 2135655424,
+          "max": 2135794688
+        },
+        "entry_sharing_hits": {
+          "median": 256,
+          "min": 256,
+          "max": 256
+        },
+        "entry_sharing_builds": {
+          "median": 16,
+          "min": 16,
+          "max": 16
+        },
+        "entry_sharing_bypass": {
+          "median": 16,
+          "min": 16,
+          "max": 16
+        },
+        "entry_sharing_raw_builds": {
+          "median": 32,
+          "min": 32,
+          "max": 32
+        },
+        "entry_sharing_generated_roots": {
+          "median": 13218304,
+          "min": 13218304,
+          "max": 13218304
+        },
+        "entry_sharing_lock_wait_ns": {
+          "median": 156506900,
+          "min": 143557400,
+          "max": 157841500
+        },
+        "entry_sharing_resident_lock_calls": {
+          "median": 48,
+          "min": 48,
+          "max": 48
+        },
+        "entry_sharing_resident_wait_ns": {
+          "median": 162233100,
+          "min": 137895400,
+          "max": 172963500
+        },
+        "entry_sharing_resident_hold_ns": {
+          "median": 89636900,
+          "min": 80736100,
+          "max": 91136300
+        },
+        "entry_sharing_peak_bytes": {
+          "median": 101160960,
+          "min": 101160960,
+          "max": 101160960
+        },
+        "sharing_hit_rate": {
+          "median": 0.9411764705882353,
+          "min": 0.9411764705882353,
+          "max": 0.9411764705882353
+        }
+      }
+    }
+  }
+}

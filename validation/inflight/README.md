@@ -100,3 +100,10 @@ python validation/inflight/summarize.py --short out/inflight/completed-short --f
 
 最終版の上記Bazel試験は7件成功（4件cached）、185.687秒。
 再実行した`inflight_gpu`104.9秒（45条件）、`fused_gpu`50.9秒、`nvrtc_smoke`23.0秒。
+
+## #7の受入判定の追補（2026-12-04 JST）
+
+上記はPR #60時点の記録。PR #64後の追加計測ではraw構築数・生成root数・resident lock待ち/保持時間も記録し、
+q_tiles=1/4/16と内部分割の比較、および未計装masterに対するq_tiles=1の非退行確認を完了した。
+#7の受入条件は満たす。永続cacheとresident lock範囲縮小は未採用の改善案で、Closeの必須条件ではない。
+結果・VRAM増加と時間の限界・再現手順は [../issue7/README.md](../issue7/README.md) を参照。

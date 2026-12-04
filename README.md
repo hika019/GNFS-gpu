@@ -57,6 +57,8 @@ GPU 線形代数には `tools/cado-gpu` のイメージを構築し、`--cado-ba
 
 GPU 実行の終了時には `gpu_memory` 行に、デバイスメモリの要求量・確保量のピーク、確保回数、H2D/D2H の転送バイト数を出します。同じコマンドを繰り返し測るには `bazel run //:bench -- --out <dir> --runs 3 --label warm -- <gnfs_native のパス> N ... --relation-dir {rels}` を使います。
 
+`entry_sharing` 行には共有hit/build/bypass、実際の構築回数と生成root数、共有indexとresident mutexの待ち時間・resident保持時間を出し、`//:bench` でも保存します。host threadの合計時間なのでwallへ加算できません。指標の意味と比較結果は [validation/issue7/README.md](validation/issue7/README.md) にあります。
+
 `GNFS_SIEVE_BITMAP_AUDIT=1` は、成功した fused sieve の全 mark bitmap を非融合のスコア・exact mark と照合する診断です。全点スコアを追加確保するため、このモードの時間・メモリを通常実行の性能値には使いません。実サイズ16K領域の検証例は [validation/issue1/README.md](validation/issue1/README.md) にあります。
 
 `GNFS_GPU_DEVICE` は使う GPU の番号（既定 0）、`GNFS_NVRTC_CACHE` はコンパイル済み GPU コードのキャッシュ先です。`GNFS_PROFILE=1` はカーネルごとの時間を表示しますが、毎回同期するため性能計測には使いません。`--audit` と `--exact-audit` は GPU の結果を独立した CPU 参照と照合します。

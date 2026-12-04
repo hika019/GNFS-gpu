@@ -52,6 +52,9 @@ with tempfile.TemporaryDirectory(prefix='gnfs-inflight-') as tmp:
                 assert sharing_line, r.stderr
                 sharing = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', sharing_line[1])}
                 assert sharing['live_bytes'] == 0, sharing
+                assert sharing['raw_builds'] == sharing['builds'] + sharing['bypass'], sharing
+                assert sharing['generated_roots'] > 0 and sharing['resident_lock_calls'] >= sharing['raw_builds'], sharing
+                assert sharing['resident_hold_ns'] > 0, sharing
                 if name.startswith('off') or name == 'shared' or (qtiles == 1 and name != 'chunks'):
                     assert sharing['hits'] == sharing['builds'] == sharing['peak_bytes'] == 0, sharing
                     assert sharing['bypass'] > 0, sharing
