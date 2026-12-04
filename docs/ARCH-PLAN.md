@@ -411,3 +411,17 @@ graph TD
   高速化やS3のVRAM削減とは判定しない。q_tiles=1/4/16とinflight=1/4/6で順序付きcertificateが一致した。
 - #16の圧縮側の受入証跡はPR59、inflight共有の寿命・実予約量・同値の証跡は`validation/inflight/README.md`にまとめる。
   #7の永続cache、resident lock範囲縮小、異なるqのblock単位消費は未採用。#13の全VRAM予算管理は別課題。
+
+### 2026-12-04: #7の受入条件を確認
+
+- PR #64はmaster `d4e633b`へマージ済みで、#1はClosed。
+- PR #60の実行中Entry/trial共有を対象に、q_tiles=1/4/16と内部分割のhit率、raw構築数、生成root数、
+  index/resident lock待ち・保持時間、全体reserved VRAMをON/OFF各3回で記録した。
+  q_tiles=4/16のraw構築は1760→540、7040→850。全対照で順序付きcertificateとrelation集合が一致した。
+- q_tiles=1の長い対照では未計装master 7.57201秒、final ON 7.47797秒、OFF 7.52457秒（native中央値）。
+  この条件では退行を観測しない。q_tiles=4は約1.9%遅く、内部分割はreserved peakが約101 MB増えるため、全体高速化・VRAM削減とは判定しない。
+- bench_unit/inflight_gpu/advanced_gpuを最終sourceでcacheなし実行し、3件PASS（CPU参照auditは45条件）。
+  #7は受入条件を満たし、この検証PRのマージでCloseする。永続LRU・batch inversion・resident lock範囲縮小は任意の改善案であり、追加のClose条件にしない。
+  Linux計測は所有者の指示によりClose条件から除外する。
+
+証跡・全コマンド・binary hash・各run: [validation/issue7/README.md](../validation/issue7/README.md)。
