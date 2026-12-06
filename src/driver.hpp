@@ -50,7 +50,7 @@ struct Library{
 #ifdef _WIN32
  HMODULE h; explicit Library(const fs::path& p,bool full=false):h(full?LoadLibraryExW(p.c_str(),nullptr,LOAD_WITH_ALTERED_SEARCH_PATH):LoadLibraryW(p.c_str())){if(!h)throw std::runtime_error("LoadLibrary failed: "+p.string()+" error "+std::to_string(GetLastError()));} ~Library(){FreeLibrary(h);} template<class T>T sym(const char* n){auto p=GetProcAddress(h,n);if(!p)throw std::runtime_error(std::string("missing symbol ")+n);return reinterpret_cast<T>(p);}
 #else
- void* h;explicit Library(const fs::path& p,bool=false):h(dlopen(p.c_str(),RTLD_NOW|RTLD_LOCAL)){if(!h)throw std::runtime_error(std::string("dlopen: ")+dlerror());}~Library(){dlclose(h);} template<class T>T sym(const char* n){auto p=dlsym(h,n);if(!p)throw std::runtime_error(std::string("missing symbol ")+n);return reinterpret_cast<T>(p);}
+ void* h;explicit Library(const fs::path& p,bool global=false):h(dlopen(p.c_str(),RTLD_NOW|(global?RTLD_GLOBAL:RTLD_LOCAL))){if(!h)throw std::runtime_error(std::string("dlopen: ")+dlerror());}~Library(){dlclose(h);} template<class T>T sym(const char* n){auto p=dlsym(h,n);if(!p)throw std::runtime_error(std::string("missing symbol ")+n);return reinterpret_cast<T>(p);}
 #endif
  Library(const Library&)=delete;
 };

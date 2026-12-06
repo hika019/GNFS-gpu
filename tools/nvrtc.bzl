@@ -35,6 +35,10 @@ def _impl(ctx):
                 builtins = directory + "/nvrtc-builtins64_130.dll"
                 if not ctx.path(builtins).exists:
                     fail("NVRTC builtins missing from pinned archive: " + builtins)
+            else:
+                builtins = directory + "/libnvrtc-builtins.so.13.0"
+                if not ctx.path(builtins).exists:
+                    fail("NVRTC builtins missing from pinned archive: " + builtins)
             ctx.file("BUILD.bazel", """filegroup(
     name = "runtime",
     srcs = glob([%s], allow_empty = False),
