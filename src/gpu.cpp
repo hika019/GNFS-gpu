@@ -29,8 +29,17 @@ std::vector<char> compile_device_code(int major,int minor,bool cache){auto start
  if(!fs::is_regular_file(builtins_path))
      throw std::runtime_error("NVRTC builtins runfile missing: "+builtins_path.string());
  Library builtins(builtins_path,true);
-#endif
  Library rtc(rtc_path,true);
+#else
+ // NVRTC dlopens libnvrtc-builtins.so.13.0 by soname inside nvrtcCompileProgram.
+ // Pin the matching builtins DSO from the same Bazel repository first so glibc
+ // resolves the already-loaded DT_SONAME without requiring LD_LIBRARY_PATH.
+ const auto builtins_path=rtc_path.parent_path()/"libnvrtc-builtins.so.13.0";
+ if(!fs::is_regular_file(builtins_path))
+     throw std::runtime_error("NVRTC builtins runfile missing: "+builtins_path.string());
+ Library builtins(builtins_path,true);
+ Library rtc(rtc_path,false);
+#endif
 #define RTC(name,signature) using name##_t=int(*)signature;auto name=rtc.sym<name##_t>(#name)
  RTC(nvrtcCreateProgram,(Handle*,const char*,const char*,int,const char* const*,const char* const*));RTC(nvrtcCompileProgram,(Handle,int,const char* const*));RTC(nvrtcGetProgramLogSize,(Handle,size_t*));RTC(nvrtcGetProgramLog,(Handle,char*));RTC(nvrtcGetCUBINSize,(Handle,size_t*));RTC(nvrtcGetCUBIN,(Handle,char*));RTC(nvrtcDestroyProgram,(Handle*));
 #undef RTC
