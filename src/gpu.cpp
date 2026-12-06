@@ -269,8 +269,8 @@ static void score_side(const SideEntries& s,Tile t,CUdeviceptr score){
  if(driver().profile){auto& p=driver().profile_time["score_side"];p.first+=std::chrono::duration<double>(std::chrono::steady_clock::now()-t0).count();p.second++;}}
 // Side-0 fused buckets with the prime of every record (hp/hs): side 0 only stores hits
 // at side-1 survivors, so the side-0 resieve scans them instead of walking its roots.
-struct Captured{Dev<V> buckets,bcount,spill,state,hp,hs;V keys,nseg,cap,scap;
- Captured(V keys_,V nseg_,V cap_,V scap_,V nstate,bool primes):buckets(size_t(keys_)*cap_),bcount(keys_),spill(2*size_t(scap_)),state(nstate),hp(primes?size_t(keys_)*cap_:0),hs(primes?scap_:0),keys(keys_),nseg(nseg_),cap(cap_),scap(scap_){}};
+struct Captured{Dev<V> buckets,bcount,spill,state,hp,hs;V keys,nseg,shift,cap,scap;
+ Captured(V keys_,V nseg_,V shift_,V cap_,V scap_,V nstate,bool primes):buckets(size_t(keys_)*cap_),bcount(keys_),spill(2*size_t(scap_)),state(nstate),hp(primes?size_t(keys_)*cap_:0),hs(primes?scap_:0),keys(keys_),nseg(nseg_),shift(shift_),cap(cap_),scap(scap_){}};
 static bool resieve_buckets(){static bool b=env_v("GNFS_RESIEVE_BUCKETS",1)!=0;return b;}
 // All sparse hits are bucketed, so a row segment can finish both scoring and the
 // conservative norm test without a global per-point score array. Proven side 1
@@ -281,9 +281,10 @@ static bool fused_mark(Tile t,WideSpec sp,const std::array<SideEntries,2>& ent,C
  V n=t.w*t.h,nw=V((U(n)+31)/32),capacity=env_v("GNFS_FUSED_LIST_CAP",std::max<V>(n/16,1024));
  capacity=std::max<V>(1,std::min(capacity,n));
  V shift=segment_shift(t),seg=V(std::min<U>(t.w,U(1)<<shift)),nseg=V((U(t.w)+seg-1)/seg),keys=t.h*nseg,nch=(t.h+63)/64;
+ if(U(seg)*4>48*1024||seg>(1u<<21))return false;
  static const V max_threads=[](){int m=0;auto& d=driver();d.check(d.cuFuncGetAttribute(&m,0,d.function("row_pre_mark")),"row_pre_mark max threads");return V(m);}();
  V threads=std::max<V>(32,std::min(env_v("GNFS_FUSED_THREADS",512),max_threads)/32*32);
- V scap=std::max<V>(1,env_v("GNFS_FUSED_SPILL_CAP",8*t.w)),rcap=256;
+ V scap=std::max<V>(1,env_v("GNFS_FUSED_SPILL_CAP",V(std::min<U>(U(8)*t.w,U(1)<<22)))),rcap=256;
  Dev<V> gate(nw),positions(capacity),scores(capacity);gate.zero();
  for(int side:{1,0}){
   const auto& e=ent[side];
@@ -294,7 +295,7 @@ static bool fused_mark(Tile t,WideSpec sp,const std::array<SideEntries,2>& ent,C
   V cap=std::max<V>(1,V(std::min<double>(seg,double(seg)*e.bucket_density*fraction*1.25+256)));
   cap=std::min<V>(seg,std::max<V>(1,env_v("GNFS_FUSED_BUCKET_CAP",cap)));
   V ngroups=0;for(auto g:e.groups)ngroups+=g.lo!=g.hi&&!g.dense&&g.fk;
-  auto bk=std::make_unique<Captured>(keys,nseg,cap,scap,3+ngroups,!side&&resieve_buckets());auto& buckets=bk->buckets;auto& bcount=bk->bcount;auto& spill=bk->spill;auto& state=bk->state;Dev<V> rare(size_t(rcap)*ngroups);bcount.zero();state.zero();
+  auto bk=std::make_unique<Captured>(keys,nseg,shift,cap,scap,3+ngroups,!side&&resieve_buckets());auto& buckets=bk->buckets;auto& bcount=bk->bcount;auto& spill=bk->spill;auto& state=bk->state;Dev<V> rare(size_t(rcap)*ngroups);bcount.zero();state.zero();
   CUdeviceptr mask=side?0:gate.p;std::vector<V> ranges;V fkg=0;
   auto walk=[&](CUdeviceptr es,V ne,int kind,U tasks,CUdeviceptr list,CUdeviceptr nlist){for(U base=0;base<tasks;){U amount=std::min<U>(tasks-base,U(1)<<24);K(bucket_walk,amount,es,ne,t,base,amount,kind,mask,buckets.p,bcount.p,cap,nseg,shift,spill.p,scap,list,rcap,nlist,state.p,bk->hp.p,bk->hs.p);base+=amount;}};
   for(auto g:e.groups){if(g.lo==g.hi)continue;if(g.dense){ranges.push_back(g.lo);ranges.push_back(g.hi);ranges.push_back(g.cooperative);continue;}
@@ -348,7 +349,7 @@ static void resieve_stats(int side,const SideEntries& e,const Captured* cap,Tile
  fprintf(stderr,"%sprofile resieve_tile side=%d candidates=%u sparse_roots_walked=%llu lattice_points_enumerated=%llu bucket_records_scanned=%llu trial_primes=%u coordinate_roots=%u hits=%llu\n",log_stamp().c_str(),side,nc,(unsigned long long)roots,(unsigned long long)visits,(unsigned long long)records,e.ntrial,e.nroots,(unsigned long long)off[nc]);}
 static U resieve_side(int side,const SideEntries& e,const Captured* cap,Tile t,V nc,V L,CUdeviceptr cs,CUdeviceptr res,CUdeviceptr bits,CUdeviceptr rank,CUdeviceptr coarse,Csr& out,U prev,U prev_master){
  V S=resieve_slots(),hcap=resieve_hcap(L),qcap=S?std::max<V>(1,env_v("GNFS_RESIEVE_QUEUE_CAP",std::max<V>(nc,1024))):0,queued=0;bool wide=resieve_wide()||U(nc)*hcap>UINT32_MAX,exact=false;U live=0;
- auto emit=[&](HitOut h){if(cap)K(bucket_hits,U(cap->keys)*32,cap->keys,cap->nseg,t,cap->buckets.p,cap->bcount.p,cap->hp.p,cap->cap,cap->spill.p,cap->hs.p,cap->state.p,cap->scap,h);else walk_all(e,t,0,h);
+ auto emit=[&](HitOut h){if(cap)K(bucket_hits,U(cap->keys)*32,cap->keys,cap->nseg,cap->shift,t,cap->buckets.p,cap->bcount.p,cap->hp.p,cap->cap,cap->spill.p,cap->hs.p,cap->state.p,cap->scap,h);else walk_all(e,t,0,h);
   if(e.nroots){if(e.rrecip)K(dense_hits,U(nc)*32,nc,cs,e.roots->p,e.rrecip->p,e.nroots,h);else K(dense_rows,U(nc)*32,nc,cs,t.w,e.roots->p,e.nroots,L,res,side,h);}if(e.ntrial)K(trial_hits,U(nc)*32,nc,L,res,side,e.trial->p,e.recip->p,e.ntrial,h);};
  // offsets [0,nc] then state[3]; total and state come back in one copy
  auto start=[&](Dev<V>& cnt){out.off=std::make_unique<Dev<V>>(size_t(nc+1)*(wide?2:1)+3);out.off->zero();cnt.zero();return out.off->p+(U(nc)+1)*(wide?8:4);};
