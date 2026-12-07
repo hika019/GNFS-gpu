@@ -3,7 +3,7 @@
 ## WDDM dispatch制約
 
 `--gpu-dispatch-profile auto`（既定）はCUDAのkernel execution timeout属性で判定する。
-watchdog有効時の`bounded`は、2^20点以下の内部chunk、未解決補因子のCPU引継ぎ、
+watchdog有効時の`bounded`は、2^25点以下の内部chunk、未解決補因子のCPU引継ぎ、
 全launchのevent計測を使う。CPUには元のcofactor設定を渡し、GPUのwork capを棄却条件にしない。
 内部chunk数はlogical tileの座標・shard・再開単位を変更しない。
 
@@ -190,3 +190,6 @@ WDDMではNVMLのプロセス別used_gpu_memoryが利用できない。
 PDHの観測最大は生存期間全体のresident VRAM上限ではなく、短命プロセスを取り逃がす。
 `tools/wddm_events.ps1` はSystemのDisplay/nvlddmkmイベントを指定時刻から照会し、
 照会失敗と0件を区別する。0件でも、実際のdriver reset後の復旧を試したことにはならない。
+
+`GNFS_DISPATCH_MAX_POINTS`でboundedの内部chunk上限を1〜33554432点へ下げられます。
+既定は33554432点で、時間計測・観測上限は維持します。小さくしすぎるとlaunchと同期のoverheadが増えます。

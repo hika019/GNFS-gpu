@@ -14,8 +14,10 @@ struct FakeEvents {
 int main(){
  assert(gnfs::DispatchPolicy::select("auto",true).bounded);
  assert(!gnfs::DispatchPolicy::select("auto",false).bounded);
- assert(gnfs::DispatchPolicy::select("bounded",false).point_limit()==1u<<20);
+ assert(gnfs::DispatchPolicy::select("bounded",false).point_limit()==1u<<25);
  assert(!gnfs::DispatchPolicy::select("throughput",true).bounded);
+ auto bounded=gnfs::DispatchPolicy::select("bounded",false);bounded.set_point_limit("1048576");assert(bounded.point_limit()==1u<<20);
+ for(const auto& value:{"0","33554433","oops","1x"}){bool rejected=false;try{bounded.set_point_limit(value);}catch(const std::invalid_argument&){rejected=true;}assert(rejected);}
  bool invalid=false;try{gnfs::DispatchPolicy::select("typo",true);}catch(const std::invalid_argument&){invalid=true;}assert(invalid);
  FakeEvents a;
  {gnfs::KernelTiming<FakeEvents> t(a,1,2);

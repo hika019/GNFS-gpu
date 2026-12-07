@@ -16,7 +16,7 @@ binary = binary.resolve()
 with tempfile.TemporaryDirectory(prefix='gnfs-dispatch-') as tmp:
     root = Path(tmp)
     env = {k:v for k,v in os.environ.items() if not k.startswith('GNFS_')}
-    env.update(GNFS_NVRTC_CACHE=str(root/'cache'), GNFS_KERNEL_TIMING='1')
+    env.update(GNFS_NVRTC_CACHE=str(root/'cache'), GNFS_KERNEL_TIMING='1', GNFS_DISPATCH_MAX_POINTS='1048576')
     poly = root/'wide.poly'
     primes = [0x8000000b,0x80000407,0x800007d1,0x4000e58bb]
     poly.write_text(f'n: 10763\nY0: {math.prod(primes)-4}\nY1: 2\nc0: -5\nc1: 3\nc2: -1\nc3: 5\n')

@@ -44,6 +44,8 @@ class WddmTest(unittest.TestCase):
             self.assertTrue(status['deadline_reached'])
             self.assertEqual(status['active_pids'],{})
         self.assertEqual(len(spawned),2)  # sampler and this runner's single native child
+        self.assertTrue(spawned[1].args[1].isdigit())  # Native requires N before options.
+        self.assertEqual(spawned[1].args[spawned[1].args.index('--gpu-dispatch-profile')+1], 'auto')
         self.assertTrue(spawned[0].terminated)
         self.assertTrue(spawned[1].killed)
 

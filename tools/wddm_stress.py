@@ -56,7 +56,7 @@ def main(argv=None):
                GNFS_NVRTC_CACHE=str(args.cache.resolve()), CUDA_CACHE_DISABLE='1')
     env.pop('GNFS_PROFILE', None)
     env.pop('GNFS_NVRTC', None)
-    common = [str(binary), '--gpu-dispatch-profile', args.dispatch_profile]
+    common = [str(binary)]
     workloads = {
         's3': common + [N, '--poly-file', str(poly), '--B', '6000000', '--lp', '268435456',
                        '--k', '2', '--width', '8192', '--height', '4096', '--q-min', '1000000',
@@ -64,6 +64,8 @@ def main(argv=None):
         'wide128': common + ['10763', '--poly-file', str(wide_poly), '--B', '100', '--width', '8',
                             '--height', '1', '--tiles', '1', '--all', '--rho', '1048576',
                             '--curves', '8', '--ecm-b1', '2000', '--lpb0', '39', '--lpb1', '39', '--k', '4']}
+    for command in workloads.values():
+        command += ['--gpu-dispatch-profile', args.dispatch_profile]
     result = dict(start_utc=utc(), deadline_utc=args.deadline_utc, workloads=workloads,
                   manifest=bench.manifest(Path.cwd(), [str(binary)], 'bounded-wddm-stress'),
                   binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),

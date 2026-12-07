@@ -57,7 +57,7 @@ GPU 線形代数には `tools/cado-gpu` のイメージを構築し、`--cado-ba
 
 `--gpu-dispatch-profile auto|bounded|throughput` は実行制約の選択です。既定の`auto`は
 CUDAのkernel execution timeout属性を照会し、watchdog有効時に`bounded`を選びます。
-`bounded`は内部chunkを最大2^20点に分割し、補因子の軽量判定後に残る探索をCPUへ引き継ぎます。
+`bounded`は内部chunkを最大2^25点に分割し、補因子の軽量判定後に残る探索をCPUへ引き継ぎます。
 search予算を削ってGPU棄却にはしません。全launchをevent計測し、観測1秒超またはdriver障害で
 後続dispatchを停止します。event待ちは最大64件でstreamを同期し、追加同期回数も記録します。
 これはTDRの防止保証ではありません。実行中kernelのpreemptや取り消しは行わず、
@@ -93,3 +93,6 @@ bazel test //:scale_cpu
 ```
 
 実測値と未検証の範囲は [TEST_RESULTS.txt](TEST_RESULTS.txt)、Msieve の制約と評価は [docs/MSIEVE-EVAL.md](docs/MSIEVE-EVAL.md) に記録します。
+
+`GNFS_DISPATCH_MAX_POINTS`でboundedの内部chunk上限を1〜33554432点へ下げられます。
+既定は33554432点で、時間計測・観測上限は維持します。小さくしすぎるとlaunchと同期のoverheadが増えます。
