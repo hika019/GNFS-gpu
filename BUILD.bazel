@@ -472,3 +472,18 @@ py_test(
     timeout = "long",
     python_version = "3.12",
 )
+
+# Exercise the production collector repeatedly without resetting its CUDA pool.
+cc_library(
+    name = "stress_collect",
+    srcs = ["src/main.cpp"],
+    local_defines = ["main=gnfs_collect_main"],
+    copts = CXX17,
+    deps = [":core", ":gpu_kernels", "@boost.multiprecision"],
+)
+cc_binary(
+    name = "memory_stress",
+    srcs = ["tests/memory_stress.cpp"],
+    copts = CXX17,
+    deps = [":stress_collect", ":core", ":gpu_kernels"],
+)
