@@ -2,7 +2,8 @@
 
 - この文書は判断材料です。**プロジェクトのライセンスは所有者が決めます。** ここでは候補ごとの制約を並べるだけで、推奨はしません。
 - 法的助言ではありません。配布形態によっては専門家の確認が必要です。
-- 調査日: 2026-12-01。「確認済み」はこの日にファイルまたはGitHub APIで確かめた事項、「要確認」は未確認の事項です。
+- 調査日: 2026-12-01（2026-12-07 現行 `MODULE.bazel` へ依存表を同期）。「確認済み」はファイルまたはGitHub API・SourceForge SVNで確かめた事項、「要確認」は未確認の事項です。
+- 状態: **保留（所有者判断）**。プロジェクトライセンスは引き続き未決定とし、外部ソースコードの新規取り込み・再配布は行いません。
 
 ## 1. 現状
 
@@ -20,16 +21,15 @@
 | Python・rules_python・SQLite | ツール類 | BCR `rules_python 1.9.3`、Python 3.12 | PSF-2.0、Apache-2.0、SQLiteはパブリックドメイン | 要確認 |
 | CADO-NFS | Docker内で別プロセスとして実行（任意経路） | `gitlab.inria.fr/cado-nfs` のHEADをcloneするだけで、版は固定していない | LGPL-2.1-or-later（一般的な表記） | 要確認: 版の固定と、ファイル単位の表記 |
 | Cognition版CADO（`cognition-research/cado-nfs-public`） | Docker内で別プロセスとして実行（任意経路） | GitHub | GitHub APIの判定は LGPL-2.1。COPYINGはLGPL 2.1本文 | 確認済み（リポジトリ単位のみ） |
-| Msieve（`origin/Msieve`ブランチの候補） | Bazelでビルドし、別プロセスとして実行 | GitHubの `azet/msieve` @ `c1e7422`（zip） | Readmeに「コード全体をパブリックドメインにする」と記載 | 下記の注意あり |
-| GMP 6.3.0（Msieveが使う） | 静的リンクになる見込み | BCR `gmp 6.3.0.bcr.2` | LGPL-3.0-or-later と GPL-2.0-or-later のデュアル | 要確認: BCRモジュールの内容 |
-| zlib（Msieveが使う） | リンク | BCR `zlib 1.3.1.bcr.9` | Zlib | 要確認 |
+| Msieve（現行 `MODULE.bazel` 既定後段） | Bazel ビルド時に公式 SVN から取得・ビルドし別プロセスとして実行（ソースは本リポジトリへ未同梱、最小パッチ `third_party/msieve/portability.patch` と自前 `wincompat/pthread.h` のみ保持） | 公式 SourceForge SVN `https://svn.code.sf.net/p/msieve/code/trunk` @ **r1136**（`third_party/msieve/r1136.manifest` で 114 ファイルの SHA-256 固定） | `Readme` に「コード全体をパブリックドメインにする」と記載 | 下記の注意あり（旧 `origin/Msieve` の `azet/msieve` は削除済み） |
+| GMP 6.3.0（Msieveが使う） | リンク | BCR `gmp 6.3.0.bcr.5` | LGPL-3.0-or-later と GPL-2.0-or-later のデュアル | 要確認: BCRモジュールの内容とバイナリ配布時の条件 |
+| zlib（Msieveが使う） | リンク | BCR `zlib 1.3.1.bcr.5` | Zlib | 要確認 |
 
 ### Msieveの注意点
 
-1. **由来**: `azet/msieve` はGitHub上で「fork」ではない独立のリポジトリ（確認済み）。公式の配布元（SourceForgeのSVN）のどのrevisionと一致するかは未確認。
-2. **パブリックドメインの扱い**: 作者はReadmeでパブリックドメインを宣言している（確認済み）。ただし国によっては著作権の完全な放棄が認められない（日本では著作者人格権は放棄できない）。実際の利用で問題になるかは要確認。
-3. **同梱物**: アーカイブには `b40c`（CUDAライブラリ）や `zlib` が同梱されている（確認済み）。現在のBazel定義はこれらをビルドしないが、ファイル単位のライセンス表記は未確認。
-4. 全ソースファイルのヘッダに別の著作権表示が無いかは未確認。
+1. **由来**: 現行 `MODULE.bazel` は公式 SourceForge SVN `trunk` の r1136 を `tools/svn.bzl` + `third_party/msieve/r1136.manifest`（114ファイル SHA-256 固定）でビルド時取得している（確認済み）。旧 `origin/Msieve` が参照していた `azet/msieve` は廃止・削除済み。
+2. **パブリックドメインの扱い**: 作者は `Readme` でパブリックドメインを宣言している（確認済み）。ただし国によっては著作権の完全な放棄が認められない（日本では著作者人格権は放棄できない）。実際の利用で問題になるかは要確認。
+3. **同梱物の除外**: `r1136.manifest` 作成時に `cub/`・`stage1_core_gpu/`・`zlib/`・`bin/` 等は除外済みだが、含まれる 114 ファイル全件の個別ヘッダ著作権表示監査は未完了。
 
 ## 3. ライセンス候補と制約
 

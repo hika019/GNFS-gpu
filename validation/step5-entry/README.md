@@ -157,3 +157,65 @@ py -I validation/step5-entry/export_results.py      # このディレクトリ�
 | inflight.json | 6/12の各run、電力、証明書hash |
 | baseline-s3-inflight6.json | 基準3回 |
 | gpu-time.csv、manifest.json、sha256.json | GPU時間、来歴、hash |
+| recheck_master.py / master-recheck-20261207.json | 現行 master (`c9c217e`) での S3-8K / S3-16K 再評価（WSL2 Linux、2026-12-07） |
+
+---
+
+## 追記（2026-12-07 JST）: 既存 Nsight Compute 結果の統合・現行 master での #25 再評価・#54 完了判定
+
+PR #56 時点（2026-12-02）では `ERR_NVGPUCTRPERM` により未計測だった Nsight Compute 指標が、その後の順5c（PR #58）・順5d（PR #59）・#18（PR #63）・#1（PR #64）で実機取得されたため、既存 4 データセットを統合し、現行 `master`（`c9c217e`、PR #67 マージ後）で `#25` の着手ゲートを再評価して `#54` の完了条件を充足させる。
+
+### 1. 既存 Nsight Compute（RTX 4090 / Windows WDDM / ncu 2026.3.1）統合結果
+
+すべて kernel replay・clock 未固定の単発/少数タイル窓であり、通常実行全体の wall time や PCIe 込み転送量とは区別する。
+
+| 出典 | 対象カーネル（条件） | achieved occupancy | DRAM read / write・L2 hit | 主な warp stall・所見 |
+|---|---|---:|---|---|
+| [validation/step5d/ncu-selected.csv](../step5d/ncu-selected.csv) | `bucket_walk` 6 launch（S3、16byte `DeviceEntry`） | `kind=0` non-FK: **92.6–93.2%**<br>`kind=1` FK: **23.7%**（grid 432）・**84.9%**（grid 2611）<br>`kind=2` rare: **7.2–7.7%**（grid 128） | 6 launch 計: read 17.30 MB / write 16.59 MB（launch 0 単独で write 15.94 MB）。global load sectors は旧 32byte Entry 比 −48.8%（32.17M→16.46M） | 40 regs/thread、spill 0。FK 群（grid 432）と rare 群（grid 128）で occupancy 低下・尾部偏り、non-FK で散乱 bucket write が集中（warp stall 内訳は同 CSV で未取得） |
+| [validation/issue1/ncu_csv/current-*.csv](../issue1/ncu.json) | 16K 全カーネル 1タイル×3 q-min（PR #63 後 `85d19108…`） | —（同 CSV は時間・DRAM のみ） | **`row_pre_mark`**: **418–429 MB read** / 8.9–42.4 MB write（replay 時間の **33.0–39.6%**, 5.31–5.96 ms）<br>**`bucket_walk`**: 107–159 MB read / **225–305 MB write**（**32.7–44.1%**, 4.92–7.69 ms）<br>**`cof_coop`**: 0.34–3.83 MB read / 57.9–67.7 MB write（**5.8–11.3%**） | 16K の fused sieve 2カーネルだけで replay 時間の **72–77%** と DRAM トラフィックの大半を占有 |
+| [validation/step5c/ncu-summary-r4.json](../step5c/ncu-summary-r4.json) | `dense_rows` / `wide_strip_csr` / `trial_hits`（`final3`、S3/16K） | `dense_rows`: **76.9–90.8%**<br>`wide_strip_csr`: **7.4–12.9%**（grid 68–220）<br>`trial_hits`: **67.8–83.0%** | `dense_rows` read 1.16–2.83 MB、`wide_strip_csr` read 1.06–2.63 MB（write 0） | `dense_rows`: `long_scoreboard` **15.8–42.3%**, `wait` **19.4–22.7%**, `branch` 8.9–14.5%<br>`wide_strip_csr`: `wait` **38.6–49.0%**, `long_scoreboard` **18.8–30.1%**（小グリッド＋メモリ/依存待ち）<br>`trial_hits`: `long_scoreboard` **27.4–33.2%**, `wait` **21.5–22.5%** |
+| [validation/issue18/ncu-new.csv](../issue18/ncu-new.csv) | `bit_scan_block` / `scan_add32` / `walk` / `walk_fk`（S3、1タイル） | — | L2 sector hit: `bit_scan_block` / `scan_add32` **50.6–52.2%**、`walk` / `walk_fk` **94.5–98.2%** | bitmap prefix 5 launch 計 25.6 µs（16 regs/thread）、`walk`/`walk_fk` 36 regs/thread |
+
+**低消費電力（~247W / 450W TDP）の原因統合**:
+1. **S3 / 16K**: ホストの空き待ちではなく、カーネル内部の **メモリレイテンシ・scoreboard 待ち**（resieve/strip 系で `long_scoreboard` 16–42% ＋ `wait` 19–49%、16K の `row_pre_mark` で 418–429 MB read、`bucket_walk` で 225–305 MB 散乱 write）および **小グリッド／負荷偏りカーネルの低 achieved occupancy**（`bucket_walk` FK 23.7%・rare 7.2–7.7%、`wide_strip_csr` 7.4–12.9%）が主因である。上位カーネルの register spill は 0。
+2. **128bit 補因子 fixture**: 既報告どおり `cof_wide_split` が grid ~6 block（理論 occupancy 33%、SM warp 枠の約 0.1%）で長く動く別問題。
+3. **依然未計測の ncu 項目**: `bucket_walk` / `row_pre_mark` / `cof_wide_split` 固有の warp stall 内訳。
+
+### 2. 現行 master（`c9c217e`）での工程比率と `#25` 着手条件の再評価
+
+`#25` の着手ゲートは「対象工程の critical-path 同期/launch 待ち **10% 以上**、かつ試作で工程 10% 以上または E2E 5% 以上改善」。
+
+#### (A) Windows ネイティブ WDDM の nsys 推移（クリーン環境）
+- 順5b 前（[nsys-summary.json](nsys-summary.json)）: S3 GPU 稼働 90.8–91.8%（**空き 8.2–9.3%**）
+- 順5b 後（[../step5b/nsys-new3-tiles800.json](../step5b/nsys-new3-tiles800.json)）: S3 GPU 稼働 92.8%（**空き 7.2%**）
+- 順5c 後（[../step5c/nsys-r4/nsys-r4-final3-s3-800.json](../step5c/nsys-r4/nsys-r4-final3-s3-800.json), [../step5c/nsys-r4/nsys-r4-final3-k16-200.json](../step5c/nsys-r4/nsys-r4-final3-k16-200.json)）:
+  - **S3-8K**: GPU 稼働 **92.13%**、**空き 7.87%**（隙間中央値 5.97 µs；空き時の 89.4% が submit、10.3% が sync）。1タイル寿命内のホスト往復 36.6% は 6 stream 並行で隠蔽。
+  - **S3-16K**: GPU 稼働 **95.77%**、**空き 4.23%**（隙間中央値 7.84 µs）。
+- 順5d・#60・#18・#64・#65 での Windows A/B（[../step5d/README.md](../step5d/README.md), [../issue18/README.md](../issue18/README.md), [../issue7/README.md](../issue7/README.md)）では、S3 native wall の変化は ±2% 範囲で、bitmap prefix launch も 6→5 へ減少しており、空き率が 10% を明確に超える構造変化は起きていない。
+
+#### (B) 現行 `master`（`c9c217e`）の実測（WSL2 Ubuntu 26.04 + RTX 4090、driver 617.42）
+再現スクリプト: [recheck_master.py](recheck_master.py)、結果: [master-recheck-20261207.json](master-recheck-20261207.json)（binary SHA-256 `43600a830574e53a…`、計測前 GPU util 4% / 21.3W / 空き 19.2 GiB）。全 run で Windows 参照と同一の順序付き証明書 hash（S3-8K: `b7f0b2224c03…`、S3-16K: `f7c29295dd01…`）および `pending=0 / dropped=0` を確認。
+
+| 条件（warm CUBIN、timing off、n=3 交互） | native wall 中央値 [min,max] 秒 | reserved peak GB | D2H MB | 証明書一致 |
+|---|---:|---:|---:|---|
+| S3-8K 1760タイル `inflight=1` | 17.6035 [16.6299, 17.7049] | 0.223 | 815.8 | 一致 |
+| S3-8K 1760タイル `inflight=6`（既定） | 9.0846 [9.0569, 9.4222] | 1.253 | 815.8 | 一致 |
+| S3-8K 1760タイル `inflight=12` | 8.7809 [8.7494, 8.7986] | 2.387 | 815.8 | 一致 |
+| S3-16K 440タイル `inflight=1` | 9.3262 [9.2666, 9.4794] | 0.772 | 1156.4 | 一致 |
+| S3-16K 440タイル `inflight=6`（既定） | 6.0055 [5.8643, 6.0896] | 4.550 | 1156.4 | 一致 |
+
+現行 `master` の工程別 GPU カーネル時間比率（`inflight=1` 全件 CUDA event、重複なし）:
+- **S3-8K（220タイル）**: **sieve 56.1%**（`bucket_walk` 35.0%, `row_pre_mark` 19.3%）、**resieve 22.6%**（`walk_fk` 7.2%, `scan_*` 4.9%, `walk` 2.6%, `wide_strip_csr` 1.6%）、**cofactor 14.0%**（`cof_coop` 10.4%）、certificate 4.4%、setup 2.8%。
+- **S3-16K（64タイル）**: **sieve 70.9%**（`bucket_walk` 36.3%, `row_pre_mark` 33.6%）、**resieve 17.4%**、**cofactor 8.3%**（`cof_coop` 6.6%）、certificate 2.1%、setup 1.3%。
+- **注記（WSL2 環境差）**: WSL2 の WDDM 準仮想化経路では 1 launch/event あたりの API 往復が Windows ネイティブより大きい（S3-8K `inflight=6` で 9.08s 対 Windows 約 7.1s、1/16 event 計測 overhead も WSL2 で +9.9% 対 Windows +0.019%）。それでも `inflight=6→12` の差は −3.3%（VRAM 1.91倍）に留まり、Windows ネイティブの空き率判定に WSL2 値を流用しない。
+
+#### 判定と残課題の引き継ぎ先
+- **`#25`（GPU デバイス側制御）**: Windows ネイティブの GPU 空き率は S3 7.87% / 16K 4.23% で **10% ゲート未満**。現行 `master` でも sieve が 56–71% を占有しているため、**`#25` は前倒しせず順8据え置き**とし、`#14`・`#17` 完了後に再判定する。
+- **残課題の引き継ぎ（`docs/ARCH-PLAN.md` へ反映）**:
+  - `row_pre_mark` DRAM read（16K 418–429 MB）・`bucket_walk` 散乱 write（225–305 MB）・FK 低 occupancy（23.7%）→ **#14**
+  - VRAM プール 2冪断片化・予算強制（16K reserved 4.55 GB 対 requested 2.67 GB）→ **#13** / **#27**
+  - D2H 転送量（S3 815.8 MB / 16K 1,156.4 MB、reject 含む全 `no` 件転送）・残余幅圧縮 → **#17** + **#8**
+  - 128bit `cof_wide_split` 低 SM 充填・WDDM 250ms 超過 → **#46** + **#17/#8** + **#5**
+  - `cof_coop`（S3 10.4%）の片側短絡・`wide_strip_csr` 小グリッド低 occupancy（7.4–12.9%）→ **#6** + **#24**
+  - ホスト同期/launch 往復削減 → **#25** / **#3**（順8据え置き）
+- 以上により `#54` の完了条件（timeline＋ncu 内部指標による支配要因説明、同一証明書・再現データ保存、次段優先順位・前倒し要否の根拠確定と ARCH-PLAN 反映）を満たしたため、本 PR マージ時に **`#54` を Close** する。
