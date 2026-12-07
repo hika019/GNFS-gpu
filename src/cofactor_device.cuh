@@ -10,13 +10,13 @@ template<int Stack>struct CofState {
  W128 stack[Stack],value;U output[Stack],small_value;WMont128 modulus;
  V pick;int top,nf,state,kind;
 };
-__device__ inline bool cof_load128(const V* res,V L,V i,W128& n){
- const V* r=res+U(i)*L;for(V j=4;j<L;j++)if(r[j])return false;
- n={U(r[0])|(L>1?U(r[1])<<32:0),(L>2?U(r[2]):0)|(L>3?U(r[3])<<32:0)};return true;
+__device__ inline bool cof_load128(const V* res,V L0,V L1,V i,W128& n){
+ V len;const V* r=res_ptr(res,L0,L1,i,len);for(V j=4;j<len;j++)if(r[j])return false;
+ n={U(r[0])|(len>1?U(r[1])<<32:0),(len>2?U(r[2]):0)|(len>3?U(r[3])<<32:0)};return true;
 }
-extern "C" __global__ void cof_wide_quick(V nc,V L,const V* res,V* status){
+extern "C" __global__ void cof_wide_quick(V nc,V L0,V L1,const V* res,V* status){
  V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=2*nc||status[i]!=COF_WIDE_PENDING)return;
- W128 n;if(!cof_load128(res,L,i,n)){status[i]=UINT32_MAX;return;}
+ W128 n;if(!cof_load128(res,L0,L1,i,n)){status[i]=UINT32_MAX;return;}
  if(!n.hi)return;
  if((n.lo&1)&&wprime128(WMont128(n)))status[i]=UINT32_MAX-1;
 }
@@ -25,8 +25,8 @@ extern "C" __global__ void cof_wide_select(V n,V side,const V* status,V* list,V*
 extern "C" __global__ void cof_wide_skip(V n,V* status){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n&&status[i]==COF_WIDE_PENDING&&status[i^1]==UINT32_MAX-1)status[i]=UINT32_MAX-1;}
 // Pack similar-sized residuals into each warp. This changes scheduling only;
 // coordinates still determine every candidate's search seeds.
-extern "C" __global__ void cof_wide_hist(V n,V L,const V* res,const V* list,V* hist){V j=blockIdx.x*blockDim.x+threadIdx.x;if(j>=n)return;W128 x;cof_load128(res,L,list[j],x);atomicAdd(hist+wbits128(x),1u);}
-extern "C" __global__ void cof_wide_order(V n,V L,const V* res,const V* list,V* offsets,V* ordered){V j=blockIdx.x*blockDim.x+threadIdx.x;if(j>=n)return;W128 x;cof_load128(res,L,list[j],x);ordered[atomicAdd(offsets+wbits128(x),1u)]=list[j];}
+extern "C" __global__ void cof_wide_hist(V n,V L0,V L1,const V* res,const V* list,V* hist){V j=blockIdx.x*blockDim.x+threadIdx.x;if(j>=n)return;W128 x;cof_load128(res,L0,L1,list[j],x);atomicAdd(hist+wbits128(x),1u);}
+extern "C" __global__ void cof_wide_order(V n,V L0,V L1,const V* res,const V* list,V* offsets,V* ordered){V j=blockIdx.x*blockDim.x+threadIdx.x;if(j>=n)return;W128 x;cof_load128(res,L0,L1,list[j],x);ordered[atomicAdd(offsets+wbits128(x),1u)]=list[j];}
 __device__ U group_brent64(U n,U seed,U budget,V* pick,U* value,const CofGroup& cg){
  V lane=cg.lane;if(!(n&1))return 2;if(n<4)return 0;Mont64 m(n);U sd=seed+2*U(lane),c=m.enc(sd%(n-1)+1),y=m.enc(sd%(n-3)+2),x=y,ys=y,q=m.one,g=1,r=1,used=0;bool dead=false;
  while(true){x=y;for(U i=0;i<r;i++)y=add(m.prod(y,y),c,n);used+=r;bool any=false;
@@ -60,9 +60,9 @@ __device__ W128 coop_brent128(const WMont128& m,U seed,U budget,V* pick,W128* va
   if(cg.all(dead)||used>budget)return {};
  }
 }
-template<int Width>__device__ void wide_split_group(const V* list,const V* count,V L,const V* res,const Candidate* cs,Options o,V stride,V* status,U* factors,const U* powers,V npowers,const U* primes2,V nprimes2,V partial){
- constexpr int Jobs=32/Width,Stack=Width==32?MAXF:4;V job=blockIdx.x*Jobs+threadIdx.x/Width;if(job>=*count)return;CofGroup cg(Width);V i=list[job],lane=cg.lane;W128 original;cof_load128(res,L,i,original);o=side_options(o,i%2);
- U seed=U(cs[i/2].pos)+31*(i%2)+1;
+template<int Width>__device__ void wide_split_group(const V* list,const V* count,V L0,V L1,const V* res,const V* pos,Options o,V stride,V* status,void* factors,int fac32,const U* powers,V npowers,const U* primes2,V nprimes2,V partial){
+ constexpr int Jobs=32/Width,Stack=Width==32?MAXF:4;V job=blockIdx.x*Jobs+threadIdx.x/Width;if(job>=*count)return;CofGroup cg(Width);V i=list[job],lane=cg.lane;W128 original;cof_load128(res,L0,L1,i,original);o=side_options(o,i%2);
+ U seed=U(pos[i/2])+31*(i%2)+1;
  __shared__ CofState<Stack> shared[Jobs];auto& st=shared[threadIdx.x/Width];
  auto& stack=st.stack;auto& value=st.value;auto& output=st.output;auto& small_value=st.small_value;
  auto& modulus=st.modulus;auto& pick=st.pick;auto& top=st.top;auto& nf=st.nf;auto& state=st.state;auto& kind=st.kind;
@@ -85,11 +85,14 @@ template<int Width>__device__ void wide_split_group(const V* list,const V* count
  if(lane)return;
  if(state){status[i]=state==4?COF_ARITH_ERROR:(state==3?COF_WIDE_PENDING:UINT32_MAX-1);return;}
  if(nf>int(stride)){status[i]=COF_ARITH_ERROR;return;}
- status[i]=V(nf);for(int j=0;j<nf;j++)factors[U(i)*stride+j]=output[j];
+ if(fac32){for(int j=0;j<nf;j++)if(output[j]>UINT32_MAX){status[i]=COF_ARITH_ERROR;return;}
+  for(int j=0;j<nf;j++)((V*)factors)[U(i)*stride+j]=V(output[j]);}
+ else{for(int j=0;j<nf;j++)((U*)factors)[U(i)*stride+j]=output[j];}
+ status[i]=V(nf);
 }
-extern "C" __global__ void cof_wide_split(const V* list,const V* count,V L,const V* res,const Candidate* cs,Options o,V stride,V* status,U* factors,const U* powers,V npowers,const U* primes2,V nprimes2,V partial){wide_split_group<32>(list,count,L,res,cs,o,stride,status,factors,powers,npowers,primes2,nprimes2,partial);}
-extern "C" __global__ void cof_wide_split8(const V* list,const V* count,V L,const V* res,const Candidate* cs,Options o,V stride,V* status,U* factors,const U* powers,V npowers,const U* primes2,V nprimes2,V partial){wide_split_group<8>(list,count,L,res,cs,o,stride,status,factors,powers,npowers,primes2,nprimes2,partial);}
-extern "C" __global__ void cof_wide_split4(const V* list,const V* count,V L,const V* res,const Candidate* cs,Options o,V stride,V* status,U* factors,const U* powers,V npowers,const U* primes2,V nprimes2,V partial){wide_split_group<4>(list,count,L,res,cs,o,stride,status,factors,powers,npowers,primes2,nprimes2,partial);}
+extern "C" __global__ void cof_wide_split(const V* list,const V* count,V L0,V L1,const V* res,const V* pos,Options o,V stride,V* status,void* factors,int fac32,const U* powers,V npowers,const U* primes2,V nprimes2,V partial){wide_split_group<32>(list,count,L0,L1,res,pos,o,stride,status,factors,fac32,powers,npowers,primes2,nprimes2,partial);}
+extern "C" __global__ void cof_wide_split8(const V* list,const V* count,V L0,V L1,const V* res,const V* pos,Options o,V stride,V* status,void* factors,int fac32,const U* powers,V npowers,const U* primes2,V nprimes2,V partial){wide_split_group<8>(list,count,L0,L1,res,pos,o,stride,status,factors,fac32,powers,npowers,primes2,nprimes2,partial);}
+extern "C" __global__ void cof_wide_split4(const V* list,const V* count,V L0,V L1,const V* res,const V* pos,Options o,V stride,V* status,void* factors,int fac32,const U* powers,V npowers,const U* primes2,V nprimes2,V partial){wide_split_group<4>(list,count,L0,L1,res,pos,o,stride,status,factors,fac32,powers,npowers,primes2,nprimes2,partial);}
 // Independent GPU/Boost tests exercise arithmetic at the full 128-bit boundary.
 extern "C" __global__ void w128_arithmetic_probe(V n,const W128* in,W128* out){
  V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=n)return;

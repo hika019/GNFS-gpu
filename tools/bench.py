@@ -71,6 +71,8 @@ def parse_log(text):
             out.update({'gpu_memory_' + k: number(v) for k, v in fields.items()})
         elif line.startswith('entry_sharing '):
             out.update({'entry_sharing_' + k: int(v) for k, v in fields.items()})
+        elif line.startswith('cofactor_compaction '):
+            out.update({'cofactor_compaction_' + k: int(v) for k, v in fields.items()})
         elif line.startswith('sieve-only:'):
             out['new_relations'] = int(fields['relations'])
             out['duplicates_skipped'] = int(fields['duplicates_skipped'])
