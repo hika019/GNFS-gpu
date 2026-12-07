@@ -1,0 +1,223 @@
+{
+  "base_commit": "9623df0",
+  "date_jst": "2026-12-07",
+  "device": "RTX 4090 / WDDM",
+  "mode": "short isolated regression, cold throughput then warm bounded; not a performance comparison",
+  "binary_sha256": "0893b1bfa5218fcc5ee2c9a13f4237cc6f1c0ae7daa9d9408b8a0e79476536e9",
+  "test_log_sha256": "ee120ba0622c71bfd24ccf352eb900d6c004b2f982f8d073f6833ae886ac7e73",
+  "runs": [
+    {
+      "name": "wide-throughput",
+      "profile": "throughput",
+      "nvrtc_cache": "miss",
+      "wall_seconds": 22.2566,
+      "cpu_cofactor_sides": 0,
+      "launches": 62,
+      "samples": 62,
+      "dropped": 0,
+      "max_ms": 385.651367,
+      "worst_kernel_p99_upper_ms": 385.651367,
+      "slowest_kernel": "cof_wide_split",
+      "cofactor_kernels": [
+        {
+          "kernel": "cof_finish",
+          "samples": 1,
+          "max_ms": 0.0364480019,
+          "p99_upper_ms": 0.0364480019
+        },
+        {
+          "kernel": "cof_quick",
+          "samples": 1,
+          "max_ms": 0.050751999,
+          "p99_upper_ms": 0.050751999
+        },
+        {
+          "kernel": "cof_select",
+          "samples": 1,
+          "max_ms": 0.0360639989,
+          "p99_upper_ms": 0.0360639989
+        },
+        {
+          "kernel": "cof_wide_quick",
+          "samples": 1,
+          "max_ms": 0.0604160018,
+          "p99_upper_ms": 0.0604160018
+        },
+        {
+          "kernel": "cof_wide_select",
+          "samples": 4,
+          "max_ms": 0.0368640013,
+          "p99_upper_ms": 0.0368640013
+        },
+        {
+          "kernel": "cof_wide_skip",
+          "samples": 4,
+          "max_ms": 0.0594879985,
+          "p99_upper_ms": 0.0594879985
+        },
+        {
+          "kernel": "cof_wide_split",
+          "samples": 2,
+          "max_ms": 385.651367,
+          "p99_upper_ms": 385.651367
+        }
+      ]
+    },
+    {
+      "name": "wide-bounded",
+      "profile": "bounded",
+      "nvrtc_cache": "hit",
+      "wall_seconds": 0.173933,
+      "cpu_cofactor_sides": 8,
+      "launches": 52,
+      "samples": 52,
+      "dropped": 0,
+      "max_ms": 0.0430079997,
+      "worst_kernel_p99_upper_ms": 0.0430079997,
+      "slowest_kernel": "make_entries",
+      "cofactor_kernels": [
+        {
+          "kernel": "cof_pending_cpu",
+          "samples": 1,
+          "max_ms": 0.0304959994,
+          "p99_upper_ms": 0.0304959994
+        },
+        {
+          "kernel": "cof_quick",
+          "samples": 1,
+          "max_ms": 0.0265599992,
+          "p99_upper_ms": 0.0265599992
+        },
+        {
+          "kernel": "cof_wide_cpu",
+          "samples": 1,
+          "max_ms": 0.0267200004,
+          "p99_upper_ms": 0.0267200004
+        }
+      ]
+    },
+    {
+      "name": "wide-auto",
+      "profile": "auto",
+      "nvrtc_cache": "hit",
+      "wall_seconds": 0.167459,
+      "cpu_cofactor_sides": 8,
+      "launches": 52,
+      "samples": 52,
+      "dropped": 0,
+      "max_ms": 0.0569920018,
+      "worst_kernel_p99_upper_ms": 0.0569920018,
+      "slowest_kernel": "bits_list",
+      "cofactor_kernels": [
+        {
+          "kernel": "cof_pending_cpu",
+          "samples": 1,
+          "max_ms": 0.0295359995,
+          "p99_upper_ms": 0.0295359995
+        },
+        {
+          "kernel": "cof_quick",
+          "samples": 1,
+          "max_ms": 0.0223680008,
+          "p99_upper_ms": 0.0223680008
+        },
+        {
+          "kernel": "cof_wide_cpu",
+          "samples": 1,
+          "max_ms": 0.0275839996,
+          "p99_upper_ms": 0.0275839996
+        }
+      ]
+    },
+    {
+      "name": "geometry-throughput",
+      "profile": "throughput",
+      "nvrtc_cache": "hit",
+      "wall_seconds": 0.327427,
+      "cpu_cofactor_sides": 0,
+      "launches": 89,
+      "samples": 89,
+      "dropped": 0,
+      "max_ms": 0.275456011,
+      "worst_kernel_p99_upper_ms": 0.275456011,
+      "slowest_kernel": "wide_mark",
+      "cofactor_kernels": [
+        {
+          "kernel": "cof_coop",
+          "samples": 1,
+          "max_ms": 0.160735995,
+          "p99_upper_ms": 0.160735995
+        },
+        {
+          "kernel": "cof_finish",
+          "samples": 1,
+          "max_ms": 0.0153599996,
+          "p99_upper_ms": 0.0153599996
+        },
+        {
+          "kernel": "cof_quick",
+          "samples": 1,
+          "max_ms": 0.128000006,
+          "p99_upper_ms": 0.128000006
+        },
+        {
+          "kernel": "cof_select",
+          "samples": 1,
+          "max_ms": 0.00515200011,
+          "p99_upper_ms": 0.00515200011
+        },
+        {
+          "kernel": "cof_wide_quick",
+          "samples": 1,
+          "max_ms": 0.016384,
+          "p99_upper_ms": 0.016384
+        },
+        {
+          "kernel": "cof_wide_select",
+          "samples": 4,
+          "max_ms": 0.0245760009,
+          "p99_upper_ms": 0.0245760009
+        },
+        {
+          "kernel": "cof_wide_skip",
+          "samples": 4,
+          "max_ms": 0.0120320003,
+          "p99_upper_ms": 0.0120320003
+        }
+      ]
+    },
+    {
+      "name": "geometry-bounded",
+      "profile": "bounded",
+      "nvrtc_cache": "hit",
+      "wall_seconds": 0.343698,
+      "cpu_cofactor_sides": 9413,
+      "launches": 211,
+      "samples": 211,
+      "dropped": 0,
+      "max_ms": 0.155264005,
+      "worst_kernel_p99_upper_ms": 0.155264005,
+      "slowest_kernel": "wide_mark",
+      "cofactor_kernels": [
+        {
+          "kernel": "cof_pending_cpu",
+          "samples": 3,
+          "max_ms": 0.00409599999,
+          "p99_upper_ms": 0.00409599999
+        },
+        {
+          "kernel": "cof_quick",
+          "samples": 3,
+          "max_ms": 0.0819199979,
+          "p99_upper_ms": 0.0819199979
+        },
+        {
+          "kernel": "cof_wide_cpu",
+          "samples": 3,
+          "max_ms": 0.0184640009,
+          "p99_upper_ms": 0.0184640009
+        }
+      ]
+    }
+  ]
+}

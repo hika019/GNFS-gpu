@@ -1,15 +1,39 @@
 # 非同期カーネル計測と再現ベンチ（#44・#46）
 
-## 使い方
+## WDDM dispatch制約
+
+`--gpu-dispatch-profile auto`（既定）はCUDAのkernel execution timeout属性で判定する。
+watchdog有効時の`bounded`は、2^20点以下の内部chunk、未解決補因子のCPU引継ぎ、
+全launchのevent計測を使う。CPUには元のcofactor設定を渡し、GPUのwork capを棄却条件にしない。
+内部chunk数はlogical tileの座標・shard・再開単位を変更しない。
+
+boundedではpending event対が64件に達した場合だけ追加stream同期を行う。
+`kernel_timing extra_syncs`にその回数を出す。GNFS_PROFILEの同期計測を指定した場合は
+その計測で各launchの経過時間を検査する。event計測時はsample_every=1を必須にする。
+観測maxが1000msを超えた場合、後続launchを止めてexit 2にする。
+この観測は完了後であり、OS watchdogより先に停止する保証や時間によるpreemptionではない。
+CUDA timeout/driver errorはallocation OOMとして再試行せず、同じCUDA contextを再利用しない。
+新プロセスから同じコマンドで確定済みrelation shardを再開する。
+
+ECM/BrentのGPU checkpoint分割、FKの極端なroot密度、GPU Krylov/Mksolは未対応。
+GPUの長い補因子dispatchはCPUへ逃がす初期実装で、性能とのtrade-offを測定する必要がある。
+既定TDR設定・レジストリは変更しない。30分以上の混合負荷と実driver reset後の再開は別途受入検証が必要。
+
+`tools/wddm_stress.py --dispatch-profile bounded`で制約経路を指定できる。
+reportは各run/各kernelのp99上界<=250ms、max<=1000msを必須にし、sample欠落も不合格にする。
+このp99判定はrun別上界に対する保守的な判定で、pooled p99を再構成した値ではない。
+`application_stress_passed`とは別にdriver-events.jsonの照会可否・範囲・reset件数を確認する。
+
+## 使い方（throughputプロファイル）
 
 GPU収集で `GNFS_KERNEL_TIMING=1` を指定するとCUDA event計測を有効にする。
-既定は無効。`GNFS_KERNEL_SAMPLE_EVERY=16` は、各ストリーム・工程・カーネルの
+`throughput`では既定は無効。`bounded`では常に全件計測する。`GNFS_KERNEL_SAMPLE_EVERY=16` は、各ストリーム・工程・カーネルの
 最初と以降16回ごとを測る。未指定の1は全launchを測る。
 同期する従来の `GNFS_PROFILE` とは併用できない。
 
 event対はストリームごとに最大256個を再利用する。開始・終了eventをそのストリームへ
 recordし、既存のD2H待ちやストリーム返却時の同期が完了した後だけelapsed timeを読む。
-計測のための `cuCtxSynchronize` / `cuStreamSynchronize` / `cuEventSynchronize` は追加しない。
+`throughput`では計測のための `cuCtxSynchronize` / `cuStreamSynchronize` / `cuEventSynchronize` は追加しない。
 容量不足やキャンセルはdropとして記録する。`kernel_timing` のpendingと
 各 `kernel_time` のdroppedが0でない試行を、完全な計測として扱わない。
 

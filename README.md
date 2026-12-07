@@ -55,6 +55,14 @@ GPU 線形代数には `tools/cado-gpu` のイメージを構築し、`--cado-ba
 
 収集側では関係式の重複を除かず、検証を通ったものをすべて保存します。厳密な重複除去は後段が正規化した `(a,b)` で行います。`GNFS_GEOMETRIC_DEDUP=1` は以前の幾何学的な除去を有効にしますが、正しい関係式を落とすことがあるため診断専用です。このとき保存先の manifest は `raw-v1` になります。
 
+`--gpu-dispatch-profile auto|bounded|throughput` は実行制約の選択です。既定の`auto`は
+CUDAのkernel execution timeout属性を照会し、watchdog有効時に`bounded`を選びます。
+`bounded`は内部chunkを最大2^20点に分割し、補因子の軽量判定後に残る探索をCPUへ引き継ぎます。
+search予算を削ってGPU棄却にはしません。全launchをevent計測し、観測1秒超またはdriver障害で
+後続dispatchを停止します。event待ちは最大64件でstreamを同期し、追加同期回数も記録します。
+これはTDRの防止保証ではありません。実行中kernelのpreemptや取り消しは行わず、
+停止後はプロセスを再起動して確定済みshardから再開します。`throughput`は従来のGPU探索経路です。
+
 `--gpu-memory-budget-mib N` はresident FB・全stream・未完了バッファを含む実確保量の上限です。
 未指定時は初期空きVRAMの80%、指定時もその値との小さい方を使います。context・driver・他プロセスの使用量は
 初期空き量に反映しますが、この上限はプロセスのpool確保量です。ボード全体の使用量の上限ではありません。
@@ -75,7 +83,7 @@ GPU 実行の終了時には `gpu_memory` 行に、デバイスメモリの要�
 
 `GNFS_GPU_DEVICE` は使う GPU の番号（既定 0）、`GNFS_NVRTC_CACHE` はコンパイル済み GPU コードのキャッシュ先です。`GNFS_PROFILE=1` はカーネルごとの時間を表示しますが、毎回同期するため性能計測には使いません。`--audit` と `--exact-audit` は GPU の結果を独立した CPU 参照と照合します。
 
-`GNFS_KERNEL_TIMING=1` は追加の同期をせずにCUDA eventでGPU収集を計測します。`GNFS_KERNEL_SAMPLE_EVERY=16` で間引き、未指定の1で全件を測ります。cold/warmとoff/onの比較には `//:timing_study` を使います。再実行手順、実測overhead、工程別の内訳と制約は [docs/MEASUREMENT.md](docs/MEASUREMENT.md) にあります。
+`throughput`プロファイルの`GNFS_KERNEL_TIMING=1` は追加の同期をせずにCUDA eventでGPU収集を計測します。`GNFS_KERNEL_SAMPLE_EVERY=16` で間引き、未指定の1で全件を測ります。cold/warmとoff/onの比較には `//:timing_study` を使います。再実行手順、実測overhead、工程別の内訳と制約は [docs/MEASUREMENT.md](docs/MEASUREMENT.md) にあります。
 
 ## 検証
 

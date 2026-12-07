@@ -265,7 +265,7 @@ cc_library(
     linkopts = select({":windows": [], "//conditions:default": ["-ldl"]}),
 )
 
-cc_library(name = "kernel_timing", hdrs = ["src/kernel_timing.hpp"], copts = CXX17)
+cc_library(name = "kernel_timing", hdrs = ["src/kernel_timing.hpp", "src/dispatch_policy.hpp"], copts = CXX17)
 
 cc_test(
     name = "kernel_timing_unit",
@@ -451,6 +451,19 @@ py_test(
     name = "memory_gpu",
     srcs = ["tests/memory_gpu.py"],
     main = "tests/memory_gpu.py",
+    args = ["$(rlocationpath :gnfs_native)"],
+    data = [":gnfs_native"],
+    deps = ["@rules_python//python/runfiles"],
+    tags = ["manual", "requires-gpu", "no-remote-exec", "no-cache"],
+    size = "large",
+    timeout = "long",
+    python_version = "3.12",
+)
+
+py_test(
+    name = "dispatch_gpu",
+    srcs = ["tests/dispatch_gpu.py"],
+    main = "tests/dispatch_gpu.py",
     args = ["$(rlocationpath :gnfs_native)"],
     data = [":gnfs_native"],
     deps = ["@rules_python//python/runfiles"],

@@ -48,10 +48,16 @@ std::vector<char> compile_device_code(int major,int minor,bool cache){auto start
  try{std::string arch="--gpu-architecture=sm_"+std::to_string(major)+std::to_string(minor);const char* opts[]={arch.c_str(),"--std=c++17","--fmad=false","--ftz=false"};int status=nvrtcCompileProgram(program,4,opts);if(status){size_t n=0;nvrtcGetProgramLogSize(program,&n);std::vector<char> log(n+1,0);if(n)nvrtcGetProgramLog(program,log.data());throw std::runtime_error(std::string("NVRTC compilation failed: ")+log.data());}size_t n=0;ok(nvrtcGetCUBINSize(program,&n),"nvrtcGetCUBINSize");code.resize(n);ok(nvrtcGetCUBIN(program,code.data()),"nvrtcGetCUBIN");}catch(...){nvrtcDestroyProgram(&program);throw;}ok(nvrtcDestroyProgram(&program),"nvrtcDestroyProgram");
  auto compiled=std::chrono::steady_clock::now();save_cubin(path,code);std::cerr<<log_stamp()<<"nvrtc cache="<<(path.empty()?"disabled":"miss")<<" compile_seconds="<<std::chrono::duration<double>(compiled-started).count()<<" setup_seconds="<<std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count()<<"\n";return code;
 }
+static std::string dispatch_profile="auto";
+void configure_gpu_dispatch(const std::string& profile){DispatchPolicy::select(profile,false);dispatch_profile=profile;}
 Driver::Driver(){
  if(timing&&profile)throw std::runtime_error("GNFS_KERNEL_TIMING cannot be combined with synchronous GNFS_PROFILE");
  if(timing)if(auto v=std::getenv("GNFS_KERNEL_SAMPLE_EVERY")){std::string s(v);if(s.empty()||s.find_first_not_of("0123456789")!=std::string::npos)throw std::runtime_error("GNFS_KERNEL_SAMPLE_EVERY must be positive");auto n=std::stoull(s);if(!n||n>UINT32_MAX)throw std::runtime_error("GNFS_KERNEL_SAMPLE_EVERY is out of range");sample_every=unsigned(n);}
  check(cuInit(0),"cuInit");int ordinal=0;if(auto v=std::getenv("GNFS_GPU_DEVICE")){std::string s(v);if(s.empty()||s.find_first_not_of("0123456789")!=std::string::npos)throw std::runtime_error("GNFS_GPU_DEVICE must be a nonnegative integer");size_t at=0;unsigned long x=std::stoul(s,&at);if(at!=s.size()||x>INT_MAX)throw std::runtime_error("GNFS_GPU_DEVICE is out of range");ordinal=int(x);}check(cuDeviceGet(&dev,ordinal),"cuDeviceGet");int major=0,minor=0;check(cuDeviceGetAttribute(&major,75,dev),"compute major");check(cuDeviceGetAttribute(&minor,76,dev),"compute minor");
+ int watchdog=0;check(cuDeviceGetAttribute(&watchdog,17,dev),"kernel execution timeout attribute");
+ dispatch=DispatchPolicy::select(dispatch_profile,watchdog!=0);
+ if(dispatch.bounded){if(sample_every!=1)throw std::runtime_error("bounded dispatch requires GNFS_KERNEL_SAMPLE_EVERY=1");timing=!profile;}
+ std::cerr<<log_stamp()<<"gpu_dispatch profile="<<(dispatch.bounded?"bounded":"throughput")<<" watchdog="<<watchdog<<" point_limit="<<dispatch.point_limit()<<" observed_limit_ms="<<dispatch.observed_limit_ms()<<" cofactor="<<(dispatch.bounded?"cpu":"gpu")<<"\n";
  auto code=compile_device_code(major,minor,true);
  check(cuDevicePrimaryCtxRetain(&ctx,dev),"cuDevicePrimaryCtxRetain");try{check(cuCtxSetCurrent(ctx),"cuCtxSetCurrent");int status=cuModuleLoadData(&module,code.data());if(status){auto fresh=compile_device_code(major,minor,false);check(cuModuleLoadData(&module,fresh.data()),"cuModuleLoadData fresh");save_cubin(cubin_path(major,minor),fresh);}}catch(...){cuDevicePrimaryCtxRelease_v2(dev);ctx=nullptr;throw;}
 }
@@ -487,12 +493,13 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
  Dev<V> statuses(size_t(no)*2),fac(size_t(no)*2*b.factor_stride*(fac32?1:2));fac.zero();
  // Audit mode keeps the unstaged kernel: the host re-checks every GPU rejection.
  bool use_wide=env_v("GNFS_GPU_WIDE_COFACTOR",1)!=0;
- if(o.audit){K(wide_cofactor,U(no)*2,no,L0,L1,ores.p,out_pos.p,o,b.factor_stride,statuses.p,fac.p,int(fac32));if(use_wide)K(cof_wide_quick,U(no)*2,no,L0,L1,ores.p,statuses.p);}
+ if(driver().dispatch.bounded){K(cof_quick,U(no)*2,no,L0,L1,ores.p,o,b.factor_stride,statuses.p,fac.p,int(fac32));K(cof_pending_cpu,U(no)*2,V(no*2),statuses.p);}
+ else if(o.audit){K(wide_cofactor,U(no)*2,no,L0,L1,ores.p,out_pos.p,o,b.factor_stride,statuses.p,fac.p,int(fac32));if(use_wide)K(cof_wide_quick,U(no)*2,no,L0,L1,ores.p,statuses.p);}
  else{K(cof_quick,U(no)*2,no,L0,L1,ores.p,o,b.factor_stride,statuses.p,fac.p,int(fac32));if(use_wide)K(cof_wide_quick,U(no)*2,no,L0,L1,ores.p,statuses.p);Dev<V> list(size_t(no)*2),count(1);
   count.zero();K(cof_select,U(no)*2,V(no*2),statuses.p,list.p,count.p);V m=count.get(0);driver().count("pending",m);
   if(m)driver().launch("cof_coop",m,coop_threads(m),list.p,count.p,L0,L1,ores.p,out_pos.p,o,b.factor_stride,statuses.p,fac.p,int(fac32));
   K(cof_finish,U(no)*2,V(no*2),statuses.p);}
- if(use_wide){
+ if(use_wide&&!driver().dispatch.bounded){
   Dev<V> list(no),count(1);
   // Cheap work on BOTH sides can expose an oversized prime before spending a
   // full search on its partner. Unresolved cheap searches stay pending; only
@@ -600,7 +607,8 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
 // exhaustion also splits. Row splitting preserves row-major candidate order and
 // logical tile coordinates; at h=1 split columns.
 static WideBatch gpu_split(Tile t,const std::array<const std::vector<FBRoot>*,2>& base,const std::array<std::vector<FBRoot>,2>& extra,Options o,WideSpec sp,const std::vector<V>& coeff,const std::vector<V>& signs,const std::vector<V>& bound,bool keep_rejected){
- bool one=t.h==1&&t.w==1;if(o.all&&!one&&U(t.w)*t.h>U(candidate_chunk())*3/2)driver().count("candidate_chunk_presplits",1);
+ bool one=t.h==1&&t.w==1;if(!one&&U(t.w)*t.h>driver().dispatch.point_limit())driver().count("dispatch_chunk_presplits",1);
+ else if(o.all&&!one&&U(t.w)*t.h>U(candidate_chunk())*3/2)driver().count("candidate_chunk_presplits",1);
  else try{auto batch=gpu_wide_chunk(t,base,extra,o,sp,coeff,signs,bound,keep_rejected);entry_chunk_complete();return batch;}catch(const ChunkSplit&){driver().count("candidate_chunk_splits",1);entry_chunk_complete();}catch(const CudaError& e){if(e.code!=2)throw;if(one)throw std::runtime_error(std::string("GPU memory budget cannot fit the minimum chunk and resident tables: ")+e.what());driver().synchronize_stream();stream_holds().clear();pool().completed();pool().trim();driver().count("memory_chunk_splits",1);}
  Tile left=t,right=t;V offset;
  if(t.h>1){left.h=t.h/2;right.h=t.h-left.h;right.j0+=left.h;offset=left.h*t.w;}

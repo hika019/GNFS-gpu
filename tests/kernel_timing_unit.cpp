@@ -1,4 +1,5 @@
 #include "src/kernel_timing.hpp"
+#include "src/dispatch_policy.hpp"
 #include <cassert>
 #include <iostream>
 #include <random>
@@ -11,6 +12,11 @@ struct FakeEvents {
  void existing_algorithm_wait(){for(auto e:issued)e->ready=true;issued.clear();}
 };
 int main(){
+ assert(gnfs::DispatchPolicy::select("auto",true).bounded);
+ assert(!gnfs::DispatchPolicy::select("auto",false).bounded);
+ assert(gnfs::DispatchPolicy::select("bounded",false).point_limit()==1u<<20);
+ assert(!gnfs::DispatchPolicy::select("throughput",true).bounded);
+ bool invalid=false;try{gnfs::DispatchPolicy::select("typo",true);}catch(const std::invalid_argument&){invalid=true;}assert(invalid);
  FakeEvents a;
  {gnfs::KernelTiming<FakeEvents> t(a,1,2);
   auto x=t.begin("sieve","walk");a.clock+=2;t.end(x);
@@ -23,6 +29,13 @@ int main(){
   assert(a.creates==4&&t.pending_count()==0);x=t.begin("setup","failed");t.cancel(x);assert(t.stats["setup/failed"].dropped==1);a.existing_algorithm_wait();
  }
  assert(a.creates==a.destroys);
+ {gnfs::KernelTiming<FakeEvents> t(a,1);
+  auto x=t.begin("cofactor","slow");a.clock+=1001;t.end(x);a.existing_algorithm_wait();
+  bool exceeded=false;try{t.drain(1000);}catch(const std::runtime_error& e){exceeded=std::string(e.what()).find("cofactor/slow")!=std::string::npos;}
+  assert(exceeded&&t.pending_count()==0&&t.stats["cofactor/slow"].max_ms==1001);
+  x=t.begin("sieve","short");a.clock+=1000;t.end(x);a.existing_algorithm_wait();t.drain(1000);
+  assert(t.stats["sieve/short"].samples==1);
+ }
  {gnfs::KernelTiming<FakeEvents> t(a,3);for(int i=0;i<10;++i){auto x=t.begin("resieve","scan");a.clock+=1;t.end(x);a.existing_algorithm_wait();t.drain();}
   assert(t.stats["resieve/scan"].launches==10&&t.stats["resieve/scan"].samples==4);}
  std::mt19937 rng(44);gnfs::KernelStats stats;std::vector<double> reference;

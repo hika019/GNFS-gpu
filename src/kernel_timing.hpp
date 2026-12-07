@@ -44,7 +44,12 @@ public:
   try{api.event_record(slots[i].first);}catch(...){free.push_back(i);throw;}return i;}
  void end(size_t i){if(i==none)return;api.event_record(slots[i].last);pending.push_back(i);}
  void cancel(size_t i){if(i!=none){++slots[i].stats->dropped;free.push_back(i);}}
- void drain(){for(auto i:pending){auto& x=slots[i];x.stats->add(api.event_elapsed(x.first,x.last));free.push_back(i);}pending.clear();}
+ void drain(double limit_ms=0){bool exceeded=false;std::string kernel;
+  for(auto i:pending){auto& x=slots[i];double ms=api.event_elapsed(x.first,x.last);x.stats->add(ms);free.push_back(i);
+   if(limit_ms&&ms>limit_ms){exceeded=true;for(auto& kv:stats)if(&kv.second==x.stats)kernel=kv.first;}}
+  pending.clear();
+  if(exceeded)throw std::runtime_error("GPU dispatch exceeded observed time budget: "+kernel+"; restart from committed relation shards");
+ }
  size_t pending_count()const{return pending.size();}
  size_t event_pairs()const{return slots.size();}
 };

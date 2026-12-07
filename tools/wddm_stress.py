@@ -38,6 +38,7 @@ def main(argv=None):
     parser.add_argument('--cache', type=Path, required=True)
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--deadline-utc', required=True)
+    parser.add_argument('--dispatch-profile', choices=('auto','bounded','throughput'), default='auto')
     parser.add_argument('--solo-seconds', type=int, default=60)
     parser.add_argument('--mixed-seconds', type=int, default=1860)
     args = parser.parse_args(argv)
@@ -55,7 +56,7 @@ def main(argv=None):
                GNFS_NVRTC_CACHE=str(args.cache.resolve()), CUDA_CACHE_DISABLE='1')
     env.pop('GNFS_PROFILE', None)
     env.pop('GNFS_NVRTC', None)
-    common = [str(binary)]
+    common = [str(binary), '--gpu-dispatch-profile', args.dispatch_profile]
     workloads = {
         's3': common + [N, '--poly-file', str(poly), '--B', '6000000', '--lp', '268435456',
                        '--k', '2', '--width', '8192', '--height', '4096', '--q-min', '1000000',

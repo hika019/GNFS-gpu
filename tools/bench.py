@@ -69,6 +69,8 @@ def parse_log(text):
             kernels.append({k: number(v) if k not in ('stage', 'kernel') else v for k, v in fields.items()})
         elif line.startswith('gpu_memory '):
             out.update({'gpu_memory_' + k: number(v) for k, v in fields.items()})
+        elif line.startswith('gpu_dispatch '):
+            out.update({'gpu_dispatch_' + k: number(v) for k,v in fields.items()})
         elif line.startswith('gpu_pool '):
             out.update({'gpu_pool_' + k: number(v) for k, v in fields.items()})
         elif line.startswith('gpu_pool_group '):
