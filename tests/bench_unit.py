@@ -30,6 +30,11 @@ class BenchTest(unittest.TestCase):
         legacy = bench.parse_log('[t] entry_sharing hits=3 builds=2 bypass=4 lock_wait_ns=10 live_bytes=0 peak_bytes=4096\n')
         self.assertEqual(legacy['entry_sharing_hits'], 3)
         self.assertNotIn('entry_sharing_raw_builds', legacy)
+        comp = bench.parse_log('[t] cofactor_compaction filtered_candidates=1000 kept_candidates=25 res_uncompressed_bytes=96000 res_compressed_bytes=20000 pre_bytes_peak=40000 post_bytes_peak=1000 overlap_bytes_peak=41000 overlap_ns_total=12345 overlap_ns_max=6789 compacted_tiles=10 uncompacted_tiles=0\n')
+        self.assertEqual(comp['cofactor_compaction_filtered_candidates'], 1000)
+        self.assertEqual(comp['cofactor_compaction_kept_candidates'], 25)
+        self.assertEqual(comp['cofactor_compaction_overlap_bytes_peak'], 41000)
+        self.assertEqual(comp['cofactor_compaction_overlap_ns_total'], 12345)
 
     def test_async_kernel_stage_totals_and_cache(self):
         text = ('[t] nvrtc cache=miss compile_seconds=2 setup_seconds=2.1\n'
