@@ -1,0 +1,953 @@
+{
+  "memory": [
+    {
+      "streams": 1,
+      "cuda_streams_observed": 1,
+      "start_utc": "2026-12-07T03:50:23.635457+00:00",
+      "end_utc": "2026-12-07T04:20:29.808159+00:00",
+      "wall_seconds": 1806.1720000000205,
+      "batches": 195,
+      "patterns": {
+        "shape-0/fallback-0": {
+          "batches": 49,
+          "batch_seconds": {
+            "n": 48,
+            "min": 4.24186,
+            "median": 4.39151,
+            "max": 4.53826
+          },
+          "reserved_first_third": {
+            "n": 16,
+            "min": 187957248,
+            "median": 187957248.0,
+            "max": 187957248
+          },
+          "reserved_last_third": {
+            "n": 16,
+            "min": 187957248,
+            "median": 187957248.0,
+            "max": 187957248
+          },
+          "reports_per_repeated_region": [
+            9816
+          ]
+        },
+        "shape-0/fallback-1": {
+          "batches": 49,
+          "batch_seconds": {
+            "n": 48,
+            "min": 18.5922,
+            "median": 19.1786,
+            "max": 19.9416
+          },
+          "reserved_first_third": {
+            "n": 16,
+            "min": 65274112,
+            "median": 65274112.0,
+            "max": 65274112
+          },
+          "reserved_last_third": {
+            "n": 16,
+            "min": 65274112,
+            "median": 65274112.0,
+            "max": 65274112
+          },
+          "reports_per_repeated_region": [
+            9816
+          ]
+        },
+        "shape-1/fallback-0": {
+          "batches": 49,
+          "batch_seconds": {
+            "n": 48,
+            "min": 3.09829,
+            "median": 3.2214,
+            "max": 3.36536
+          },
+          "reserved_first_third": {
+            "n": 16,
+            "min": 110831104,
+            "median": 110831104.0,
+            "max": 110831104
+          },
+          "reserved_last_third": {
+            "n": 16,
+            "min": 110831104,
+            "median": 110831104.0,
+            "max": 110831104
+          },
+          "reports_per_repeated_region": [
+            5547
+          ]
+        },
+        "shape-1/fallback-1": {
+          "batches": 48,
+          "batch_seconds": {
+            "n": 47,
+            "min": 9.38372,
+            "median": 9.67301,
+            "max": 9.97401
+          },
+          "reserved_first_third": {
+            "n": 16,
+            "min": 47359744,
+            "median": 47359744.0,
+            "max": 47359744
+          },
+          "reserved_last_third": {
+            "n": 16,
+            "min": 47359744,
+            "median": 47359744.0,
+            "max": 47359744
+          },
+          "reports_per_repeated_region": [
+            5547
+          ]
+        }
+      },
+      "reference": {
+        "reference-0": {
+          "raw": 9816,
+          "unique": 9816,
+          "sha256": "e295d040ae57b920f17281618f850b8c88643e7e02e3ddbf8e099c162897ffcf"
+        },
+        "reference-1": {
+          "raw": 5547,
+          "unique": 5547,
+          "sha256": "582f172cbfcd2ee3797647750a3f9d8c92d4f75c65071c633a92a83137af5419"
+        }
+      },
+      "requested_peak": 1150587932,
+      "live_rounded_peak": 1153518080,
+      "reserved_peak": 1218129664,
+      "budget_bytes": 18042218087,
+      "final_pool": {
+        "current_requested": 13218304,
+        "current_live_rounded": 14680064,
+        "current_reserved": 65274112,
+        "free_cached": 50594048,
+        "padding": 1461760,
+        "padding_peak": 6363584,
+        "cache_limit": 268435456,
+        "budget": 18042218087,
+        "evictions": 396181,
+        "budget_retries": 0,
+        "allocation_ooms": 0,
+        "cross_stream_hits": 0
+      },
+      "pdh_dedicated_usage_bytes": {
+        "n": 1172,
+        "min": 24576,
+        "median": 547512320.0,
+        "max": 1568829440
+      },
+      "checks": {
+        "completed": true,
+        "duration_at_least_30_minutes": true,
+        "all_four_patterns": true,
+        "certificates_match": true,
+        "cross_stream_certificates_match": true,
+        "actual_allocation_within_budget": true,
+        "accounting_consistent": true,
+        "drained_cache_within_watermark": true
+      },
+      "passed": true,
+      "cache_hit_fraction": 0.8568592699417797
+    },
+    {
+      "streams": 2,
+      "cuda_streams_observed": 2,
+      "start_utc": "2026-12-07T04:20:29.821970+00:00",
+      "end_utc": "2026-12-07T04:50:31.379685+00:00",
+      "wall_seconds": 1801.5469999999623,
+      "batches": 204,
+      "patterns": {
+        "shape-0/fallback-0": {
+          "batches": 51,
+          "batch_seconds": {
+            "n": 50,
+            "min": 3.97803,
+            "median": 4.069599999999999,
+            "max": 4.18041
+          },
+          "reserved_first_third": {
+            "n": 17,
+            "min": 188139776,
+            "median": 222709248,
+            "max": 279727360
+          },
+          "reserved_last_third": {
+            "n": 17,
+            "min": 188057856,
+            "median": 223168000,
+            "max": 279711744
+          },
+          "reports_per_repeated_region": [
+            9816
+          ]
+        },
+        "shape-0/fallback-1": {
+          "batches": 51,
+          "batch_seconds": {
+            "n": 50,
+            "min": 18.9572,
+            "median": 19.076900000000002,
+            "max": 19.2895
+          },
+          "reserved_first_third": {
+            "n": 17,
+            "min": 65407488,
+            "median": 100632832,
+            "max": 101041920
+          },
+          "reserved_last_third": {
+            "n": 17,
+            "min": 65275904,
+            "median": 100667904,
+            "max": 101058048
+          },
+          "reports_per_repeated_region": [
+            9816
+          ]
+        },
+        "shape-1/fallback-0": {
+          "batches": 51,
+          "batch_seconds": {
+            "n": 50,
+            "min": 2.71191,
+            "median": 2.7672350000000003,
+            "max": 2.96185
+          },
+          "reserved_first_third": {
+            "n": 17,
+            "min": 119582720,
+            "median": 119665152,
+            "max": 192404736
+          },
+          "reserved_last_third": {
+            "n": 17,
+            "min": 119583232,
+            "median": 119871232,
+            "max": 192395264
+          },
+          "reports_per_repeated_region": [
+            5547
+          ]
+        },
+        "shape-1/fallback-1": {
+          "batches": 51,
+          "batch_seconds": {
+            "n": 50,
+            "min": 9.09442,
+            "median": 9.22153,
+            "max": 9.32088
+          },
+          "reserved_first_third": {
+            "n": 17,
+            "min": 47459072,
+            "median": 65293568,
+            "max": 65458432
+          },
+          "reserved_last_third": {
+            "n": 17,
+            "min": 47443712,
+            "median": 65318400,
+            "max": 65457664
+          },
+          "reports_per_repeated_region": [
+            5547
+          ]
+        }
+      },
+      "reference": {
+        "reference-0": {
+          "raw": 9816,
+          "unique": 9816,
+          "sha256": "e295d040ae57b920f17281618f850b8c88643e7e02e3ddbf8e099c162897ffcf"
+        },
+        "reference-1": {
+          "raw": 5547,
+          "unique": 5547,
+          "sha256": "582f172cbfcd2ee3797647750a3f9d8c92d4f75c65071c633a92a83137af5419"
+        }
+      },
+      "requested_peak": 2288083592,
+      "live_rounded_peak": 2292488192,
+      "reserved_peak": 2387992832,
+      "budget_bytes": 18042218087,
+      "final_pool": {
+        "current_requested": 13218304,
+        "current_live_rounded": 14680064,
+        "current_reserved": 65326080,
+        "free_cached": 50646016,
+        "padding": 1461760,
+        "padding_peak": 10542416,
+        "cache_limit": 268435456,
+        "budget": 18042218087,
+        "evictions": 540358,
+        "budget_retries": 0,
+        "allocation_ooms": 0,
+        "cross_stream_hits": 1080902
+      },
+      "pdh_dedicated_usage_bytes": {
+        "n": 1167,
+        "min": 409096192,
+        "median": 939679744,
+        "max": 2665652224
+      },
+      "checks": {
+        "completed": true,
+        "duration_at_least_30_minutes": true,
+        "all_four_patterns": true,
+        "certificates_match": true,
+        "cross_stream_certificates_match": true,
+        "actual_allocation_within_budget": true,
+        "accounting_consistent": true,
+        "drained_cache_within_watermark": true
+      },
+      "passed": true,
+      "cache_hit_fraction": 0.8101901754452512
+    },
+    {
+      "streams": 4,
+      "cuda_streams_observed": 4,
+      "start_utc": "2026-12-07T04:50:31.391720+00:00",
+      "end_utc": "2026-12-07T05:20:35.237589+00:00",
+      "wall_seconds": 1803.8429999999935,
+      "batches": 211,
+      "patterns": {
+        "shape-0/fallback-0": {
+          "batches": 53,
+          "batch_seconds": {
+            "n": 52,
+            "min": 4.09813,
+            "median": 4.248085,
+            "max": 4.46814
+          },
+          "reserved_first_third": {
+            "n": 17,
+            "min": 257188608,
+            "median": 276502272,
+            "max": 281431552
+          },
+          "reserved_last_third": {
+            "n": 17,
+            "min": 191599360,
+            "median": 257385472,
+            "max": 279290112
+          },
+          "reports_per_repeated_region": [
+            9816
+          ]
+        },
+        "shape-0/fallback-1": {
+          "batches": 53,
+          "batch_seconds": {
+            "n": 52,
+            "min": 17.7071,
+            "median": 18.03155,
+            "max": 18.9192
+          },
+          "reserved_first_third": {
+            "n": 17,
+            "min": 136469760,
+            "median": 173397504,
+            "max": 173797376
+          },
+          "reserved_last_third": {
+            "n": 17,
+            "min": 65538816,
+            "median": 137159424,
+            "max": 173484288
+          },
+          "reports_per_repeated_region": [
+            9816
+          ]
+        },
+        "shape-1/fallback-0": {
+          "batches": 53,
+          "batch_seconds": {
+            "n": 52,
+            "min": 2.65505,
+            "median": 2.788495,
+            "max": 3.01077
+          },
+          "reserved_first_third": {
+            "n": 17,
+            "min": 167714816,
+            "median": 217996544,
+            "max": 273771008
+          },
+          "reserved_last_third": {
+            "n": 17,
+            "min": 119648768,
+            "median": 209373440,
+            "max": 282454528
+          },
+          "reports_per_repeated_region": [
+            5547
+          ]
+        },
+        "shape-1/fallback-1": {
+          "batches": 52,
+          "batch_seconds": {
+            "n": 51,
+            "min": 8.56134,
+            "median": 8.80139,
+            "max": 9.16299
+          },
+          "reserved_first_third": {
+            "n": 17,
+            "min": 47929600,
+            "median": 100998144,
+            "max": 101433856
+          },
+          "reserved_last_third": {
+            "n": 17,
+            "min": 66263552,
+            "median": 100988416,
+            "max": 101360384
+          },
+          "reports_per_repeated_region": [
+            5547
+          ]
+        }
+      },
+      "reference": {
+        "reference-0": {
+          "raw": 9816,
+          "unique": 9816,
+          "sha256": "e295d040ae57b920f17281618f850b8c88643e7e02e3ddbf8e099c162897ffcf"
+        },
+        "reference-1": {
+          "raw": 5547,
+          "unique": 5547,
+          "sha256": "582f172cbfcd2ee3797647750a3f9d8c92d4f75c65071c633a92a83137af5419"
+        }
+      },
+      "requested_peak": 4489507440,
+      "live_rounded_peak": 4492452608,
+      "reserved_peak": 4594814464,
+      "budget_bytes": 18042218087,
+      "final_pool": {
+        "current_requested": 13218304,
+        "current_live_rounded": 14680064,
+        "current_reserved": 173364992,
+        "free_cached": 158684928,
+        "padding": 1461760,
+        "padding_peak": 16822084,
+        "cache_limit": 268435456,
+        "budget": 18042218087,
+        "evictions": 679039,
+        "budget_retries": 0,
+        "allocation_ooms": 0,
+        "cross_stream_hits": 1470313
+      },
+      "pdh_dedicated_usage_bytes": {
+        "n": 1167,
+        "min": 413294592,
+        "median": 1078099968,
+        "max": 3921854464
+      },
+      "checks": {
+        "completed": true,
+        "duration_at_least_30_minutes": true,
+        "all_four_patterns": true,
+        "certificates_match": true,
+        "cross_stream_certificates_match": true,
+        "actual_allocation_within_budget": true,
+        "accounting_consistent": true,
+        "drained_cache_within_watermark": true
+      },
+      "passed": true,
+      "cache_hit_fraction": 0.7566611023866927
+    },
+    {
+      "streams": 6,
+      "cuda_streams_observed": 6,
+      "start_utc": "2026-12-07T05:20:35.250642+00:00",
+      "end_utc": "2026-12-07T05:50:36.246060+00:00",
+      "wall_seconds": 1801.0,
+      "batches": 212,
+      "patterns": {
+        "shape-0/fallback-0": {
+          "batches": 53,
+          "batch_seconds": {
+            "n": 52,
+            "min": 4.18596,
+            "median": 4.262435,
+            "max": 4.44423
+          },
+          "reserved_first_third": {
+            "n": 17,
+            "min": 188605440,
+            "median": 279267072,
+            "max": 281946368
+          },
+          "reserved_last_third": {
+            "n": 17,
+            "min": 188158976,
+            "median": 279662848,
+            "max": 282458112
+          },
+          "reports_per_repeated_region": [
+            9816
+          ]
+        },
+        "shape-0/fallback-1": {
+          "batches": 53,
+          "batch_seconds": {
+            "n": 52,
+            "min": 17.5696,
+            "median": 17.9619,
+            "max": 18.2244
+          },
+          "reserved_first_third": {
+            "n": 17,
+            "min": 65538816,
+            "median": 102082048,
+            "max": 139326976
+          },
+          "reserved_last_third": {
+            "n": 17,
+            "min": 68707584,
+            "median": 101719808,
+            "max": 177008128
+          },
+          "reports_per_repeated_region": [
+            9816
+          ]
+        },
+        "shape-1/fallback-0": {
+          "batches": 53,
+          "batch_seconds": {
+            "n": 52,
+            "min": 2.74315,
+            "median": 2.849775,
+            "max": 2.98988
+          },
+          "reserved_first_third": {
+            "n": 17,
+            "min": 168000768,
+            "median": 209971712,
+            "max": 280318720
+          },
+          "reserved_last_third": {
+            "n": 17,
+            "min": 138352128,
+            "median": 192927488,
+            "max": 275470080
+          },
+          "reports_per_repeated_region": [
+            5547
+          ]
+        },
+        "shape-1/fallback-1": {
+          "batches": 53,
+          "batch_seconds": {
+            "n": 52,
+            "min": 8.65796,
+            "median": 8.772894999999998,
+            "max": 9.00937
+          },
+          "reserved_first_third": {
+            "n": 17,
+            "min": 47525632,
+            "median": 66054656,
+            "max": 138508800
+          },
+          "reserved_last_third": {
+            "n": 17,
+            "min": 47525632,
+            "median": 66260224,
+            "max": 100829696
+          },
+          "reports_per_repeated_region": [
+            5547
+          ]
+        }
+      },
+      "reference": {
+        "reference-0": {
+          "raw": 9816,
+          "unique": 9816,
+          "sha256": "e295d040ae57b920f17281618f850b8c88643e7e02e3ddbf8e099c162897ffcf"
+        },
+        "reference-1": {
+          "raw": 5547,
+          "unique": 5547,
+          "sha256": "582f172cbfcd2ee3797647750a3f9d8c92d4f75c65071c633a92a83137af5419"
+        }
+      },
+      "requested_peak": 5670887384,
+      "live_rounded_peak": 5677630976,
+      "reserved_peak": 5762384128,
+      "budget_bytes": 18042218087,
+      "final_pool": {
+        "current_requested": 13218304,
+        "current_live_rounded": 14680064,
+        "current_reserved": 66446592,
+        "free_cached": 51766528,
+        "padding": 1461760,
+        "padding_peak": 21103808,
+        "cache_limit": 268435456,
+        "budget": 18042218087,
+        "evictions": 717841,
+        "budget_retries": 0,
+        "allocation_ooms": 0,
+        "cross_stream_hits": 1584998
+      },
+      "pdh_dedicated_usage_bytes": {
+        "n": 1166,
+        "min": 413294592,
+        "median": 918710272.0,
+        "max": 5014478848
+      },
+      "checks": {
+        "completed": true,
+        "duration_at_least_30_minutes": true,
+        "all_four_patterns": true,
+        "certificates_match": true,
+        "cross_stream_certificates_match": true,
+        "actual_allocation_within_budget": true,
+        "accounting_consistent": true,
+        "drained_cache_within_watermark": true
+      },
+      "passed": true,
+      "cache_hit_fraction": 0.7396553812324266
+    }
+  ],
+  "memory_passed": true,
+  "note": "Same fixed regions repeated; report counts are not accumulated as new factorization progress. Peak counters occur at different times; differences of peaks are not instantaneous fragmentation. PDH is sampled, not a guaranteed lifetime maximum.",
+  "pool_commit": "9623df0a0bfbf88c8bca936ab6eb52edf1e41874",
+  "tested_collector_commit": "f0371b2048e060f1f238668250bb940a31316f36",
+  "device": "RTX4090 / WDDM / driver617.42",
+  "cpu": "i9-10900KF 10C20T",
+  "ram_bytes": 34256621568,
+  "binary_sha256": {
+    "memory": "1dcf81db221070da4df730a8dc62e5ed288a7e3a0f969e510f0c9f57e1d6d59f",
+    "native": "0893b1bfa5218fcc5ee2c9a13f4237cc6f1c0ae7daa9d9408b8a0e79476536e9"
+  },
+  "memory_phases": [
+    {
+      "kind": "memory",
+      "streams": 1,
+      "start_utc": "2026-12-07T03:50:23.635457+00:00",
+      "command": [
+        "C:\\Users\\hikar\\_bazel_hikar\\h3f4igkj\\execroot\\_main\\bazel-out\\x64_windows-opt\\bin\\memory_stress.exe",
+        "C:\\Users\\hikar\\develop\\GNFS-gpu\\out\\issue13-worktree\\out\\long-20261207\\memory-1",
+        "1800",
+        "1",
+        "C:\\Users\\hikar\\develop\\GNFS-gpu\\out\\issue13-worktree\\polys\\rsa129.poly"
+      ],
+      "exit_code": 0,
+      "end_utc": "2026-12-07T04:20:29.808159+00:00",
+      "wall_seconds": 1806.1720000000205,
+      "samples": 195,
+      "reference_sha256": {
+        "reference-0": "e295d040ae57b920f17281618f850b8c88643e7e02e3ddbf8e099c162897ffcf",
+        "reference-1": "582f172cbfcd2ee3797647750a3f9d8c92d4f75c65071c633a92a83137af5419"
+      },
+      "cross_stream_certificates_match": true
+    },
+    {
+      "kind": "memory",
+      "streams": 2,
+      "start_utc": "2026-12-07T04:20:29.821970+00:00",
+      "command": [
+        "C:\\Users\\hikar\\_bazel_hikar\\h3f4igkj\\execroot\\_main\\bazel-out\\x64_windows-opt\\bin\\memory_stress.exe",
+        "C:\\Users\\hikar\\develop\\GNFS-gpu\\out\\issue13-worktree\\out\\long-20261207\\memory-2",
+        "1800",
+        "2",
+        "C:\\Users\\hikar\\develop\\GNFS-gpu\\out\\issue13-worktree\\polys\\rsa129.poly"
+      ],
+      "exit_code": 0,
+      "end_utc": "2026-12-07T04:50:31.379685+00:00",
+      "wall_seconds": 1801.5469999999623,
+      "samples": 204,
+      "reference_sha256": {
+        "reference-0": "e295d040ae57b920f17281618f850b8c88643e7e02e3ddbf8e099c162897ffcf",
+        "reference-1": "582f172cbfcd2ee3797647750a3f9d8c92d4f75c65071c633a92a83137af5419"
+      },
+      "cross_stream_certificates_match": true
+    },
+    {
+      "kind": "memory",
+      "streams": 4,
+      "start_utc": "2026-12-07T04:50:31.391720+00:00",
+      "command": [
+        "C:\\Users\\hikar\\_bazel_hikar\\h3f4igkj\\execroot\\_main\\bazel-out\\x64_windows-opt\\bin\\memory_stress.exe",
+        "C:\\Users\\hikar\\develop\\GNFS-gpu\\out\\issue13-worktree\\out\\long-20261207\\memory-4",
+        "1800",
+        "4",
+        "C:\\Users\\hikar\\develop\\GNFS-gpu\\out\\issue13-worktree\\polys\\rsa129.poly"
+      ],
+      "exit_code": 0,
+      "end_utc": "2026-12-07T05:20:35.237589+00:00",
+      "wall_seconds": 1803.8429999999935,
+      "samples": 211,
+      "reference_sha256": {
+        "reference-0": "e295d040ae57b920f17281618f850b8c88643e7e02e3ddbf8e099c162897ffcf",
+        "reference-1": "582f172cbfcd2ee3797647750a3f9d8c92d4f75c65071c633a92a83137af5419"
+      },
+      "cross_stream_certificates_match": true
+    },
+    {
+      "kind": "memory",
+      "streams": 6,
+      "start_utc": "2026-12-07T05:20:35.250642+00:00",
+      "command": [
+        "C:\\Users\\hikar\\_bazel_hikar\\h3f4igkj\\execroot\\_main\\bazel-out\\x64_windows-opt\\bin\\memory_stress.exe",
+        "C:\\Users\\hikar\\develop\\GNFS-gpu\\out\\issue13-worktree\\out\\long-20261207\\memory-6",
+        "1800",
+        "6",
+        "C:\\Users\\hikar\\develop\\GNFS-gpu\\out\\issue13-worktree\\polys\\rsa129.poly"
+      ],
+      "exit_code": 0,
+      "end_utc": "2026-12-07T05:50:36.246060+00:00",
+      "wall_seconds": 1801.0,
+      "samples": 212,
+      "reference_sha256": {
+        "reference-0": "e295d040ae57b920f17281618f850b8c88643e7e02e3ddbf8e099c162897ffcf",
+        "reference-1": "582f172cbfcd2ee3797647750a3f9d8c92d4f75c65071c633a92a83137af5419"
+      },
+      "cross_stream_certificates_match": true
+    }
+  ],
+  "unrelated_controller_failure": "After all memory phases passed, original WDDM helper failed before GPU initialization because its N argument followed an option; fixed and re-run separately.",
+  "raw_directory": "C:\\Users\\hikar\\develop\\GNFS-gpu\\out\\issue13-worktree\\out\\long-20261207",
+  "board_power_by_phase": {
+    "memory-1": {
+      "power.draw": {
+        "n": 1789,
+        "min": 35.6,
+        "median": 135.06,
+        "mean": 127.27816657350475,
+        "p95": 166.18,
+        "max": 180.63
+      },
+      "utilization.gpu": {
+        "n": 1789,
+        "min": 0.0,
+        "median": 89.0,
+        "mean": 76.79206260480716,
+        "p95": 98.0,
+        "max": 99.0
+      },
+      "utilization.memory": {
+        "n": 1789,
+        "min": 0.0,
+        "median": 12.0,
+        "mean": 12.846841811067636,
+        "p95": 25.0,
+        "max": 38.0
+      },
+      "clocks.current.sm": {
+        "n": 1789,
+        "min": 390.0,
+        "median": 2700.0,
+        "mean": 2680.2543320290665,
+        "p95": 2715.0,
+        "max": 2715.0
+      },
+      "clocks.current.memory": {
+        "n": 1789,
+        "min": 810.0,
+        "median": 10251.0,
+        "mean": 10169.892677473448,
+        "p95": 10251.0,
+        "max": 10501.0
+      },
+      "temperature.gpu": {
+        "n": 1789,
+        "min": 43.0,
+        "median": 46.0,
+        "mean": 46.99385131358301,
+        "p95": 52.0,
+        "max": 64.0
+      },
+      "memory.used": {
+        "n": 1789,
+        "min": 3314.0,
+        "median": 3620.0,
+        "mean": 3850.311347121297,
+        "p95": 4581.0,
+        "max": 5292.0
+      }
+    },
+    "memory-2": {
+      "power.draw": {
+        "n": 1785,
+        "min": 69.36,
+        "median": 135.82,
+        "mean": 130.10749019607843,
+        "p95": 174.39,
+        "max": 183.66
+      },
+      "utilization.gpu": {
+        "n": 1785,
+        "min": 1.0,
+        "median": 89.0,
+        "mean": 77.92605042016807,
+        "p95": 100.0,
+        "max": 100.0
+      },
+      "utilization.memory": {
+        "n": 1785,
+        "min": 0.0,
+        "median": 12.0,
+        "mean": 12.959103641456583,
+        "p95": 26.0,
+        "max": 45.0
+      },
+      "clocks.current.sm": {
+        "n": 1785,
+        "min": 2700.0,
+        "median": 2700.0,
+        "mean": 2700.0,
+        "p95": 2700.0,
+        "max": 2700.0
+      },
+      "clocks.current.memory": {
+        "n": 1785,
+        "min": 10251.0,
+        "median": 10251.0,
+        "mean": 10251.420168067227,
+        "p95": 10251.0,
+        "max": 10501.0
+      },
+      "temperature.gpu": {
+        "n": 1785,
+        "min": 43.0,
+        "median": 47.0,
+        "mean": 46.67675070028011,
+        "p95": 50.0,
+        "max": 53.0
+      },
+      "memory.used": {
+        "n": 1785,
+        "min": 2989.0,
+        "median": 3893.0,
+        "mean": 3951.635854341737,
+        "p95": 4546.0,
+        "max": 5594.0
+      }
+    },
+    "memory-4": {
+      "power.draw": {
+        "n": 1786,
+        "min": 67.75,
+        "median": 137.165,
+        "mean": 130.60263157894738,
+        "p95": 169.32,
+        "max": 176.3
+      },
+      "utilization.gpu": {
+        "n": 1786,
+        "min": 0.0,
+        "median": 89.0,
+        "mean": 77.47536394176932,
+        "p95": 100.0,
+        "max": 100.0
+      },
+      "utilization.memory": {
+        "n": 1786,
+        "min": 0.0,
+        "median": 10.0,
+        "mean": 12.98488241881299,
+        "p95": 35.0,
+        "max": 52.0
+      },
+      "clocks.current.sm": {
+        "n": 1786,
+        "min": 2700.0,
+        "median": 2700.0,
+        "mean": 2700.5123180291152,
+        "p95": 2700.0,
+        "max": 2715.0
+      },
+      "clocks.current.memory": {
+        "n": 1786,
+        "min": 10251.0,
+        "median": 10251.0,
+        "mean": 10251.139977603583,
+        "p95": 10251.0,
+        "max": 10501.0
+      },
+      "temperature.gpu": {
+        "n": 1786,
+        "min": 43.0,
+        "median": 47.0,
+        "mean": 46.72956326987682,
+        "p95": 50.0,
+        "max": 52.0
+      },
+      "memory.used": {
+        "n": 1786,
+        "min": 3014.0,
+        "median": 4030.0,
+        "mean": 4215.557670772676,
+        "p95": 5634.0,
+        "max": 7724.0
+      }
+    },
+    "memory-6": {
+      "power.draw": {
+        "n": 1785,
+        "min": 67.81,
+        "median": 136.45,
+        "mean": 130.00051540616246,
+        "p95": 168.65,
+        "max": 174.03
+      },
+      "utilization.gpu": {
+        "n": 1785,
+        "min": 0.0,
+        "median": 89.0,
+        "mean": 77.00840336134453,
+        "p95": 100.0,
+        "max": 100.0
+      },
+      "utilization.memory": {
+        "n": 1785,
+        "min": 0.0,
+        "median": 10.0,
+        "mean": 12.96078431372549,
+        "p95": 34.0,
+        "max": 51.0
+      },
+      "clocks.current.sm": {
+        "n": 1785,
+        "min": 2700.0,
+        "median": 2700.0,
+        "mean": 2700.016806722689,
+        "p95": 2700.0,
+        "max": 2715.0
+      },
+      "clocks.current.memory": {
+        "n": 1785,
+        "min": 10251.0,
+        "median": 10251.0,
+        "mean": 10251.420168067227,
+        "p95": 10251.0,
+        "max": 10501.0
+      },
+      "temperature.gpu": {
+        "n": 1785,
+        "min": 43.0,
+        "median": 47.0,
+        "mean": 46.65770308123249,
+        "p95": 50.0,
+        "max": 52.0
+      },
+      "memory.used": {
+        "n": 1785,
+        "min": 2998.0,
+        "median": 3980.0,
+        "mean": 4170.785434173669,
+        "p95": 5666.0,
+        "max": 7780.0
+      }
+    }
+  }
+}
