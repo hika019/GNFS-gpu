@@ -2,6 +2,7 @@
 #include "driver.hpp"
 #include "wide.hpp"
 #include "device_source.hpp"
+#include "memory_pool.hpp"
 #include <algorithm>
 #include <type_traits>
 #include <memory>
@@ -56,11 +57,9 @@ Driver::Driver(){
 }
 static Driver& driver(){static Driver d;return d;}
 #define CK(x) driver().check(driver().x,#x)
-// Stream-ordered reuse pools, one free list per CUDA stream: a block returned on a
-// stream is handed only to later work of the same stream, so reuse needs no
-// synchronization. trim() waits for every stream before freeing any block.
+// Pool reuse across streams and eviction require completed CUDA events.
 // Ledger (#44): relaxed counters only, no synchronization. requested = bytes asked by Dev,
-// bucket = power-of-two blocks handed out, cached = blocks in the free lists,
+// bucket = rounded blocks handed out, cached = blocks in the free lists,
 // reserved = bucket + cached (device memory held by cuMemAlloc).
 struct Ledger{std::atomic<U> requested{0},requested_peak{0},bucket{0},bucket_peak{0},cached{0},reserved{0},reserved_peak{0},allocs{0},hits{0},trims{0},h2d{0},d2h{0};
  static void up(std::atomic<U>& x,std::atomic<U>& peak,U n){U v=x.fetch_add(n,std::memory_order_relaxed)+n,p=peak.load(std::memory_order_relaxed);while(v>p&&!peak.compare_exchange_weak(p,v,std::memory_order_relaxed)){}}
@@ -73,12 +72,30 @@ struct CompactionStats{
 };
 static CompactionStats& compaction_stats(){static CompactionStats s;return s;}
 static Ledger& ledger(){static Ledger l;return l;}
-struct Pool{std::mutex m;std::map<Handle,std::multimap<size_t,CUdeviceptr>> free;std::multimap<size_t,CUdeviceptr> completed;
- static size_t bucket(size_t n){size_t b=256;while(b<n)b<<=1;return b;}
- CUdeviceptr get(size_t bytes,bool shared=false){size_t b=bucket(bytes);auto& g=ledger();Ledger::up(g.requested,g.requested_peak,bytes);Ledger::up(g.bucket,g.bucket_peak,b);{std::lock_guard<std::mutex> l(m);auto& f=shared?completed:free[current_stream()];auto it=f.find(b);if(it!=f.end()){auto p=it->second;f.erase(it);Ledger::down(g.cached,b);g.hits.fetch_add(1,std::memory_order_relaxed);return p;}}CUdeviceptr p=0;int r=driver().cuMemAlloc_v2(&p,b);if(r==2){trim();g.trims.fetch_add(1,std::memory_order_relaxed);r=driver().cuMemAlloc_v2(&p,b);}if(r){Ledger::down(g.requested,bytes);Ledger::down(g.bucket,b);}driver().check(r,"cuMemAlloc_v2");g.allocs.fetch_add(1,std::memory_order_relaxed);Ledger::up(g.reserved,g.reserved_peak,b);return p;}
- void put(CUdeviceptr p,size_t bytes,bool done=false){size_t b=bucket(bytes);auto& g=ledger();Ledger::down(g.requested,bytes);Ledger::down(g.bucket,b);g.cached.fetch_add(b,std::memory_order_relaxed);std::lock_guard<std::mutex> l(m);(done?completed:free[current_stream()]).emplace(b,p);}
- void trim(){std::lock_guard<std::mutex> l(m);driver().cuCtxSynchronize();for(auto& s:free){for(auto& kv:s.second){driver().cuMemFree_v2(kv.second);Ledger::down(ledger().cached,kv.first);Ledger::down(ledger().reserved,kv.first);}s.second.clear();}for(auto& kv:completed){driver().cuMemFree_v2(kv.second);Ledger::down(ledger().cached,kv.first);Ledger::down(ledger().reserved,kv.first);}completed.clear();}
+struct PoolBackend {
+ using Ptr=CUdeviceptr;using Stream=Handle;using Event=Handle;
+ bool allocate(Ptr& p,size_t n){int r=driver().cuMemAlloc_v2(&p,n);if(r!=2)driver().check(r,"cuMemAlloc_v2");return !r;}
+ void free(Ptr p){CK(cuMemFree_v2(p));}
+ Event create(){Event e=nullptr;CK(cuEventCreate(&e,2/*DISABLE_TIMING*/));return e;}
+ void destroy(Event e){driver().cuEventDestroy_v2(e);}
+ bool record(Event e,Stream s) noexcept{return driver().cuEventRecord(e,s)==0;}
+ bool complete(Event e){int r=driver().cuEventQuery(e);if(r==600)return false;driver().check(r,"pool cuEventQuery");return true;}
+ [[noreturn]] void exhausted(const char* message){throw CudaError(2,message);}
 };
+static size_t memory_budget_override=0;
+void configure_gpu_memory(U bytes){if(bytes>SIZE_MAX)throw std::runtime_error("GPU memory budget exceeds address space");memory_budget_override=size_t(bytes);}
+static size_t pool_budget(){size_t available=0,total=0;CK(cuMemGetInfo_v2(&available,&total));
+ size_t automatic=available-available/5;size_t limit=memory_budget_override?std::min(memory_budget_override,automatic):automatic;
+ std::cerr<<log_stamp()<<"gpu_pool budget_bytes="<<limit<<" available_bytes="<<available<<" total_bytes="<<total<<" requested_budget_bytes="<<memory_budget_override<<"\n";return limit;}
+struct Pool {
+ PoolBackend backend;BoundedPool<PoolBackend> storage{backend,pool_budget(),256u*1024*1024};
+ static size_t bucket(size_t n){return memory_class(n);}
+ CUdeviceptr get(size_t bytes,bool shared=false,const char* purpose=nullptr){return storage.get(bytes,current_stream(),shared,purpose?purpose:current_kernel_stage());}
+ void put(CUdeviceptr p,size_t,bool done=false) noexcept{storage.put(p,done);}
+ void trim(){storage.trim();}
+ void completed(){storage.completed(current_stream());}
+};
+static Pool& pool(){static Pool* p=new Pool;return *p;}
 GpuMemoryStats gpu_memory_stats(){
  auto& e=sharing_stats();auto counter=[](const std::atomic<U>& x){return static_cast<unsigned long long>(x.load(std::memory_order_relaxed));};
  fprintf(stderr,"%sentry_sharing hits=%llu builds=%llu bypass=%llu lock_wait_ns=%llu live_bytes=%llu peak_bytes=%llu "
@@ -90,16 +107,19 @@ GpuMemoryStats gpu_memory_stats(){
   "pre_bytes_peak=%llu post_bytes_peak=%llu overlap_bytes_peak=%llu overlap_ns_total=%llu overlap_ns_max=%llu compacted_tiles=%llu uncompacted_tiles=%llu\n",
   log_stamp().c_str(),counter(c.filtered),counter(c.kept),counter(c.res_uncompressed),counter(c.res_compressed),
   counter(c.pre_peak),counter(c.post_peak),counter(c.overlap_peak),counter(c.overlap_ns_total),counter(c.overlap_ns_max),counter(c.compacted_tiles),counter(c.uncompacted_tiles));
- auto& g=ledger();auto x=[](const std::atomic<U>& a){return a.load(std::memory_order_relaxed);};
- return {x(g.requested),x(g.requested_peak),x(g.bucket),x(g.bucket_peak),x(g.cached),x(g.reserved),x(g.reserved_peak),x(g.allocs),x(g.hits),x(g.trims),x(g.h2d),x(g.d2h)};
+ auto s=pool().storage.snapshot();auto& g=ledger();
+ fprintf(stderr,"%sgpu_pool current_requested=%zu current_live_rounded=%zu current_reserved=%zu free_cached=%zu padding=%zu padding_peak=%zu cache_limit=%zu budget=%zu evictions=%zu budget_retries=%zu allocation_ooms=%zu cross_stream_hits=%zu\n",
+ log_stamp().c_str(),s.requested,s.live,s.reserved,s.cached,s.live-s.requested,s.padding_peak,pool().storage.cache_cap(),pool().storage.limit(),s.evictions,s.budget_retries,s.ooms,s.cross_stream_hits);
+ for(auto& kv:pool().storage.breakdown()){auto& g=kv.second;
+ fprintf(stderr,"%sgpu_pool_group stream=%p purpose=%s requested=%zu requested_peak=%zu live_rounded=%zu live_rounded_peak=%zu reserved=%zu reserved_peak=%zu free_cached=%zu padding=%zu padding_peak=%zu allocs=%zu cache_hits=%zu\n",log_stamp().c_str(),kv.first.first,kv.first.second.c_str(),g.requested,g.requested_peak,g.live,g.live_peak,g.reserved,g.reserved_peak,g.cached,g.live-g.requested,g.padding_peak,g.allocs,g.hits);}
+ return {s.requested,s.requested_peak,s.live,s.live_peak,s.cached,s.reserved,s.reserved_peak,s.allocs,s.hits,s.evictions,g.h2d.load(),g.d2h.load()};
 }
-static Pool& pool(){static Pool* p=new Pool;return *p;} // intentionally leaked: outlives static destruction order
 // All copies are stream-ordered on this thread's stream (never the legacy stream,
 // which would not order against non-blocking streams). Host-to-device copies from
 // pageable memory are staged before the call returns; get/dtoh wait for the stream.
 static void dtoh_async(void* dst,CUdeviceptr src,size_t bytes){if(!bytes)return;ledger().d2h.fetch_add(bytes,std::memory_order_relaxed);CK(cuMemcpyDtoHAsync_v2(dst,src,bytes,current_stream()));}
 static void dtoh(void* dst,CUdeviceptr src,size_t bytes){if(!bytes)return;dtoh_async(dst,src,bytes);driver().synchronize_stream();}
-template<class T> struct Dev{CUdeviceptr p=0;size_t n;explicit Dev(size_t n_,bool shared=false):n(n_){if(n>SIZE_MAX/sizeof(T))throw std::runtime_error("device allocation size overflow");if(n)p=pool().get(n*sizeof(T),shared);}~Dev(){release();}void release(bool done=false){if(p){pool().put(p,n*sizeof(T),done);p=0;n=0;}}Dev(const Dev&)=delete;void upload(const T* a){if(n){ledger().h2d.fetch_add(n*sizeof(T),std::memory_order_relaxed);CK(cuMemcpyHtoDAsync_v2(p,a,n*sizeof(T),current_stream()));}}void zero(){if(n)CK(cuMemsetD8Async(p,0,n*sizeof(T),current_stream()));}T get(size_t i){T a;dtoh(&a,p+i*sizeof(T),sizeof(T));return a;}};
+template<class T> struct Dev{CUdeviceptr p=0;size_t n;explicit Dev(size_t n_,bool shared=false,const char* purpose=nullptr):n(n_){if(n>SIZE_MAX/sizeof(T))throw std::runtime_error("device allocation size overflow");if(n)p=pool().get(n*sizeof(T),shared,purpose);}~Dev(){release();}void release(bool done=false){if(p){pool().put(p,n*sizeof(T),done);p=0;n=0;}}Dev(const Dev&)=delete;void upload(const T* a){if(n){ledger().h2d.fetch_add(n*sizeof(T),std::memory_order_relaxed);CK(cuMemcpyHtoDAsync_v2(p,a,n*sizeof(T),current_stream()));}}void zero(){if(n)CK(cuMemsetD8Async(p,0,n*sizeof(T),current_stream()));}T get(size_t i){T a;dtoh(&a,p+i*sizeof(T),sizeof(T));return a;}};
 // Non-blocking streams, leased by the thread that runs one tile and returned idle.
 // Shared immutable entry tables stay alive until this stream's last reader has
 // completed, including early-return, chunk-split and allocation-failure paths.
@@ -107,7 +127,7 @@ static std::vector<std::shared_ptr<void>>& stream_holds(){thread_local std::vect
 struct StreamLease{Handle s=nullptr;
  static std::mutex& m(){static auto* x=new std::mutex;return *x;}static std::vector<Handle>& idle(){static auto* v=new std::vector<Handle>;return *v;}
  StreamLease(){{std::lock_guard<std::mutex> l(m());if(!idle().empty()){s=idle().back();idle().pop_back();}}if(!s)CK(cuStreamCreate(&s,1/*CU_STREAM_NON_BLOCKING*/));current_stream()=s;driver().attach_timer(s);}
- ~StreamLease(){bool complete=false;try{driver().synchronize_stream();complete=true;stream_holds().clear();}catch(...){
+ ~StreamLease(){bool complete=false;try{driver().synchronize_stream();complete=true;stream_holds().clear();pool().completed();}catch(...){
    // Failed synchronization cannot establish that readers are finished. Retain
    // their tables for the process lifetime rather than recycle pending memory.
    static auto* failed=new std::vector<std::shared_ptr<void>>;
@@ -169,7 +189,7 @@ static SideEntries build_entries_raw(int side,Tile t,const std::vector<FBRoot>& 
  auto& r=resident()[size_t(side)];ResidentLock resident_lock;
  // A replacement waits for every stream (other tiles may still read the old base), and
  // the new upload completes before any other stream can see it.
- if(r.identity!=entry_context().identity||r.host!=base.data()||r.n!=base.size()){if(r.dev)CK(cuCtxSynchronize());r.dev=std::make_unique<Dev<FBRoot>>(base.size());r.dev->upload(base.data());driver().synchronize_stream();r.host=base.data();r.n=base.size();r.identity=entry_context().identity;r.density_min=r.bucket_min=0;}
+ if(r.identity!=entry_context().identity||r.host!=base.data()||r.n!=base.size()){if(r.dev)CK(cuCtxSynchronize());r.dev=std::make_unique<Dev<FBRoot>>(base.size(),false,"resident");r.dev->upload(base.data());driver().synchronize_stream();r.host=base.data();r.n=base.size();r.identity=entry_context().identity;r.density_min=r.bucket_min=0;}
  SideEntries s;V nb=V(base.size()),nx=V(extra.size());s.es=std::make_shared<Dev<DeviceEntry>>(size_t(nb)+nx,shared);
  V capacity=V(std::min<size_t>({s.es->n,std::max<size_t>(1,s.es->n/8),std::max<V>(1,env_v("GNFS_ENTRY_EXCEPTION_CAP",256))}));s.exceptions=std::make_shared<Dev<ExceptionEntry>>(capacity,shared);
  Dev<V> count(1);count.zero();Dev<FBRoot> x(nx);if(nx)x.upload(extra.data());
@@ -384,7 +404,7 @@ struct ChunkSplit{};
 // Every successful chunk ends in checked D2H copies, and ChunkSplit is raised
 // only after checked count/error copies. Those readers have completed. Keep the
 // latest two side tables for the next internal chunk, not every previous width.
-static void entry_chunk_complete(){auto& holds=stream_holds();if(holds.size()>2)holds.erase(holds.begin(),holds.end()-2);}
+static void entry_chunk_complete(){pool().completed();auto& holds=stream_holds();if(holds.size()>2)holds.erase(holds.begin(),holds.end()-2);}
 static V candidate_chunk(){static V c=std::max<V>(1,env_v("GNFS_CANDIDATE_CHUNK",1u<<21));return c;}
 static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot>*,2>& base,const std::array<std::vector<FBRoot>,2>& extra,Options o,WideSpec sp,const std::vector<V>& coeff,const std::vector<V>& signs,const std::vector<V>& bound,bool keep_rejected){
  current_kernel_stage()="setup";
@@ -581,7 +601,7 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
 // logical tile coordinates; at h=1 split columns.
 static WideBatch gpu_split(Tile t,const std::array<const std::vector<FBRoot>*,2>& base,const std::array<std::vector<FBRoot>,2>& extra,Options o,WideSpec sp,const std::vector<V>& coeff,const std::vector<V>& signs,const std::vector<V>& bound,bool keep_rejected){
  bool one=t.h==1&&t.w==1;if(o.all&&!one&&U(t.w)*t.h>U(candidate_chunk())*3/2)driver().count("candidate_chunk_presplits",1);
- else try{auto batch=gpu_wide_chunk(t,base,extra,o,sp,coeff,signs,bound,keep_rejected);entry_chunk_complete();return batch;}catch(const ChunkSplit&){driver().count("candidate_chunk_splits",1);entry_chunk_complete();}catch(const CudaError& e){if(e.code!=2||one)throw;driver().synchronize_stream();stream_holds().clear();pool().trim();}
+ else try{auto batch=gpu_wide_chunk(t,base,extra,o,sp,coeff,signs,bound,keep_rejected);entry_chunk_complete();return batch;}catch(const ChunkSplit&){driver().count("candidate_chunk_splits",1);entry_chunk_complete();}catch(const CudaError& e){if(e.code!=2)throw;if(one)throw std::runtime_error(std::string("GPU memory budget cannot fit the minimum chunk and resident tables: ")+e.what());driver().synchronize_stream();stream_holds().clear();pool().completed();pool().trim();driver().count("memory_chunk_splits",1);}
  Tile left=t,right=t;V offset;
  if(t.h>1){left.h=t.h/2;right.h=t.h-left.h;right.j0+=left.h;offset=left.h*t.w;}
  else{left.w=t.w/2;right.w=t.w-left.w;right.lo+=left.w;offset=left.w;}
@@ -594,6 +614,7 @@ static WideBatch gpu_split(Tile t,const std::array<const std::vector<FBRoot>*,2>
 WideBatch gpu_wide_batch(Tile t,const std::array<const std::vector<FBRoot>*,2>& base,const std::array<std::vector<FBRoot>,2>& extra,Options o,WideSpec sp,const std::vector<V>& coeff,const std::vector<V>& signs,const std::vector<V>& bound,const std::shared_ptr<const FactorBaseIdentity>& identity,bool reuse_entries,bool keep_rejected){
  // The pipeline may call from a worker thread; bind the primary context there.
  driver().check(driver().cuCtxSetCurrent(driver().ctx),"cuCtxSetCurrent");
+ static std::mutex budget_mutex;std::unique_lock<std::mutex> budget_lock(budget_mutex,std::defer_lock);if(memory_budget_override)budget_lock.lock();
  entry_context()={identity,reuse_entries};
  auto sorted=[](const std::vector<FBRoot>& v){return std::is_sorted(v.begin(),v.end(),[](const FBRoot& a,const FBRoot& b){return a.mod<b.mod;});};
  StreamLease lease; // this tile's work runs on its own stream, concurrently with other tiles

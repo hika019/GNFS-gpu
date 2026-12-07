@@ -258,7 +258,7 @@ cc_library(
 cc_library(
     name = "gpu_kernels",
     srcs = ["src/gpu.cpp"],
-    hdrs = ["src/driver.hpp", "src/device_source.hpp", "src/cofactor_device.cuh"],
+    hdrs = ["src/driver.hpp", "src/device_source.hpp", "src/cofactor_device.cuh", "src/memory_pool.hpp"],
     copts = CXX17,
     deps = [":core", ":kernel_timing"],
     data = ["@nvrtc13//:runtime"],
@@ -439,4 +439,23 @@ py_test(
     tags = ["manual", "requires-gpu", "no-remote-exec", "no-cache"],
     python_version = "3.12",
     timeout = "long",
+)
+
+cc_test(
+    name = "memory_pool_unit",
+    srcs = ["tests/memory_pool_unit.cpp", "src/memory_pool.hpp"],
+    copts = CXX17 + ["-UNDEBUG"],
+)
+
+py_test(
+    name = "memory_gpu",
+    srcs = ["tests/memory_gpu.py"],
+    main = "tests/memory_gpu.py",
+    args = ["$(rlocationpath :gnfs_native)"],
+    data = [":gnfs_native"],
+    deps = ["@rules_python//python/runfiles"],
+    tags = ["manual", "requires-gpu", "no-remote-exec", "no-cache"],
+    size = "large",
+    timeout = "long",
+    python_version = "3.12",
 )

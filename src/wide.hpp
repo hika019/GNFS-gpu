@@ -34,5 +34,6 @@ WideBatch gpu_wide_batch(Tile t,const std::array<const std::vector<FBRoot>*,2>& 
 // Device-pool ledger in bytes/counts since process start (relaxed counters, no device sync).
 struct GpuMemoryStats { U requested_live, requested_peak, bucket_live, bucket_peak, cached_free, reserved, reserved_peak, allocs, cache_hits, trims, h2d_bytes, d2h_bytes; };
 GpuMemoryStats gpu_memory_stats();
+void configure_gpu_memory(U bytes);
 #endif
 }

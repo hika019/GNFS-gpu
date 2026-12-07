@@ -69,6 +69,10 @@ def parse_log(text):
             kernels.append({k: number(v) if k not in ('stage', 'kernel') else v for k, v in fields.items()})
         elif line.startswith('gpu_memory '):
             out.update({'gpu_memory_' + k: number(v) for k, v in fields.items()})
+        elif line.startswith('gpu_pool '):
+            out.update({'gpu_pool_' + k: number(v) for k, v in fields.items()})
+        elif line.startswith('gpu_pool_group '):
+            out.setdefault('gpu_pool_groups', []).append({k: number(v) if k not in ('purpose', 'stream') else v for k,v in fields.items()})
         elif line.startswith('entry_sharing '):
             out.update({'entry_sharing_' + k: int(v) for k, v in fields.items()})
         elif line.startswith('cofactor_compaction '):
