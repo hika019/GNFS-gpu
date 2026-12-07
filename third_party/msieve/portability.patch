@@ -5,6 +5,9 @@ Local changes to Msieve trunk r1136 (applied by tools/svn.bzl with -p1).
    lines list every prime factor and can exceed 300 characters.
 3. include/msieve.h: report the pinned revision (the Makefile passes
    svnversion with -D; a quoted -D string is not portable through Bazel on Windows).
+4. include/gmp_xface.h: only use mpz_set_ui for 64-bit inputs when unsigned
+   long is wide enough; LLP64 Windows needs the two-32-bit-word path. Avoid
+   signed overflow for INT64_MIN when converting negative inputs.
 
 diff --git a/common/driver.c b/common/driver.c
 --- a/common/driver.c
@@ -51,3 +54,15 @@ diff --git a/include/msieve.h b/include/msieve.h
 +#define MSIEVE_SVN_VERSION "1136"
  #endif
  
+diff --git a/include/gmp_xface.h b/include/gmp_xface.h
+--- a/include/gmp_xface.h
++++ b/include/gmp_xface.h
+@@ -20,0 +21 @@
++#include <limits.h>
+@@ -52 +53 @@
+-#if GMP_LIMB_BITS == 64
++#if GMP_LIMB_BITS == 64 && ULONG_MAX > 0xffffffffUL
+@@ -66 +67,2 @@
+-		uint64_2gmp((uint64)(-src), dest);
++		/* Unsigned negation also handles INT64_MIN without signed overflow. */
++		uint64_2gmp((uint64)0 - (uint64)src, dest);

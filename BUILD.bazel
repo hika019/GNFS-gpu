@@ -297,6 +297,22 @@ alias(name = "cpu", actual = ":gnfs_cpu")
 alias(name = "msieve", actual = "@msieve//:msieve")
 
 cc_test(
+    name = "msieve_gmp_unit",
+    srcs = ["tests/msieve_gmp_unit.c"],
+    deps = ["@msieve//:headers"],
+)
+
+py_test(
+    name = "msieve_coordinate_filter",
+    srcs = ["tests/msieve_coordinate_filter.py"],
+    main = "tests/msieve_coordinate_filter.py",
+    deps = ["@rules_python//python/runfiles"],
+    args = ["$(rlocationpath :msieve)", "$(rlocationpath validation/rsa129-old-20261207/fresh-selected.poly)"],
+    data = [":msieve", "validation/rsa129-old-20261207/fresh-selected.poly"],
+    python_version = "3.12",
+)
+
+cc_test(
     name = "unit",
     srcs = ["tests/unit.cpp"],
     copts = CXX17 + ["-UNDEBUG"],
