@@ -24,6 +24,16 @@ N_RSA129 = (
     '35706935245733897830597123563958705058989075147599290026879543541'
 )
 
+FULL_REGION_GROUPS = {
+    's3_8k_full': ('s3_8k_i1', 's3_8k_i6', 's3_8k_i12', 's3_8k_i6_timing16'),
+    's3_16k_full': ('s3_16k_i1', 's3_16k_i6'),
+}
+SUBREGION_GROUPS = ('s3_8k_220_i1_full', 's3_16k_64_i1_full')
+REFERENCE_CERTIFICATES = {
+    's3_8k_full': 'b7f0b2224c038864244e74cabd9667af11aa9fe8261f12584df53cca0f12931d',
+    's3_16k_full': 'f7c29295dd01b90897dec28fe9b86374b7dbb961c06747eda9076261a447b1f3',
+}
+
 
 def gpu_snapshot():
     try:
@@ -91,11 +101,51 @@ def summarize_group(runs):
     )
 
 
+def validate_certificates(all_groups, check_reference=True):
+    """Verify intra-group, cross-group (per full region), and reference certificate hashes."""
+    checks = {}
+    errors = []
+    for region, group_names in FULL_REGION_GROUPS.items():
+        per_group = {}
+        combined = set()
+        for name in group_names:
+            runs = all_groups.get(name, [])
+            hashes = sorted({r['certificate_sha256'] for r in runs})
+            per_group[name] = hashes
+            combined.update(hashes)
+            if len(hashes) != 1:
+                errors.append(f'{region}/{name}: expected 1 unique hash across runs, got {hashes}')
+        combined_list = sorted(combined)
+        cross_match = len(combined_list) == 1
+        if not cross_match:
+            errors.append(f'{region}: cross-group certificate mismatch across {group_names}: {per_group}')
+        ref = REFERENCE_CERTIFICATES.get(region)
+        ref_match = (combined_list == [ref]) if (check_reference and ref is not None) else None
+        if check_reference and ref is not None and not ref_match:
+            errors.append(f'{region}: certificate {combined_list} != reference {ref}')
+        checks[region] = dict(
+            groups=list(group_names),
+            certificate_hashes=combined_list,
+            cross_group_match=cross_match,
+            reference_sha256=ref,
+            reference_match=ref_match,
+        )
+    for name in SUBREGION_GROUPS:
+        runs = all_groups.get(name, [])
+        hashes = sorted({r['certificate_sha256'] for r in runs})
+        if len(hashes) != 1:
+            errors.append(f'subregion/{name}: expected 1 unique hash, got {hashes}')
+        checks[name] = dict(groups=[name], certificate_hashes=hashes, all_match=len(hashes) == 1)
+    return checks, errors
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--binary', type=Path, required=True)
     p.add_argument('--out', type=Path, required=True)
     p.add_argument('--rounds', type=int, default=3)
+    p.add_argument('--no-reference-check', action='store_true',
+                   help='skip checking full-region hashes against the recorded Windows reference')
     args = p.parse_args()
 
     binary = args.binary.resolve()
@@ -181,11 +231,16 @@ def main():
         all_groups = {**s3_groups, **k16_groups}
         result['runs'] = all_groups
         result['summary'] = {k: summarize_group(v) for k, v in all_groups.items()}
+        checks, errors = validate_certificates(all_groups, check_reference=not args.no_reference_check)
+        result['certificate_checks'] = checks
+        result['certificate_errors'] = errors
 
     result['gpu_after'] = gpu_snapshot()
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(result, indent=2) + '\n', encoding='utf-8')
     print(f'Wrote {args.out}', flush=True)
+    if errors:
+        raise RuntimeError('Certificate verification failed:\n  ' + '\n  '.join(errors))
 
 
 if __name__ == '__main__':
