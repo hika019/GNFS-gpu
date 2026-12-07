@@ -200,6 +200,37 @@ with tempfile.TemporaryDirectory(prefix='gnfs-fused-') as temp:
             if reference is None:
                 reference = rows
             assert rows == reference, label
+    # Regression for #66: widths above 2^21 must preserve segment-relative columns in
+    # both fused scoring (including spill) and side-0 bucket_hits resieving.
+    # Width 2^21 + 8192 puts an entire 8192-column segment at x >= 2^21; B=2,200,000
+    # supplies thousands of sparse primes >= w so that segment receives multiple hits
+    # and overflows GNFS_FUSED_BUCKET_CAP=1 into the spill pool.
+    wide21 = (1 << 21) + 8192
+    reference = None
+    for name, flags in [
+        ('legacy', {'GNFS_FUSED_SIEVE': '0'}),
+        ('fused', {'GNFS_FUSED_SIEVE': '1', 'GNFS_SIEVE_BITMAP_AUDIT': '1'}),
+        ('fused-spill', {'GNFS_FUSED_SIEVE': '1', 'GNFS_SIEVE_BITMAP_AUDIT': '1',
+                         'GNFS_FUSED_BUCKET_CAP': '1', 'GNFS_FUSED_SPILL_CAP': '100000'}),
+    ]:
+        directory = root / f'wide21-{name}'
+        cmd = [str(binary), '1000000016000000063', '--q-min', '1000000', '--q-max', '1000100',
+               '--B', '2200000', '--lp', '2200000', '--k', '1', '--width', str(wide21),
+               '--height', '1', '--tiles', '1', '--sieve-only', '--relation-dir', str(directory)]
+        result = subprocess.run(cmd, env=dict(env, **flags), capture_output=True, text=True, timeout=180)
+        assert result.returncode == 0, result.stderr
+        rows = [line for line in (directory / 'tile-0.rels').read_text().splitlines()
+                if not line.startswith('#')]
+        counts = {k: int(v) for k, v in re.findall(r'profile count=(\w+) total=(\d+)', result.stderr)}
+        if name != 'legacy':
+            assert counts.get('fused_tiles') == 1 and 'fused_bucket_fallback' not in counts, (name, counts)
+            assert counts.get('fused_bucket_records1', 0) > 1000, (name, counts)
+            assert f'sieve_bitmap_audit width={wide21} height=1 matched_words={wide21 // 32} points={wide21}' in result.stderr, result.stderr
+        if name == 'fused-spill':
+            assert counts.get('fused_spilled1', 0) > 1000, counts
+        if reference is None:
+            reference = rows
+        assert rows == reference, (name, len(rows), len(reference))
 assert blocks > 1, 'the in-place CSR never used more than one block'
 assert filter_reduced, 'no CSR shrank after residual filtering'
-print('fused gates / exact norms / odd row widths / 16K segments / spill / rare / both overflow fallbacks / resieve queue OK')
+print('fused gates / exact norms / odd row widths / 16K segments / wide>2^21 / spill / rare / both overflow fallbacks / resieve queue OK')

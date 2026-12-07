@@ -387,8 +387,8 @@ __device__ inline void row_scores(const DeviceEntry* es,const V* ranges,V nr,Til
  for(V g=0;g<nr;g++){V lo=ranges[3*g],hi=ranges[3*g+1];
   if(ranges[3*g+2]){for(V i=lo+warp;i<hi;i+=nw){Entry e=es[i].get(t);Row r{};if(lane==0){r=row(e,t,y);if(!whole)r=row_segment(r,x0,x0+sw);}r.first=__shfl_sync(0xffffffffu,r.first,0);r.step=__shfl_sync(0xffffffffu,r.step,0);r.count=__shfl_sync(0xffffffffu,r.count,0);for(V k=lane;k<r.count;k+=32)atomicAdd(sh+r.first+k*r.step,e.weight);}}
   else for(V i=lo+tid;i<hi;i+=nt){Entry e=es[i].get(t);Row r=row(e,t,y);if(!whole)r=row_segment(r,x0,x0+sw);for(V k=0;k<r.count;k++)atomicAdd(sh+r.first+k*r.step,e.weight);}}
- V c=bcount[key],n=c<cap?c:cap;const V* b=buckets+U(key)*cap;for(V k=tid;k<n;k+=nt){V v=b[k];atomicAdd(sh+(v>>11)-x0,v&2047u);}
- if(spill&&c>cap){V m=state[1]<scap?state[1]:scap;for(V k=tid;k<m;k+=nt)if(spill[2*U(k)]==key){V v=spill[2*U(k)+1];atomicAdd(sh+(v>>11)-x0,v&2047u);}}
+ V c=bcount[key],n=c<cap?c:cap;const V* b=buckets+U(key)*cap;for(V k=tid;k<n;k+=nt){V v=b[k];atomicAdd(sh+(v>>11),v&2047u);}
+ if(spill&&c>cap){V m=state[1]<scap?state[1]:scap;for(V k=tid;k<m;k+=nt)if(spill[2*U(k)]==key){V v=spill[2*U(k)+1];atomicAdd(sh+(v>>11),v&2047u);}}
  __syncthreads();
 }
 extern "C" __global__ void row_sieve(const DeviceEntry* es,const V* ranges,V nr,Tile t,const V* buckets,const V* bcount,V cap,V* score){
@@ -400,7 +400,7 @@ extern "C" __global__ void row_sieve(const DeviceEntry* es,const V* ranges,V nr,
 // (cado-nfs-public b5ca9c4). Independent implementation: exact uint32 scores,
 // existing conservative norm bounds and no Hopper-specific instructions.
 // Every sparse hit goes to the bucket of its (row, column segment):
-// key = y*nseg + (x>>shift), record = x<<11 | weight. A full bucket spills
+// key = y*nseg + (x>>shift), record = ((x-x0)<<11) | weight (segment-relative column < 2^21). A full bucket spills
 // (key, record) pairs into one bounded pool per side. state: [0] invalid (pool or
 // rare list exhausted; the caller reruns the legacy path), [1] spilled records,
 // [2] row_pre_mark list length, [3+g] rare entries of FK group g.
@@ -420,20 +420,20 @@ extern "C" __global__ void bucket_walk(const DeviceEntry* es,V ne,Tile t,U base,
  else if(kind==1){if(id>=ne)return;entry=V(id);chunk=0;}
  else{U slot=id/nch;if(slot>=rcap||slot>=*nrare)return;entry=rare[slot];chunk=V(id%nch);}
  Entry e=es[entry].get(t);
- auto put=[&](V y,V x){V pos=y*t.w+x;if(gate&&!((gate[pos>>5]>>(pos&31))&1))return;V key=y*nseg+(x>>shift);bucket_store(key,atomicAdd(bcount+key,1u),1,x,0,e.weight,buckets,cap,spill,scap,state,e.p,hp,hs);};
+ auto put=[&](V y,V x){V pos=y*t.w+x;if(gate&&!((gate[pos>>5]>>(pos&31))&1))return;V sg=x>>shift,key=y*nseg+sg;bucket_store(key,atomicAdd(bcount+key,1u),1,x-(sg<<shift),0,e.weight,buckets,cap,spill,scap,state,e.p,hp,hs);};
  if(kind==1){if(!fk_ok(e,t)){V r=atomicAdd(nrare,1u);if(r<rcap)rare[r]=entry;else atomicExch(state,1u);return;}
   FK f=fk_reduce(I(e.mod),I(mul(e.slope,e.rowcoef,e.mod)),t.w);I x=-t.lo,y=-t.j0;while(y<0)fk_next(f,t.w,x,y);while(y<I(t.h)){put(V(y),V(x));fk_next(f,t.w,x,y);}return;}
  V y0=chunk*64;if(y0>=t.h)return;V y1=t.h-y0<64?t.h:y0+64;
  if(kind==0&&e.divisor==1&&e.step==e.mod&&e.mod>=t.w){U m=e.step,a=mul(e.slope,e.rowcoef,m),x=row(e,t,y0).first;V lane=threadIdx.x&31;
   for(V y=y0;y<y1;y++){bool have=x<t.w;if(have&&gate){V pos=y*t.w+V(x);have=(gate[pos>>5]>>(pos&31))&1;}
    unsigned want=__ballot_sync(__activemask(),have);
-   if(have){V key=y*nseg+(V(x)>>shift);unsigned peers=__match_any_sync(want,key);int lead=__ffs(peers)-1;V k=0;if(lane==V(lead))k=atomicAdd(bcount+key,V(__popc(peers)));
-    k=__shfl_sync(peers,k,lead)+V(__popc(peers&((1u<<lane)-1)));bucket_store(key,k,1,V(x),0,e.weight,buckets,cap,spill,scap,state,e.p,hp,hs);}
+   if(have){V sg=V(x)>>shift,key=y*nseg+sg;unsigned peers=__match_any_sync(want,key);int lead=__ffs(peers)-1;V k=0;if(lane==V(lead))k=atomicAdd(bcount+key,V(__popc(peers)));
+    k=__shfl_sync(peers,k,lead)+V(__popc(peers&((1u<<lane)-1)));bucket_store(key,k,1,V(x)-(sg<<shift),0,e.weight,buckets,cap,spill,scap,state,e.p,hp,hs);}
    x+=a;if(x>=m)x-=m;}
   return;}
  for(V y=y0;y<y1;y++){Row r=row(e,t,y);if(!r.count)continue;if(gate){for(V k=0;k<r.count;k++)put(y,r.first+k*r.step);continue;}
   for(V sg=r.first>>shift,last=(r.first+(r.count-1)*r.step)>>shift;sg<=last;sg++){U x0=U(sg)<<shift,x1=x0+(U(1)<<shift);Row q=row_segment(r,V(x0),V(x1<t.w?x1:t.w));if(!q.count)continue;
-   V key=y*nseg+sg;bucket_store(key,atomicAdd(bcount+key,q.count),q.count,V(x0)+q.first,q.step,e.weight,buckets,cap,spill,scap,state,e.p,hp,hs);}}
+   V key=y*nseg+sg;bucket_store(key,atomicAdd(bcount+key,q.count),q.count,q.first,q.step,e.weight,buckets,cap,spill,scap,state,e.p,hp,hs);}}
 }
 // Small moduli have thousands of hits per row. Share each congruence across a
 // warp so the p=2 thread does not serialize an entire half-row of atomic adds.
@@ -609,10 +609,10 @@ extern "C" __global__ void entry_hits(const DeviceEntry* es,V ne,Tile t,U* total
 // sparse side-0 hit at a side-1 survivor (a superset of the candidates) beside its
 // record, so no side-0 root is walked again. One warp per (row, segment) key, then
 // a grid-stride pass over the spilled records.
-extern "C" __global__ void bucket_hits(V keys,V nseg,Tile t,const V* buckets,const V* bcount,const V* hp,V cap,const V* spill,const V* hs,const V* bstate,V scap,HitOut h){
+extern "C" __global__ void bucket_hits(V keys,V nseg,V shift,Tile t,const V* buckets,const V* bcount,const V* hp,V cap,const V* spill,const V* hs,const V* bstate,V scap,HitOut h){
  U id=U(blockIdx.x)*blockDim.x+threadIdx.x;V key=V(id>>5),lane=V(id&31);
- if(key<keys){V c=bcount[key],n=c<cap?c:cap,y=key/nseg;const V* b=buckets+U(key)*cap;const V* q=hp+U(key)*cap;for(V k=lane;k<n;k+=32)hit_at(h,y*t.w+(b[k]>>11),q[k]);}
- V m=bstate[1]<scap?bstate[1]:scap;for(U k=id;k<m;k+=U(gridDim.x)*blockDim.x)hit_at(h,spill[2*k]/nseg*t.w+(spill[2*k+1]>>11),hs[k]);}
+ if(key<keys){V c=bcount[key],n=c<cap?c:cap,y=key/nseg,x0=(key-y*nseg)<<shift;const V* b=buckets+U(key)*cap;const V* q=hp+U(key)*cap;for(V k=lane;k<n;k+=32)hit_at(h,y*t.w+x0+(b[k]>>11),q[k]);}
+ V m=bstate[1]<scap?bstate[1]:scap;for(U k=id;k<m;k+=U(gridDim.x)*blockDim.x){V sk=spill[2*k],y=sk/nseg,x0=(sk-y*nseg)<<shift;hit_at(h,y*t.w+x0+(spill[2*k+1]>>11),hs[k]);}}
 extern "C" __global__ void wide_strip_csr(V L,V nc,V* residuals,int side,const void* off,int wide,const V* primes){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc)return;V* n=residuals+(U(i)*2+side)*L;
  for(U j=off_at(off,wide,i),e=off_at(off,wide,i+1);j<e;j++){V p=primes[j];U m=~U(0)/p;V len=wlen(n,L);while(!brem(n,p,m,len)){bdiv(n,p,m,len);len=wlen(n,len);}}}
 extern "C" __global__ void wide_filter(V nc,V L,const V* res,const V* bound,V* mark){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<nc)mark[i]=wcmp(res+U(i)*2*L,bound,L)<=0&&wcmp(res+(U(i)*2+1)*L,bound+L,L)<=0;}
