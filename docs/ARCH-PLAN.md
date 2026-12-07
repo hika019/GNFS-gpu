@@ -40,46 +40,49 @@
 
 | # | 内容 | 状態 | 現行コードでの確認 |
 |---|---|---|---|
-| 1 | 16K幅でfused無効 | 順5bの残条件を検証済み。DRAM read/write減少、実サイズbitmap全word一致、同一全領域の収率・fallbackを確認。PRマージ時にClose | `validation/issue1/README.md` |
-| 2 | 厳密ノルム二次評価 | 未解決 | `wnorm` の d(d+1) 回乗算 |
-| 3 | 内部同期・D2H | 未解決・**統合→#25** | `Dev::get` が毎回 `cuStreamSynchronize` |
-| 4 | resieve重複走査 | 順5cで対応（side 0はsieveのbucketを再利用しroot walk 0、溢れた組だけ再処理、denseは格子の行合同式でkernel時間はS3 −14%・16K −50%、S3のwallは有意差なし。(a,b)合同式・候補行sparse intersection・batch remainder tree・FBのreciprocal・dedupは試作または測定して不採用。実サイズタイルのexact auditは600秒で完了せず、見積もり約2.4時間） | `resieve_side`・`dense_rows`（`gpu.cpp`/`wide_device.cuh`） |
-| 5 | ECM共通計算 | 未解決 | — |
-| 6 | 64bit補因子の片側短絡 | 未解決 | — |
-| 7 | FB格子変換の再利用 | 未解決・#16と共同設計 | `build_entries` がタイル毎 |
-| 8 | 多倍長幅・転送幅 | 未解決・#17と重複部分あり | `layout` が両側共通のL |
-| 9 | CPU検証の重複・dedupキャッシュ | 部分的に**統合→#41** | dedupの正しさは#41へ。検証コスト削減だけを残す |
-| 10 | head-of-line blocking・OOM再処理 | 未解決・**統合→#24/#27** | `main.cpp:314` 最古futureを待つ |
-| 11 | filter後収率でパラメータ選択 | **統合→#30** | — |
-| 12 | 再起動・全体走査の繰り返し | 未解決・#33/#38へ統合済み（Issue本文の方針） | — |
-| 13 | VRAMプール予約制限 | 未解決。**計測部分は#44で着手** | `gpu.cpp:46-53` 2冪・stream別・上限なし |
-| 14 | スコア・bucketの局所化 | 部分的（順5b: overflow行の救済、16Kの区間化。詰めたbucket・band・16bitは未実施） | — |
-| 15 | 固定resieve slot | 順5cで対応（16 slot＋queue、CSRはslotバッファ内、32bit offset、bounded chunk。`--all`はS3全1760・16K全440タイルで完了。全領域の`--audit`/`--exact-audit`は実行不能） | `slots_inplace`・`GNFS_CANDIDATE_CHUNK`（診断用） |
-| 16 | FB・Entryの冗長フィールド | 未解決 | `sizeof(Entry)==32` |
-| 17 | 補因子・証明書の圧縮 | 未解決 | — |
-| 18 | bitmap rank・candidate表現 | PR #63マージ済み、Closed。bitmap prefix融合・count分離。CandidateのABIは維持 | `validation/issue18/README.md` |
-| 19 | FB生成のRAMピーク | 未解決 | `main.cpp:100` partsが関数終了まで残る |
-| 20 | CPU参照・auditのメモリ | PR #62マージ済み、Closed。CPU score/rank分割・exact bitset化。CSR化・streamingは追加改善案 | `validation/issue20/README.md` |
-| 21 | importメタデータの外部記憶 | 移行期のみ。**統合→#33/#38** | Python経路は将来置換 |
-| 22 | native後段の疎行列・平方根 | **判断待ち（#42）**。#42でMsieve採用なら `filter.hpp` は小規模オラクル扱いになり、P0の根拠が弱まる | `Rel.odd` が文字列キー |
-| 24–28 | 段階別データフロー等の設計 | 判断待ち（#41・#44が先行ゲート） | — |
+| 1 | 16K幅でfused無効 | **Closed（PR #57, #64）**。DRAM read/write減少、実サイズbitmap全word一致、同一全領域の収率・fallbackを確認 | `validation/issue1/README.md` |
+| 2 | 厳密ノルム二次評価 | 未解決 | `limbs.hpp` `wnorm` の d(d+1) 回乗算、`wide_pack` 再計算 |
+| 3 | 内部同期・D2H | 未解決・**統合→#25**（reject D2H部は#17連動） | `Dev::get` が毎回 `cuStreamSynchronize` |
+| 4 | resieve重複走査 | **Closed（PR #58）**。side 0 bucket再利用・`dense_rows` 32bit行合同式でkernel時間 S3 −14%・16K −50% | `validation/step5c/README.md` |
+| 5 | ECM共通計算 | 未解決 | 64bit `ecm` 毎curve `prime(q)`、128bit `powers` 毎tile生成・状態非引継 |
+| 6 | 64bit補因子の片側短絡 | 未解決 | `cof_select` が両側 pending を単一 `cof_coop` 投入 |
+| 7 | FB格子変換の再利用 | **Closed（PR #60, #65）**。inflight Entry/trial 共有＋構築・lock 計測・45条件CPU監査 | `validation/issue7/README.md` |
+| 8 | 多倍長幅・転送幅 | 未解決・#17と共同設計 | `layout` が両側共通のL、`WMAX=64` |
+| 9 | CPU検証の重複・dedupキャッシュ | 部分的（dedup正当性は **#41 Closed** 済み。検証重複削減のみ残存） | `main.cpp` `verify` の再 strip・再積計算 |
+| 10 | head-of-line blocking・OOM再処理 | 未解決・**統合→#24/#27** | `main.cpp` 最古 `inflight.front()` 待ち |
+| 11 | filter後収率でパラメータ選択 | **統合→#30** | `core.hpp` `cofactor_margin` 両側 max |
+| 12 | 再起動・全体走査の繰り返し | 未解決・**統合→#33/#38** | `gnfs.py` 追加収集時の再起動・FB再生成 |
+| 13 | VRAMプール予約制限 | 未解決。**計測部分は#44で実装済み** | `gpu.cpp` 2冪・stream別・上限なし |
+| 14 | スコア・bucketの局所化 | 部分的（PR #57/#64 で 16K 区間化・spill 救済済み。packed bucket・row-band・非fused片側化・16bit飽和は未実施；`w>2^21` バグは #66/PR #68） | `validation/step5b/README.md`, `validation/step5-entry/README.md` |
+| 15 | 固定resieve slot | **Closed（PR #58）**。16 inline slot＋queue、in-place CSR、32/64bit offset、bounded chunk | `validation/step5c/README.md` |
+| 16 | FB・Entryの冗長フィールド | **Closed（PR #59, #60）**。`DeviceEntry` 16byte＋`ExceptionEntry` 28byte分離＋inflight共有 | `validation/step5d/README.md`, `validation/inflight/README.md` |
+| 17 | 補因子・証明書の圧縮 | 未解決（#8と共同設計） | `ores` `no*2*L`・reject含む全 `no` 件 D2H |
+| 18 | bitmap rank・candidate表現 | **Closed（PR #63）**。bitmap prefix融合・count分離 | `validation/issue18/README.md` |
+| 19 | FB生成のRAMピーク | **Closed（PR #51）**。segment即時解放・CPU `q>B` 非コピー化 | `src/main.cpp` `factorbase()` |
+| 20 | CPU参照・auditのメモリ | **Closed（PR #62）**。CPU score/rank分割・exact bitset化 | `validation/issue20/README.md` |
+| 21 | importメタデータの外部記憶 | 移行期のみ・**統合→#33/#38** | `tools/finish.py` `_prepare` の全 shard 名保持 |
+| 22 | native後段の疎行列・平方根 | **判断待ち（#42）**。#42でMsieve採用確定なら `filter.hpp` は小規模オラクル扱いへ再評価 | `Rel.odd` 文字列キー |
+| 24–28 | 段階別データフロー等の設計 | 判断待ち（#31 ADR-0001 承認済み、#41 Closed、#44/#42 残ゲート待ち；#25 は10%ゲート未達で据え置き） | — |
 | 29 | LAバックエンド分離 | 判断待ち（#42） | — |
-| 30 | 実測駆動パラメータ | 判断待ち（#44・#42） | — |
-| 31 | 境界・データ契約 | **着手（ADR草案）** | `main.cpp` に全責務が集中 |
-| 32 | Docker廃止 | 判断待ち（#43→#42） | — |
-| 33 | native filtering・Relation Store | 判断待ち（#42） | — |
+| 30 | 実測駆動パラメータ | 判断待ち（#44・#42・#39） | — |
+| 31 | 境界・データ契約 | **P0 ADR-0001 承認済み（2026-12-07）**。P1 段階分離は後続 | `docs/adr/0001-module-boundaries.md` |
+| 32 | Docker廃止 | 部分的（`--poly-file` 後段は Msieve 既定済み。中規模差分比較 #42・大入力 polyselect #39 が残る） | `tools/msieve.py`, `docs/adr/0002-msieve-postprocessing.md` |
+| 33 | native filtering・Relation Store | 部分的（SQLite `ExactRelationStore` + Msieve `-nc1` 稼働済み。c130評価・37/27bit衝突対策・#21統合が残る） | `tools/msieve.py` |
 | 34 | GPU GF(2) LA自前実装 | P2。実測ゲート（LAがE2Eの20%以上など） | — |
-| 35 | 依存関係解法・平方根 | 判断待ち（#42・#43） | — |
+| 35 | 依存関係解法・平方根 | 部分的（Msieve `-nc2`/`-nc3` 小規模稼働済み。c130評価・大規模LA再開が残る） | `tools/msieve.py` |
 | 36 | VRAM超過経路 | M2で容量不足が実測されたら | — |
-| 37 | マルチGPU境界 | 設計のみ | — |
-| 38 | 長時間実行・checkpoint | **部分的**（journal、shardの原子的rename、SQLite取り込みは既存）。fsyncや資源上限は無い | `main.cpp:198-213` |
-| 39 | native polyselect | 判断待ち（#43） | — |
-| 41 | 順序非依存dedup | **未解決（確認済み）→最初に対応** | 下記 |
-| 42 | Msieve評価 | 静的評価は今できる。ビルド・取り込みは#43の後 | — |
-| 43 | ライセンス | **所有者判断** | `LICENSE` 無し |
-| 44 | 計測基盤 | **着手** | — |
-| 45 | GPU差分ゲート | 判断待ち（GPU runnerの有無） | CIはCPUのみ |
-| 46 | WDDM TDR | 未解決。まず#44でkernel時間分布を取る | — |
+| 37 | マルチGPU境界 | 設計ADRのみ（未着手） | — |
+| 38 | 長時間実行・checkpoint | **部分的**（journal、shard原子rename、SQLite、Msieve `-ncr`形式検査）。fsync方針・実大規模LA再開・資源上限・overhead計測が残る | `src/main.cpp`, `tools/msieve.py` |
+| 39 | native polyselect | 判断待ち（#43保留中、Docker任意経路維持） | `tools/polyselect.py` |
+| 41 | 順序非依存dedup | **Closed（PR #47, #52）** | `src/main.cpp`, `tools/msieve.py` |
+| 42 | Msieve評価 | 部分的（SVN r1136統合・小規模同一行列比較完了。c130十分集合でのfilter/LA/sqrt・同一行列比較・大規模LA再開が残る） | `docs/MSIEVE-EVAL.md`, `docs/adr/0002-msieve-postprocessing.md` |
+| 43 | ライセンス | **保留（所有者判断）**。依存表を現行 `MODULE.bazel` へ同期済み | `docs/LICENSE-DECISION.md` |
+| 44 | 計測基盤 | 部分的（収集側 CUDA event・`Ledger`・`//:bench` 完了。後段内訳・工程別RSS・checkpoint overhead・M1/M2予算 manifest が残る） | `docs/MEASUREMENT.md` |
+| 45 | GPU差分ゲート | 部分的（Ubuntu `nvrtc_smoke` は **PR #67 で修正・復帰済み**。GPU ゲート運用規約・WSL2 Linux 検証の位置づけが残る） | `.github/workflows/cpu.yml` |
+| 46 | WDDM TDR | 部分的（31分同時負荷 TDR 0・強制終了再開済み。128bit `cof_wide_split` の250ms超過分割・実reset復旧が残る） | `validation/step4/wddm45/README.md` |
+| 54 | 低消費電力GPU効率調査 | **完了条件充足（本PRマージでClose）**。既存ncu統合・現行masterでの#25再評価・残課題引き継ぎ完了 | `validation/step5-entry/README.md` |
+| 55 | c130 `qmin` 再評価 | 未解決（#42 c130後処理の後に #11/#30 と合わせて実施） | `src/main.cpp` |
+| 66 | fused `w>2^21` 列座標切詰 | PR #68 レビュー待ち（`Closes #66`） | `src/wide_device.cuh`, `src/gpu.cpp` |
 
 ### #41 の確認内容
 
@@ -425,3 +428,25 @@ graph TD
   Linux計測は所有者の指示によりClose条件から除外する。
 
 証跡・全コマンド・binary hash・各run: [validation/issue7/README.md](../validation/issue7/README.md)。
+
+### 2026-12-07: #54 完了（既存 ncu 統合・#25 ゲート再評価・残課題引き継ぎ）と ADR-0001 承認
+
+- **ADR-0001（#31）**: 所有者承認を反映し、[docs/adr/0001-module-boundaries.md](adr/0001-module-boundaries.md) の状態を「承認済み」へ更新。P1 段階分離へ進める状態にした。
+- **#43 依存表同期**: ライセンス決定自体は保留のまま、[docs/LICENSE-DECISION.md](LICENSE-DECISION.md) の依存表を現行 `MODULE.bazel`（本家 SVN r1136、`gmp 6.3.0.bcr.5`、`zlib 1.3.1.bcr.5`）の実態へ合わせた。
+- **Ubuntu `nvrtc_smoke`（#45）**: PR #67 で Linux `libnvrtc-builtins.so.13.0` ピン留めを修正し、Ubuntu CI で `//:nvrtc_smoke` を再有効化・マージ済み（`c9c217e`）。
+- **#54 既存 Nsight Compute 統合と現行 `master`（`c9c217e`）での `#25` 再評価**:
+  - 順5c・5d・#18・#1 の既存 ncu データ 4 件を [validation/step5-entry/README.md](../validation/step5-entry/README.md) へ統合し、S3/16K の低消費電力要因がホスト待ちではなく、**メモリレイテンシ／scoreboard 待ち**（resieve/strip で `long_scoreboard` 16–42%・`wait` 19–49%、16K `row_pre_mark` 418–429 MB read、`bucket_walk` 225–305 MB 散乱 write）と **小グリッド／負荷偏りによる低 achieved occupancy**（`bucket_walk` FK 23.7%・rare 7.2–7.7%、`wide_strip_csr` 7.4–12.9%）であることを確定した。
+  - 現行 `master`（`c9c217e`）での非重複カーネル時間比率は **S3-8K で sieve 56.1% / resieve 22.6% / cofactor 14.0%**、**S3-16K で sieve 70.9% / resieve 17.4% / cofactor 8.3%**（[validation/step5-entry/master-recheck-20261207.json](../validation/step5-entry/master-recheck-20261207.json)、全 run 証明書 hash は Windows 参照と一致）。
+  - **`#25` ゲート判定**: Windows ネイティブの GPU 空き率は S3 7.87% / 16K 4.23% であり **10% ゲート未満**。WSL2 上でも `inflight=6→12` は −3.3%（VRAM 1.91倍）に留まるため、`#25`（デバイス側制御）は前倒しせず **順8据え置き** とする。
+- **#54 残課題の引き継ぎ先**:
+
+| 観測されたボトルネック・残課題 | 引き継ぎ先 Issue | 備考 |
+|---|---|---|
+| 16K `row_pre_mark` DRAM read（418–429 MB）・`bucket_walk` 散乱 write（225–305 MB）・FK 低 occupancy（23.7%） | **#14** | 順5b 残り（packed bucket / row-band / 非fused 片側化）。`w>2^21` バグは #66 / PR #68 |
+| VRAM プール 2冪断片化・予算強制（16K reserved 4.55 GB 対 requested 2.67 GB） | **#13** / **#27** | 順5a として次段の P0 候補 |
+| 出力 D2H（S3 815.8 MB / 16K 1,156.4 MB、reject 含む全件転送）・残余 limb 圧縮 | **#17** + **#8** | 順5e として P0 候補 |
+| 128bit `cof_wide_split` 低 SM 充填（~6 block）・WDDM 250ms 超過 | **#46** + **#17/#8** + **#5** | dispatch 分割＋ECM 共通表・状態引継 |
+| `cof_coop`（S3 10.4%）片側短絡・`wide_strip_csr` 低 occupancy（7.4–12.9%） | **#6** + **#24** | 64bit 片側短絡・複数タイル横断バッチ |
+| ホスト同期/launch 往復（Windows 空き 4.2–7.9%） | **#25** / **#3** | 順8据え置き（#14/#17 後に再判定） |
+
+- `#54` の完了条件をすべて満たしたため、本 PR のマージで **#54 を Close** する。
