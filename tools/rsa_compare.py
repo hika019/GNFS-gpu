@@ -33,13 +33,23 @@ def main():
     p.add_argument('--new-source',type=Path,required=True)
     p.add_argument('--poly-seconds',type=int,default=300)
     p.add_argument('--threads',type=int,default=20)
+    p.add_argument('--resume-prepared',action='store_true',help='resume this task\'s freshly selected polynomial before either factorization started')
     args=p.parse_args()
-    stress=json.loads((args.after_stress_dir/'status.json').read_text())
-    if not stress.get('end_utc') or stress.get('failed'):
-        p.error('stress must have completed successfully before factorization begins')
+    stress=json.loads((args.after_stress_dir/'status.json').read_text(encoding='utf-8-sig'))
+    if not stress.get('end_utc') or (stress.get('failed') and not stress.get('interrupted_by_user')):
+        p.error('stress must have completed or been explicitly stopped by the user before factorization begins')
     n=int(args.n)
     if n<4 or args.poly_seconds<1 or args.threads<1:p.error('positive N, duration and threads required')
-    root=args.out.resolve();root.mkdir(parents=True,exist_ok=False)
+    root=args.out.resolve();root.mkdir(parents=True,exist_ok=args.resume_prepared)
+    prepared=None
+    if args.resume_prepared:
+        prepared=json.loads((root/'status.json').read_text(encoding='utf-8-sig'))
+        if prepared.get('runs') or prepared['n']!=str(n):
+            p.error('prepared resume requires matching N and no factorization runs')
+        common=root/'fresh-selected.poly'
+        selection=json.loads((root/'selection/selection.json').read_text())
+        if selection['seed_sha256'] is not None or selection['size_log_reused'] or hashlib.sha256(common.read_bytes()).hexdigest()!=prepared['polynomial_sha256']:
+            p.error('prepared fresh polynomial provenance mismatch')
     pairs=[('old',args.old_cli.resolve(),args.old_native.resolve(),args.old_source.resolve()),
            ('new',args.new_cli.resolve(),args.new_native.resolve(),args.new_source.resolve())]
     env={k:v for k,v in os.environ.items() if not k.startswith(('GNFS_', 'RUNFILES_')) and k not in ('JAVA_RUNFILES', 'PYTHON_RUNFILES')}
@@ -63,17 +73,22 @@ def main():
         before=time.monotonic()
         # The selection directory is new. No existing RSA polynomial is read,
         # seeded or cached, and no comparison factor has been computed yet.
-        selected=polyselect.select(n,root/'selection',settings,pairs[1][2],image='cado-nfs-local',
-                                   threads=args.threads,seconds=args.poly_seconds,seed=None,reuse_size_log=None)
-        common=root/'fresh-selected.poly';shutil.copyfile(selected,common)
-        state.update(polynomial_seconds=time.monotonic()-before,polynomial_end_utc=utc(),
-                     polynomial=str(common),polynomial_sha256=hashlib.sha256(common.read_bytes()).hexdigest())
+        if prepared:
+            if prepared['settings']!=settings:raise RuntimeError('prepared settings mismatch')
+            state.update({key:prepared[key] for key in ('polynomial_seconds','polynomial_start_utc','polynomial_end_utc','polynomial','polynomial_sha256')})
+            state['preparation_errors']=[prepared.get('error')]
+        else:
+            selected=polyselect.select(n,root/'selection',settings,pairs[1][2],image='cado-nfs-local',
+                                       threads=args.threads,seconds=args.poly_seconds,seed=None,reuse_size_log=None)
+            common=root/'fresh-selected.poly';shutil.copyfile(selected,common)
+            state.update(polynomial_seconds=time.monotonic()-before,polynomial_end_utc=utc(),
+                         polynomial=str(common),polynomial_sha256=hashlib.sha256(common.read_bytes()).hexdigest())
         selection=json.loads((root/'selection/selection.json').read_text())
         if selection['seed_sha256'] is not None or selection['size_log_reused']:
             raise RuntimeError('fresh polynomial policy violated')
         save();print(json.dumps(dict(utc=utc(),stage='fresh-polynomial-selected',seconds=state['polynomial_seconds'],sha256=state['polynomial_sha256'])),flush=True)
         for name,cli,native,source in pairs:
-            folder=root/name;folder.mkdir()
+            folder=root/name;folder.mkdir(exist_ok=args.resume_prepared)
             probe([str(native),str(n),'--poly-file',str(common),*options,'--plan'],folder)
         trace=(root/'gpu.csv').open('wb')
         sampler=subprocess.Popen([r'C:\Windows\System32\nvidia-smi.exe','-i','0',
