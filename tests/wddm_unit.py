@@ -44,6 +44,8 @@ class WddmTest(unittest.TestCase):
             self.assertTrue(status['deadline_reached'])
             self.assertEqual(status['active_pids'],{})
         self.assertEqual(len(spawned),2)  # sampler and this runner's single native child
+        self.assertTrue(spawned[1].args[1].isdigit())  # Native requires N before options.
+        self.assertEqual(spawned[1].args[spawned[1].args.index('--gpu-dispatch-profile')+1], 'auto')
         self.assertTrue(spawned[0].terminated)
         self.assertTrue(spawned[1].killed)
 
@@ -100,8 +102,20 @@ class WddmTest(unittest.TestCase):
         status=dict(phases=[phase],end_utc=phase['end_utc'],failed=False,deadline_reached=False)
         records=[dict(kind=kind,phase='mixed',wall_seconds=1,exit_code=0,
             certificate_matches=True,expected_certificate_present=True,complete_samples=True,
-            gpu_timing_samples=5,gpu_timing_extra_syncs=0) for kind in ('s3','wide128')]
+            gpu_timing_samples=5,gpu_timing_extra_syncs=0,
+            kernel_times=[dict(stage='sieve',kernel='test',launches=5,samples=5,dropped=0,sample_ms=5,max_ms=1,p99_upper_ms=1)]) for kind in ('s3','wide128')]
         self.assertTrue(wddm_report.summarize(status,records)['application_stress_passed'])
+        records[0].update(gpu_dispatch_profile='bounded',gpu_timing_extra_syncs=3)
+        self.assertTrue(wddm_report.summarize(status,records)['application_stress_passed'])
+        records[0]['gpu_dispatch_profile']='throughput'
+        self.assertFalse(wddm_report.summarize(status,records)['checks']['no_missing_samples'])
+        records[0]['gpu_timing_extra_syncs']=0
+        records[0]['kernel_times'][0]['max_ms']=1001
+        self.assertFalse(wddm_report.summarize(status,records)['checks']['dispatch_budget_met'])
+        records[0]['kernel_times'][0]['max_ms']=1
+        records[0]['kernel_times'][0]['p99_upper_ms']=251
+        self.assertFalse(wddm_report.summarize(status,records)['checks']['dispatch_budget_met'])
+        records[0]['kernel_times'][0]['p99_upper_ms']=1
         records[0]['certificate_matches']=False
         self.assertFalse(wddm_report.summarize(status,records)['application_stress_passed'])
         records[0]['certificate_matches']=True

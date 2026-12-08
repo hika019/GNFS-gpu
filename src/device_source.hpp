@@ -637,6 +637,9 @@ extern "C" __global__ void hit_compact(V nc,const V* mark,const V* to,const void
 __device__ inline const V* res_ptr(const V* residuals,V L0,V L1,V i,V& len){V k=i>>1,s=i&1;len=s?L1:L0;return residuals+U(k)*(L0+L1)+(s?L0:0);}
 __device__ inline bool cof_load(const V* residuals,V L0,V L1,V i,U& n){V len;const V* r=res_ptr(residuals,L0,L1,i,len);for(V j=2;j<len;j++)if(r[j])return false;n=r[0];if(len>1)n|=U(r[1])<<32;return true;}
 __device__ inline void cof_store(Side& s,V i,V stride,V* status,void* factors,int fac32){if(s.status==2){status[i]=UINT32_MAX-1;return;}if(s.status!=1||s.size>stride){status[i]=UINT32_MAX;return;}if(fac32){for(V j=0;j<s.size;j++)if(s.factors[j]>UINT32_MAX){status[i]=COF_ARITH_ERROR;return;}for(V j=0;j<s.size;j++)((V*)factors)[U(i)*stride+j]=V(s.factors[j]);}else{for(V j=0;j<s.size;j++)((U*)factors)[U(i)*stride+j]=s.factors[j];}status[i]=s.size;}
+// Watchdog profile: unresolved work reaches the existing CPU verifier, with
+// unchanged cofactor search options; a GPU work cap must never mean rejection.
+extern "C" __global__ void cof_pending_cpu(V n,V* status){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n&&(status[i]==COF_PENDING||status[i]==COF_WIDE_PENDING))status[i]=UINT32_MAX;}
 extern "C" __global__ void cof_quick(V nc,V L0,V L1,const V* residuals,Options o,V stride,V* status,void* factors,int fac32){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=2*nc)return;U n;if(!cof_load(residuals,L0,L1,i,n)){status[i]=COF_WIDE_PENDING;return;}o=side_options(o,i%2);Side s{};s.rem=n;classify(s,o);if(!s.status){status[i]=COF_PENDING;return;}cof_store(s,i,stride,status,factors,fac32);}
 // Collect every pending side whose other side was not rejected by cof_quick.
 // List order is atomic order; each job's result depends only on its own seed.

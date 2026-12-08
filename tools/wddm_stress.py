@@ -38,6 +38,7 @@ def main(argv=None):
     parser.add_argument('--cache', type=Path, required=True)
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--deadline-utc', required=True)
+    parser.add_argument('--dispatch-profile', choices=('auto','bounded','throughput'), default='auto')
     parser.add_argument('--solo-seconds', type=int, default=60)
     parser.add_argument('--mixed-seconds', type=int, default=1860)
     args = parser.parse_args(argv)
@@ -63,6 +64,8 @@ def main(argv=None):
         'wide128': common + ['10763', '--poly-file', str(wide_poly), '--B', '100', '--width', '8',
                             '--height', '1', '--tiles', '1', '--all', '--rho', '1048576',
                             '--curves', '8', '--ecm-b1', '2000', '--lpb0', '39', '--lpb1', '39', '--k', '4']}
+    for command in workloads.values():
+        command += ['--gpu-dispatch-profile', args.dispatch_profile]
     result = dict(start_utc=utc(), deadline_utc=args.deadline_utc, workloads=workloads,
                   manifest=bench.manifest(Path.cwd(), [str(binary)], 'bounded-wddm-stress'),
                   binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),

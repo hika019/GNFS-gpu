@@ -1,6 +1,8 @@
 #pragma once
 #include "log.hpp"
 #include "kernel_timing.hpp"
+#include "dispatch_policy.hpp"
+#include <atomic>
 #include <memory>
 #include <filesystem>
 #include <fstream>
@@ -78,6 +80,7 @@ struct Driver {
  API(cuStreamWaitEvent,(Handle,Handle,unsigned));
 #undef API
  void check(int r,const char* n){if(r){const char* s=nullptr;cuGetErrorString(r,&s);throw CudaError(r,std::string(n)+": "+(s?s:std::to_string(r)));}}
+ DispatchPolicy dispatch;std::atomic<bool> dispatch_failed{false};std::atomic<unsigned long long> dispatch_syncs{0};
  int dev=0;Handle ctx=nullptr,module=nullptr;std::unordered_map<std::string,Handle> kernels;
  Driver(); ~Driver(){if(ctx)cuCtxSetCurrent(ctx);report();timers.clear();if(module)cuModuleUnload(module);if(ctx){cuCtxSetCurrent(nullptr);cuDevicePrimaryCtxRelease_v2(dev);}}
  bool timing=std::getenv("GNFS_KERNEL_TIMING")&&std::string(std::getenv("GNFS_KERNEL_TIMING"))=="1";unsigned sample_every=1;
@@ -88,10 +91,10 @@ struct Driver {
  void event_record(Handle e){check(cuEventRecord(e,current_stream()),"cuEventRecord");}
  double event_elapsed(Handle a,Handle b){float ms=0;check(cuEventElapsedTime(&ms,a,b),"cuEventElapsedTime");return ms;}
  void attach_timer(Handle stream){current_kernel_stage()="setup";if(!timing)return;std::lock_guard<std::mutex> l(mutex);auto& t=timers[stream];if(!t)t=std::make_unique<Timer>(*this,sample_every);active_timer()=t.get();}
- void synchronize_stream(){check(cuStreamSynchronize(current_stream()),"cuStreamSynchronize");if(active_timer())active_timer()->drain();}
+ void synchronize_stream(){try{check(cuStreamSynchronize(current_stream()),"cuStreamSynchronize");if(active_timer())active_timer()->drain(dispatch.observed_limit_ms());}catch(...){if(dispatch.bounded)dispatch_failed=true;throw;}}
  void detach_timer(){active_timer()=nullptr;}
  void report_timing(){if(!timing)return;std::map<std::string,KernelStats> all;size_t pairs=0,pending=0;for(auto& kv:timers){pairs+=kv.second->event_pairs();pending+=kv.second->pending_count();for(auto& s:kv.second->stats)all[s.first].merge(s.second);}
-  fprintf(stderr,"%skernel_timing sample_every=%u streams=%zu event_pairs=%zu pending=%zu extra_syncs=0\n",log_stamp().c_str(),sample_every,timers.size(),pairs,pending);
+  fprintf(stderr,"%skernel_timing sample_every=%u streams=%zu event_pairs=%zu pending=%zu extra_syncs=%llu\n",log_stamp().c_str(),sample_every,timers.size(),pairs,pending,dispatch_syncs.load());
   for(auto& kv:all){auto at=kv.first.find('/');auto& s=kv.second;fprintf(stderr,"%skernel_time stage=%s kernel=%s launches=%llu samples=%llu dropped=%llu sample_ms=%.9g estimated_ms=%.9g min_ms=%.9g max_ms=%.9g p50_upper_ms=%.9g p95_upper_ms=%.9g p99_upper_ms=%.9g\n",log_stamp().c_str(),kv.first.substr(0,at).c_str(),kv.first.substr(at+1).c_str(),(unsigned long long)s.launches,(unsigned long long)s.samples,(unsigned long long)s.dropped,s.total_ms,s.samples?s.total_ms*s.launches/s.samples:0,s.samples?s.min_ms:0,s.max_ms,s.quantile(.5),s.quantile(.95),s.quantile(.99));}}
  // GNFS_PROFILE=1 synchronizes after every launch and reports per-kernel wall time at exit (diagnostics only).
  // Profiling also runs one tile at a time (the host pipeline checks profile).
@@ -99,7 +102,7 @@ struct Driver {
  std::mutex mutex; // guards the kernel-handle cache and the profile counters across tile threads
  Handle function(const char* name){std::lock_guard<std::mutex> l(mutex);auto i=kernels.find(name);if(i!=kernels.end())return i->second;Handle f=nullptr;check(cuModuleGetFunction(&f,module,name),name);kernels.emplace(name,f);return f;}
  template<class... A>void launch(const char* name,unsigned blocks,unsigned threads,A... args){launch_shared(name,blocks,threads,0u,args...);}
- template<class... A>void launch_shared(const char* name,unsigned blocks,unsigned threads,unsigned shared,A... args){if(!blocks)return;Handle f=function(name);void* params[]={static_cast<void*>(&args)...};auto t0=std::chrono::steady_clock::now();if(profile)check(cuCtxSynchronize(),"profile sync");t0=std::chrono::steady_clock::now();auto timer=active_timer();auto ticket=timer?timer->begin(current_kernel_stage(),name):Timer::none;try{check(cuLaunchKernel(f,blocks,1,1,threads,1,1,shared,current_stream(),params,nullptr),name);if(timer)timer->end(ticket);}catch(...){if(timer)timer->cancel(ticket);throw;}if(profile){check(cuCtxSynchronize(),name);std::lock_guard<std::mutex> l(mutex);auto& p=profile_time[name];p.first+=std::chrono::duration<double>(std::chrono::steady_clock::now()-t0).count();p.second++;}}
+ template<class... A>void launch_shared(const char* name,unsigned blocks,unsigned threads,unsigned shared,A... args){if(!blocks)return;if(dispatch_failed)throw std::runtime_error("GPU dispatch stopped after time-budget or driver failure; restart from committed relation shards");Handle f=function(name);void* params[]={static_cast<void*>(&args)...};auto t0=std::chrono::steady_clock::now();if(profile)check(cuCtxSynchronize(),"profile sync");t0=std::chrono::steady_clock::now();auto timer=active_timer();auto ticket=timer?timer->begin(current_kernel_stage(),name):Timer::none;try{check(cuLaunchKernel(f,blocks,1,1,threads,1,1,shared,current_stream(),params,nullptr),name);if(timer)timer->end(ticket);}catch(...){if(dispatch.bounded)dispatch_failed=true;if(timer)timer->cancel(ticket);throw;}if(dispatch.bounded&&timer&&timer->pending_count()>=64){++dispatch_syncs;synchronize_stream();}if(profile){check(cuCtxSynchronize(),name);std::lock_guard<std::mutex> l(mutex);auto& p=profile_time[name];double seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-t0).count();p.first+=seconds;p.second++;if(dispatch.bounded&&seconds>1.0){dispatch_failed=true;throw std::runtime_error("GPU profiled dispatch exceeded time budget");}}}
  void report(){report_timing();if(!profile)return;for(auto& kv:profile_time)fprintf(stderr,"%sprofile kernel=%s seconds=%.4f launches=%llu\n",log_stamp().c_str(),kv.first.c_str(),kv.second.first,kv.second.second);for(auto& kv:profile_count)fprintf(stderr,"%sprofile count=%s total=%llu\n",log_stamp().c_str(),kv.first.c_str(),kv.second);}
 };
 }
