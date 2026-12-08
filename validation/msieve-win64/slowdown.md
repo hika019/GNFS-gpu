@@ -37,6 +37,9 @@ pending上限による追加同期はログ上extra_syncs=0で、この試行の
 既定での幾何学的間引き復活は、有効な候補を落とす可能性があるため単純な性能修正にはしない。
 現行storeは行ごとの構文・範囲検証、素因数リストの整列、INSERT OR IGNORE、8MiB cache、各bundleのtransaction、
 累積のCOUNTとcanonical出力を行う。dedup_secondsは出力処理も含む値である。
+このPython/SQLiteの行ループは逐次処理で、threads=20を指定しても20並列にはならない。
+Msieve側のrelation読み込み・検証にも逐次ループがあるため、CPU側の全工程が
+20スレッドで処理される構成ではない。
 
 ## フィルタ反復の違い
 
