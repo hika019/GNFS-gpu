@@ -1,0 +1,10 @@
+{
+  "values": {
+    "TdrDelay": "not_present",
+    "TdrDdiDelay": "not_present",
+    "TdrLevel": "not_present"
+  },
+  "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers",
+  "observed_utc": "2026-12-07T04:35:43.2216520+00:00",
+  "changed_by_test": false
+}

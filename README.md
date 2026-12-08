@@ -55,6 +55,18 @@ GPU 線形代数には `tools/cado-gpu` のイメージを構築し、`--cado-ba
 
 収集側では関係式の重複を除かず、検証を通ったものをすべて保存します。厳密な重複除去は後段が正規化した `(a,b)` で行います。`GNFS_GEOMETRIC_DEDUP=1` は以前の幾何学的な除去を有効にしますが、正しい関係式を落とすことがあるため診断専用です。このとき保存先の manifest は `raw-v1` になります。
 
+`--gpu-memory-budget-mib N` はresident FB・全stream・未完了バッファを含む実確保量の上限です。
+未指定時は初期空きVRAMの80%、指定時もその値との小さい方を使います。context・driver・他プロセスの使用量は
+初期空き量に反映しますが、この上限はプロセスのpool確保量です。ボード全体の使用量の上限ではありません。
+指定時はGPUタイルを直列化し、不足時はlogical tileの座標・出力順を保って内部chunkを分割します。
+resident FBと1点の最小chunkも入らなければ明示エラーです。`--gpu-inflight` は未指定予算時の並行数です。
+
+1 MiB超のバッファは1 MiB刻み、以下は従来の2冪classで確保します。返却時のCUDA eventが完了するまで
+別streamへ再利用せず、完了済みcacheを通常のstream完了境界で最大256 MiB（予算以下）まで退避します。
+未完了cacheは安全のため残し、実確保予算に算入します。通常evictionとOOM再試行では全context同期を要求しません。
+`gpu_pool` と `gpu_pool_group` に全体・stream/用途別のcurrent/peak、padding、cache、hit、evictionを記録します。
+resident FBは`purpose=resident`です。再利用された予約領域は現在の借り手へ帰属し直すため、用途別peakの和は全体peakではありません。
+
 GPU 実行の終了時には `gpu_memory` 行に、デバイスメモリの要求量・確保量のピーク、確保回数、H2D/D2H の転送バイト数を出します。同じコマンドを繰り返し測るには `bazel run //:bench -- --out <dir> --runs 3 --label warm -- <gnfs_native のパス> N ... --relation-dir {rels}` を使います。
 
 `entry_sharing` 行には共有hit/build/bypass、実際の構築回数と生成root数、共有indexとresident mutexの待ち時間・resident保持時間を出し、`//:bench` でも保存します。host threadの合計時間なのでwallへ加算できません。指標の意味と比較結果は [validation/issue7/README.md](validation/issue7/README.md) にあります。

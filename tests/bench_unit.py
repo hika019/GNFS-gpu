@@ -20,6 +20,12 @@ LOG = '''[2026-12-01 10:00:00.000+09:00] N_bits=60 degree=3 m=1 backend=CUDA
 
 
 class BenchTest(unittest.TestCase):
+    def test_pool_breakdown_preserves_stream_and_purpose(self):
+        result = bench.parse_log('[t] gpu_pool budget=1048576 padding_peak=100\n'
+                                '[t] gpu_pool_group stream=0x123 purpose=resident reserved=512\n')
+        self.assertEqual(result['gpu_pool_budget'], 1048576)
+        self.assertEqual(result['gpu_pool_groups'], [dict(stream='0x123', purpose='resident', reserved=512)])
+
     def test_entry_sharing_counters_and_64bit_lock_times(self):
         result = bench.parse_log('[t] entry_sharing hits=3 builds=2 bypass=4 lock_wait_ns=9007199254740993 live_bytes=0 peak_bytes=4096 raw_builds=6 generated_roots=5000000 resident_lock_calls=22 resident_wait_ns=100 resident_hold_ns=200\n')
         self.assertEqual(result['entry_sharing_raw_builds'], 6)
