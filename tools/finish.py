@@ -771,6 +771,41 @@ def next_tile_index(work):
         db.close()
 
 
+def tile_count(work):
+    path = work / 'imports.sqlite3'
+    if not path.exists():
+        return len(read_inventory(work)['sources'])
+    db = sqlite3.connect(path)
+    try:
+        if db.execute("SELECT value FROM metadata WHERE key='manifest'").fetchone() is None:
+            return len(read_inventory(work)['sources'])
+        return db.execute('SELECT COUNT(*) FROM sources').fetchone()[0]
+    finally:
+        db.close()
+
+
+def estimate_round_tiles(default_tiles, requested_additional=None, *,
+                         distinct_delta=0, tiles_delta=0,
+                         distinct_total=0, tiles_total=0,
+                         safety_factor=1.15, max_scale=100):
+    """Estimate additional tiles for an incremental round from Msieve's request.
+
+    Uses recent observed unique yield (distinct relations per tile) when
+    available, falling back to cumulative yield, and bounds the estimate to
+    [default_tiles, default_tiles * max_scale].
+    """
+    if not requested_additional or requested_additional <= 0:
+        return default_tiles
+    if tiles_delta > 0 and distinct_delta > 0:
+        yield_per_tile = distinct_delta / tiles_delta
+    elif tiles_total > 0 and distinct_total > 0:
+        yield_per_tile = distinct_total / tiles_total
+    else:
+        return default_tiles
+    needed = math.ceil((requested_additional * safety_factor) / yield_per_tile)
+    return max(default_tiles, min(needed, default_tiles * max_scale))
+
+
 def collect(args, job, target, relation_count=0):
     cmd = [str(args.gpu_binary), str(job['n']), '--poly-file', str(args.poly_file),
            '--relation-dir', str(args.relation_dir), '--sieve-only', '--tiles', str(target)]
@@ -812,7 +847,7 @@ def collect(args, job, target, relation_count=0):
 
 
 def main(argv=None, native_options=(), msieve_executable=None, collection_seconds=0,
-         collection_peak_rss_bytes=0):
+         collection_peak_rss_bytes=0, auto_tiles=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--poly-file', type=Path, required=True)
     p.add_argument('--relation-dir', type=Path, required=True)
@@ -822,7 +857,7 @@ def main(argv=None, native_options=(), msieve_executable=None, collection_second
                    help='Python import workers and postprocessor threads; default: all logical CPUs')
     p.add_argument('--gpu-binary', type=Path,
                    help='continue GPU collection when filtering needs more reports')
-    p.add_argument('--tiles-per-round', type=int, default=10000)
+    p.add_argument('--tiles-per-round', type=int, default=None)
     p.add_argument('--max-tiles', type=int, default=0, help='0 = unlimited GPU tile budget')
     p.add_argument('--filter-only', action='store_true', help='do not collect missing reports')
     p.add_argument('--prepare-only', action='store_true')
@@ -833,6 +868,10 @@ def main(argv=None, native_options=(), msieve_executable=None, collection_second
     args = p.parse_args(argv)
     resolve_cado_options(args, p)
     args.native_options = list(native_options)
+    if auto_tiles is None:
+        auto_tiles = (args.postprocessor == 'msieve' and args.tiles_per_round is None)
+    if args.tiles_per_round is None:
+        args.tiles_per_round = 10000
     if args.threads < 1 or args.tiles_per_round < 1 or args.max_tiles < 0:
         p.error('threads and tiles-per-round must be positive; max-tiles must be >=0')
     if args.filter_only and args.gpu_binary:
@@ -887,18 +926,28 @@ def main(argv=None, native_options=(), msieve_executable=None, collection_second
             log_message(f'initial raw relation target={wanted} available={total}; filtering determines sufficiency')
         else:
             log_message(f'wide-input raw relation target=uncalibrated available={total}; filtering current sample')
-        while args.postprocessor == 'cado' and args.gpu_binary and total < wanted:
+        has_filtered = bool(previous_metrics.get('needs_more_rounds') or
+                            (previous_metrics.get('phases') or {}).get('filter'))
+        while (args.gpu_binary and total < wanted and
+               (args.postprocessor == 'cado' or (auto_tiles and not has_filtered))):
             next_tile = next_tile_index(args.work_dir)
             if args.max_tiles and next_tile >= args.max_tiles:
                 break
             # Native collection stops on actual accepted reports, not an extrapolated yield.
+            collect_started = time.perf_counter()
             collect(args, job, args.max_tiles, relation_count=wanted - total)
+            collection_seconds += time.perf_counter() - collect_started
             previous = total
+            import_started = time.perf_counter()
             total, qnext = prepare(args.relation_dir, args.work_dir, job, args.threads,
                                    args.recheck_imported, args.verify_relations)
+            import_seconds += time.perf_counter() - import_started
             if total <= previous:
                 raise RuntimeError('GPU collection produced no new reports; q range may be exhausted')
+        prev_distinct = None
+        prev_tiles = None
         while True:
+            summary = {}
             if args.postprocessor == 'msieve':
                 factors, needs_more = msieve.postprocess(args.work_dir, job, msieve_executable,
                                                         args.threads, lock)
@@ -933,7 +982,22 @@ def main(argv=None, native_options=(), msieve_executable=None, collection_second
                 log_message('insufficient relations after filtering; no factors found')
                 return 1
             next_tile = next_tile_index(args.work_dir)
-            target = next_tile + args.tiles_per_round
+            round_tiles = args.tiles_per_round
+            if args.postprocessor == 'msieve' and auto_tiles:
+                current_distinct = summary.get('distinct_relations', 0) or 0
+                current_tiles = tile_count(args.work_dir) or next_tile
+                distinct_delta = (current_distinct - prev_distinct) if prev_distinct is not None else 0
+                tiles_delta = (current_tiles - prev_tiles) if prev_tiles is not None else 0
+                requested = summary.get('requested_additional')
+                round_tiles = estimate_round_tiles(
+                    args.tiles_per_round, requested,
+                    distinct_delta=distinct_delta, tiles_delta=tiles_delta,
+                    distinct_total=current_distinct, tiles_total=current_tiles)
+                prev_distinct, prev_tiles = current_distinct, current_tiles
+                log_message(f'incremental sizing: requested_additional={requested} '
+                            f'distinct={current_distinct} tiles={current_tiles} '
+                            f'next_round_tiles={round_tiles}')
+            target = next_tile + round_tiles
             if args.max_tiles:
                 target = min(target, args.max_tiles)
             if target <= next_tile:
