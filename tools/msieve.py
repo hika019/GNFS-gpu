@@ -18,6 +18,13 @@ from .bench import peak_rss
 
 MAX_LINE_BYTES = 8191
 MAX_RELATIONS = (1 << 32) - (1 << 28) - 1  # leave room for free relations
+INGEST_BATCH_SIZE = 16384
+CACHE_SIZE_KIB = 262144  # 256 MiB bounded SQLite page cache
+MMAP_SIZE_BYTES = 268435456  # 256 MiB memory-mapped I/O window
+HASH_CHUNK_BYTES = 1024 * 1024
+_LOWER_HEX = frozenset(b'0123456789abcdef')
+_NONZERO_HEX = frozenset(b'123456789abcdef')
+_SINGLE_PRIME_HEX = frozenset(b'23456789abcdef')
 RELATION = re.compile(rb'(-?\d+),([1-9]\d*):([0-9a-f,]*):([0-9a-f,]*)\n')
 
 
@@ -42,10 +49,62 @@ def write_polynomial(path, job):
         tmp.unlink(missing_ok=True)
 
 
+def _is_canonical_sorted_primes(side):
+    """Return True iff side is empty or comma-separated sorted canonical hex primes in [2, 2^48)."""
+    if not side:
+        return True
+    prev_len = 0
+    prev_tok = b''
+    for tok in side.split(b','):
+        n = len(tok)
+        if n == 1:
+            if tok[0] not in _SINGLE_PRIME_HEX:
+                return False
+        elif 2 <= n <= 12:
+            if tok[0] not in _NONZERO_HEX:
+                return False
+            for ch in tok[1:]:
+                if ch not in _LOWER_HEX:
+                    return False
+        else:
+            return False
+        if n < prev_len or (n == prev_len and tok < prev_tok):
+            return False
+        prev_len, prev_tok = n, tok
+    return True
+
+
+def _is_canonical_signed(raw):
+    if not raw:
+        return False
+    if raw[0] == 45:  # '-'
+        return len(raw) >= 2 and raw[1] != 48 and raw[1:].isdigit() and raw[1:].isascii()
+    if raw == b'0':
+        return True
+    return raw[0] != 48 and raw.isdigit() and raw.isascii()
+
+
+def _is_canonical_positive(raw):
+    return bool(raw) and raw[0] != 48 and raw.isdigit() and raw.isascii()
+
+
 def checked_relation(raw):
     # Limit includes the newline consumed by fgets(LINE_BUF_SIZE).
     if len(raw) > MAX_LINE_BYTES or not raw.endswith(b'\n'):
         raise ValueError(f'Msieve relation exceeds {MAX_LINE_BYTES} bytes or is incomplete')
+    body = raw[:-1]
+    ab, sep1, rest = body.partition(b':')
+    if sep1:
+        s0, sep2, s1 = rest.partition(b':')
+        if sep2 and b':' not in s1:
+            a_raw, asep, b_raw = ab.partition(b',')
+            if asep and b',' not in b_raw and _is_canonical_signed(a_raw) and _is_canonical_positive(b_raw):
+                a = int(a_raw)
+                b = int(b_raw)
+                if abs(a) >= 1 << 63 or b >= 1 << 64:
+                    raise ValueError('Msieve requires |a| < 2^63 and 0 < b < 2^64')
+                if _is_canonical_sorted_primes(s0) and _is_canonical_sorted_primes(s1):
+                    return a, b.to_bytes(8, 'big'), raw.decode('ascii')
     match = RELATION.fullmatch(raw)
     if match is None:
         raise ValueError('invalid canonical Msieve relation (requires b > 0)')
@@ -70,7 +129,7 @@ class ExactRelationStore:
 
     uint64 b is an eight-byte big-endian BLOB; SQLite INTEGER is signed. The
     primary key therefore preserves every coordinate bit, including b > 2^63.
-    Cache and temporary sorting memory do not grow with the relation count.
+    Cache, batching, and temporary sorting memory do not grow with the relation count.
     """
     def __init__(self, work, manifest):
         self.work = work
@@ -78,7 +137,8 @@ class ExactRelationStore:
         try:
             self.db.execute('PRAGMA journal_mode=WAL')
             self.db.execute('PRAGMA synchronous=FULL')
-            self.db.execute('PRAGMA cache_size=-8192')
+            self.db.execute(f'PRAGMA cache_size=-{CACHE_SIZE_KIB}')
+            self.db.execute(f'PRAGMA mmap_size={MMAP_SIZE_BYTES}')
             self.db.execute('PRAGMA temp_store=FILE')
             self.db.executescript('''
                 CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -87,6 +147,8 @@ class ExactRelationStore:
                     PRIMARY KEY(a,b)) WITHOUT ROWID;
                 CREATE TABLE IF NOT EXISTS imported (
                     path TEXT PRIMARY KEY, reports INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS pending_export (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT, line TEXT NOT NULL);
             ''')
             saved = self.db.execute("SELECT value FROM metadata WHERE key='manifest'").fetchone()
             if saved is not None and saved[0] != manifest:
@@ -98,6 +160,26 @@ class ExactRelationStore:
             self.db.close()
             raise
 
+    def _flush_batch(self, batch):
+        if not batch:
+            return
+        # Sorting each bounded batch improves B-tree leaf locality on insert.
+        batch.sort(key=lambda item: (item[0], item[1]))
+        inserted = []
+        prev_key = None
+        for a, b, line in batch:
+            key = (a, b)
+            if key == prev_key:
+                continue
+            prev_key = key
+            before = self.db.total_changes
+            self.db.execute('INSERT OR IGNORE INTO relations VALUES (?,?,?)', (a, b, line))
+            if self.db.total_changes > before:
+                inserted.append((line,))
+        if inserted:
+            self.db.executemany('INSERT INTO pending_export(line) VALUES (?)', inserted)
+        batch.clear()
+
     def import_bundle(self, path):
         # The readiness record and all keys commit together, including an empty
         # bundle. A killed writer leaves neither a partial bundle nor its count.
@@ -105,6 +187,7 @@ class ExactRelationStore:
             if self.db.execute('SELECT 1 FROM imported WHERE path=?', (path,)).fetchone():
                 return
             count = 0
+            batch = []
             with gzip.open(self.work / path, 'rb') as source:
                 while raw := source.readline(MAX_LINE_BYTES + 1):
                     if raw.startswith(b'#'):
@@ -112,11 +195,14 @@ class ExactRelationStore:
                             raise ValueError('oversized import bundle comment')
                         continue
                     try:
-                        a, b, line = checked_relation(raw)
+                        parsed = checked_relation(raw)
                     except ValueError as error:
                         raise ValueError(f'{self.work / path}: relation {count+1}: {error}') from error
-                    self.db.execute('INSERT OR IGNORE INTO relations VALUES (?,?,?)', (a, b, line))
+                    batch.append(parsed)
                     count += 1
+                    if len(batch) >= INGEST_BATCH_SIZE:
+                        self._flush_batch(batch)
+            self._flush_batch(batch)
             self.db.execute('INSERT INTO imported VALUES (?,?)', (path, count))
 
     def update(self):
@@ -130,22 +216,140 @@ class ExactRelationStore:
             raise ValueError(f'Msieve relation-ID capacity exceeded: {distinct}')
         return dict(raw_reports=raw, distinct_relations=distinct, duplicate_relations=raw-distinct)
 
-    def publish(self, path, n):
-        """Export in canonical numeric order, atomically, without rereading shards.
+    def _get_export_meta(self):
+        keys = ('job_dat_valid', 'job_dat_path', 'job_dat_n', 'job_dat_bytes', 'job_dat_sha256')
+        rows = self.db.execute(
+            f'SELECT key, value FROM metadata WHERE key IN ({",".join("?" * len(keys))})',
+            keys).fetchall()
+        return dict(rows)
 
-        Msieve appends free relations to its input. Rebuild from the database
-        whenever filtering must start afresh; never ingest those free relations.
-        """
+    def _set_export_meta(self, path, n, byte_len, digest):
+        resolved = str(Path(path).resolve())
+        with self.db:
+            self.db.executemany('INSERT OR REPLACE INTO metadata VALUES (?,?)', (
+                ('job_dat_valid', '1'),
+                ('job_dat_path', resolved),
+                ('job_dat_n', str(n)),
+                ('job_dat_bytes', str(byte_len)),
+                ('job_dat_sha256', digest),
+            ))
+
+    def _clear_export_valid(self):
+        with self.db:
+            self.db.execute("DELETE FROM metadata WHERE key='job_dat_valid'")
+
+    def _verify_prefix_hash(self, path, expected_bytes, expected_sha256):
+        """Stream-verify [0:expected_bytes] and return the running SHA-256 hasher on match."""
+        try:
+            if not path.is_file() or path.stat().st_size < expected_bytes:
+                return None
+            hasher = hashlib.sha256()
+            remaining = expected_bytes
+            with path.open('rb') as source:
+                while remaining > 0:
+                    chunk = source.read(min(HASH_CHUNK_BYTES, remaining))
+                    if not chunk:
+                        return None
+                    hasher.update(chunk)
+                    remaining -= len(chunk)
+            if hasher.hexdigest() != expected_sha256:
+                return None
+            return hasher
+        except OSError:
+            return None
+
+    def _publish_full(self, path, n):
         fd, name = tempfile.mkstemp(prefix='.relations-', dir=path.parent)
         tmp = Path(name)
+        hasher = hashlib.sha256()
+        byte_len = 0
         try:
-            with os.fdopen(fd, 'w', encoding='ascii', newline='\n') as out:
-                out.write(f'N {n}\n')
+            with os.fdopen(fd, 'wb') as out:
+                header = f'N {n}\n'.encode('ascii')
+                out.write(header)
+                hasher.update(header)
+                byte_len += len(header)
                 for line, in self.db.execute('SELECT line FROM relations ORDER BY a,b'):
-                    out.write(line)
+                    data = line.encode('ascii')
+                    out.write(data)
+                    hasher.update(data)
+                    byte_len += len(data)
             _replace_file(tmp, path)
         finally:
             tmp.unlink(missing_ok=True)
+        digest = hasher.hexdigest()
+        resolved = str(Path(path).resolve())
+        with self.db:
+            self.db.executemany('INSERT OR REPLACE INTO metadata VALUES (?,?)', (
+                ('job_dat_valid', '1'),
+                ('job_dat_path', resolved),
+                ('job_dat_n', str(n)),
+                ('job_dat_bytes', str(byte_len)),
+                ('job_dat_sha256', digest),
+            ))
+            self.db.execute('DELETE FROM pending_export')
+
+    def publish(self, path, n, incremental=False):
+        """Export relations to path, atomically by default or incrementally when requested.
+
+        Msieve appends free relations to its input. In incremental mode, the saved
+        prefix digest and byte offset allow stripping appended free relations and
+        appending only newly imported relations without rewriting the full file.
+        Any mismatch or missing metadata falls back to a full atomic rebuild.
+        """
+        path = Path(path)
+        if not incremental:
+            self._publish_full(path, n)
+            return
+        meta = self._get_export_meta()
+        resolved = str(path.resolve())
+        if (meta.get('job_dat_valid') != '1' or
+                meta.get('job_dat_path') != resolved or
+                meta.get('job_dat_n') != str(n)):
+            self._publish_full(path, n)
+            return
+        try:
+            expected_bytes = int(meta['job_dat_bytes'])
+            expected_sha256 = meta['job_dat_sha256']
+        except (KeyError, ValueError):
+            self._publish_full(path, n)
+            return
+        hasher = self._verify_prefix_hash(path, expected_bytes, expected_sha256)
+        if hasher is None:
+            self._publish_full(path, n)
+            return
+        file_size = path.stat().st_size
+        max_seq = self.db.execute('SELECT COALESCE(MAX(seq), 0) FROM pending_export').fetchone()[0]
+        if max_seq == 0 and file_size == expected_bytes:
+            return
+        # Invalidate export metadata before mutating job.dat in place so any crash
+        # during truncate/append forces a clean full atomic rebuild on resume.
+        self._clear_export_valid()
+        byte_len = expected_bytes
+        with path.open('r+b') as out:
+            if file_size > expected_bytes:
+                out.truncate(expected_bytes)
+            if max_seq > 0:
+                out.seek(expected_bytes)
+                for line, in self.db.execute(
+                        'SELECT line FROM pending_export WHERE seq <= ? ORDER BY seq', (max_seq,)):
+                    data = line.encode('ascii')
+                    out.write(data)
+                    hasher.update(data)
+                    byte_len += len(data)
+            out.flush()
+            os.fsync(out.fileno())
+        digest = hasher.hexdigest()
+        with self.db:
+            self.db.executemany('INSERT OR REPLACE INTO metadata VALUES (?,?)', (
+                ('job_dat_valid', '1'),
+                ('job_dat_path', resolved),
+                ('job_dat_n', str(n)),
+                ('job_dat_bytes', str(byte_len)),
+                ('job_dat_sha256', digest),
+            ))
+            if max_seq > 0:
+                self.db.execute('DELETE FROM pending_export WHERE seq <= ?', (max_seq,))
 
     def close(self):
         self.db.close()
@@ -268,9 +472,9 @@ def postprocess(work, job, executable, threads, lock=None, prepare_only=False):
             # Publish invalidation before touching any backend input/artifacts.
             state['artifacts'] = {}
             atomic_json(state_path, state)
-            for path in directory.glob('job.dat*'):
+            for path in directory.glob('job.dat.*'):
                 path.unlink()
-            store.publish(directory / 'job.dat', job['n'])
+            store.publish(directory / 'job.dat', job['n'], incremental=True)
         summary['dedup_seconds'] = summary.get('dedup_seconds', 0) + time.perf_counter()-began
         # This is the controller's lifetime peak, not an isolated phase peak.
         summary['controller_peak_rss_bytes'] = peak_rss()

@@ -245,10 +245,15 @@ def main(argv=None):
         if settings is None:
             settings = json.loads(subprocess.check_output([backend, args.n, *other, '--settings'], text=True))
         wanted = finish.relation_target(settings)
+        explicit_tiles = args.tiles is not None
         initial_tiles = args.max_tiles
         if args.postprocessor == 'msieve':
-            initial_tiles = min(args.max_tiles, batch) if args.max_tiles else batch
-            finish.log_message(f'initial collection: at most {initial_tiles} tiles; filtering determines sufficiency')
+            if explicit_tiles or len(str(n)) > 150 or wanted <= 0:
+                initial_tiles = min(args.max_tiles, batch) if args.max_tiles else batch
+                finish.log_message(f'initial collection: at most {initial_tiles} tiles; filtering determines sufficiency')
+            else:
+                finish.log_message(f'initial collection: raw relation target={wanted}, '
+                                   f'tile limit={initial_tiles or "unlimited"}; filtering determines sufficiency')
         elif len(str(n)) > 150:
             initial_tiles = min(args.max_tiles, batch) if args.max_tiles else batch
             finish.log_message(f'large-input bootstrap: at most {initial_tiles} native tiles; relation target uncalibrated')
@@ -297,7 +302,8 @@ def main(argv=None):
     elif args.postprocessor == 'msieve' or not args.cpu:
         opts += ['--gpu-binary', str(args.gpu_binary or backend)]
     return finish.main(opts, native_options=native_options,
-                       collection_seconds=collection_seconds, collection_peak_rss_bytes=collection_peak)
+                       collection_seconds=collection_seconds, collection_peak_rss_bytes=collection_peak,
+                       auto_tiles=(args.postprocessor == 'msieve' and args.tiles is None))
 
 
 if __name__ == '__main__':

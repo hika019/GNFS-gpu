@@ -1086,6 +1086,253 @@ store.import_bundle('a.gz')
             msieve.postprocess(self.work, self.job, executable, 2)
         self.assertFalse(json.loads((self.work / 'filtering.json').read_text())['product_verified'])
 
+    def test_msieve_initial_collection_targets_wanted_and_respects_caps(self):
+        rels = self.work / 'init_rels'
+        work = self.work / 'init_rels.work'
+        poly = self.work / 'init.poly'
+        poly.write_text('n: 10763\nY0: -13\nY1: 2\nc0: -5\nc1: 3\nc2: -1\nc3: 5\n')
+        settings = dict(B=100, lp=10000, k=2, lpb0=0, lpb1=0, mfb0=0, mfb1=0)
+        wanted = finish.relation_target(settings)
+        self.assertGreater(wanted, 0)
+        manifest = ('GNFS029 10763 degree=3 m=5388 Y0=-13 Y1=2 skew_log2=0 '
+                    'coefficients=-5,3,-1,5, '
+                    '100 10000 2 64 16 4096 0 0 0 1 16 0 0 1000 4 100 0 raw-v1\n')
+
+        def run_case(extra_args, settings_override=None):
+            if rels.exists():
+                for child in rels.iterdir():
+                    child.unlink()
+                rels.rmdir()
+            rels.mkdir(exist_ok=True)
+            captured = {}
+
+            def fake_collect(command):
+                captured['command'] = command
+                (rels / 'manifest.txt').write_text(manifest)
+                return 0, 1234
+
+            cfg = settings if settings_override is None else settings_override
+            with patch('tools.gnfs.native_binary', return_value='backend'), \
+                 patch('tools.gnfs.subprocess.check_output', return_value=json.dumps(cfg)), \
+                 patch('tools.gnfs.collect_initial', side_effect=fake_collect), \
+                 patch('tools.gnfs.finish.main', return_value=0) as finish_main:
+                rc = cli.main(['10763', '--poly-file', str(poly),
+                               '--relation-dir', str(rels), '--work-dir', str(work), *extra_args])
+                self.assertEqual(rc, 0)
+                captured['auto_tiles'] = finish_main.call_args.kwargs.get('auto_tiles')
+            return captured
+
+        # Default Msieve auto mode: continuous collection to wanted (tiles=0).
+        res = run_case([])
+        cmd = res['command']
+        self.assertEqual(cmd[cmd.index('--tiles') + 1], '0')
+        self.assertEqual(cmd[cmd.index('--relations-target') + 1], str(wanted))
+        self.assertTrue(res['auto_tiles'])
+
+        # --max-tiles caps initial collection without disabling auto mode.
+        res = run_case(['--max-tiles', '50000'])
+        self.assertEqual(res['command'][res['command'].index('--tiles') + 1], '50000')
+        self.assertEqual(res['command'][res['command'].index('--relations-target') + 1], str(wanted))
+        self.assertTrue(res['auto_tiles'])
+
+        # Explicit --tiles preserves bounded batch and disables auto mode.
+        res = run_case(['--tiles', '2000'])
+        self.assertEqual(res['command'][res['command'].index('--tiles') + 1], '2000')
+        self.assertFalse(res['auto_tiles'])
+
+        # Explicit --tiles capped by --max-tiles.
+        res = run_case(['--tiles', '2000', '--max-tiles', '500'])
+        self.assertEqual(res['command'][res['command'].index('--tiles') + 1], '500')
+        self.assertFalse(res['auto_tiles'])
+
+        # Uncalibrated wide profile (wanted == 0) keeps bounded bootstrap.
+        wide = dict(B=100, lp=1 << 39, k=4, lpb0=38, lpb1=39, mfb0=128, mfb1=128)
+        self.assertEqual(finish.relation_target(wide), 0)
+        res = run_case([], settings_override=wide)
+        self.assertEqual(res['command'][res['command'].index('--tiles') + 1], '10000')
+
+    def test_estimate_round_tiles_yield_bounds_and_fallbacks(self):
+        # Missing / non-positive requested_additional falls back to default.
+        for req in (None, 0, -5):
+            self.assertEqual(finish.estimate_round_tiles(10000, req, distinct_total=500, tiles_total=10), 10000)
+        # Missing yield falls back to default.
+        self.assertEqual(finish.estimate_round_tiles(10000, 100000), 10000)
+        # Cumulative yield fallback when delta is unavailable: 100 rel / 10 tiles = 10 rel/tile.
+        # ceil(200000 * 1.15 / 10) = 23000.
+        self.assertEqual(finish.estimate_round_tiles(10000, 200000, distinct_total=100, tiles_total=10), 23000)
+        # Recent delta yield takes precedence over cumulative yield: 200 / 10 = 20 rel/tile.
+        # ceil(400000 * 1.15 / 20) = 23000.
+        self.assertEqual(finish.estimate_round_tiles(
+            10000, 400000, distinct_delta=200, tiles_delta=10, distinct_total=1000, tiles_total=1000), 23000)
+        # Floor clamp at default_tiles.
+        self.assertEqual(finish.estimate_round_tiles(10000, 1000, distinct_total=500, tiles_total=10), 10000)
+        # Ceiling clamp at default_tiles * max_scale.
+        self.assertEqual(finish.estimate_round_tiles(1000, 10**9, distinct_total=1, tiles_total=10, max_scale=50), 50000)
+
+    def test_msieve_incremental_round_sizing_and_resume(self):
+        rels = self.work / 'rels'
+        rels.mkdir()
+        poly = self.work / 'job.poly'
+        poly.write_text('n: 10763\nY0: -13\nY1: 2\nc0: -5\nc1: 3\nc2: -1\nc3: 5\n')
+        manifest = ('GNFS029 10763 degree=3 m=5388 Y0=-13 Y1=2 skew_log2=0 '
+                    'coefficients=-5,3,-1,5, '
+                    '100 300 2 64 16 4096 0 0 0 1 16 0 0 1000 4 100 0 raw-v1\n')
+        (rels / 'manifest.txt').write_text(manifest)
+        executable = self.work / 'msieve.exe'
+        executable.write_bytes(b'fixture')
+        wanted = finish.relation_target(finish.read_job(rels, poly))
+        base_opts = ['--poly-file', str(poly), '--relation-dir', str(rels),
+                     '--work-dir', str(self.work), '--gpu-binary', 'backend', '--threads', '1']
+
+        # Case 1: Resume before any filter attempt precollects up to wanted in auto mode.
+        events = []
+        def fake_collect(args, job, target, relation_count=0):
+            events.append(('collect', target, relation_count))
+        def fake_post(work, job, exe, threads, lock):
+            events.append(('post',))
+            (work / 'filtering.json').write_text(json.dumps({'backend': 'msieve', 'product_verified': True}))
+            return ([47, 229], False)
+        with patch('tools.finish.prepare', side_effect=[(10, 1), (wanted, 2)]), \
+             patch('tools.finish.next_tile_index', return_value=10), \
+             patch('tools.finish.collect', side_effect=fake_collect), \
+             patch('tools.msieve.postprocess', side_effect=fake_post):
+            self.assertEqual(finish.main(base_opts, msieve_executable=executable, auto_tiles=True), 0)
+        self.assertEqual(events, [('collect', 0, wanted - 10), ('post',)])
+
+        # Case 2: After a prior filter requested more relations, skip precollect and
+        # size the next round from requested_additional and observed yield, capped by --max-tiles.
+        metrics_path = self.work / 'filtering.json'
+        metrics_path.write_text(json.dumps({'backend': 'msieve', 'needs_more_rounds': 1, 'phases': {'filter': [{}]}}))
+        events.clear()
+        def fake_post_more(work, job, exe, threads, lock):
+            events.append(('post',))
+            if len(events) == 1:
+                summary = dict(backend='msieve', needs_more_rounds=2, distinct_relations=100,
+                               requested_additional=200000, phases={'filter': [{}, {}]})
+                metrics_path.write_text(json.dumps(summary))
+                return (None, True)
+            metrics_path.write_text(json.dumps({'backend': 'msieve', 'product_verified': True}))
+            return ([47, 229], False)
+        # yield = 100 / 10 = 10 rel/tile -> ceil(200000 * 1.15 / 10) = 23000 -> target = 10 + 23000 = 23010
+        with patch('tools.finish.prepare', side_effect=[(10, 1), (150, 2)]), \
+             patch('tools.finish.next_tile_index', return_value=10), \
+             patch('tools.finish.tile_count', return_value=10), \
+             patch('tools.finish.collect', side_effect=fake_collect), \
+             patch('tools.msieve.postprocess', side_effect=fake_post_more):
+            self.assertEqual(finish.main(base_opts, msieve_executable=executable, auto_tiles=True), 0)
+        self.assertEqual(events, [('post',), ('collect', 23010, 0), ('post',)])
+
+        # Case 3: --max-tiles strictly caps the estimated incremental round target.
+        metrics_path.write_text(json.dumps({'backend': 'msieve', 'needs_more_rounds': 1, 'phases': {'filter': [{}]}}))
+        events.clear()
+        with patch('tools.finish.prepare', side_effect=[(10, 1), (150, 2)]), \
+             patch('tools.finish.next_tile_index', return_value=10), \
+             patch('tools.finish.tile_count', return_value=10), \
+             patch('tools.finish.collect', side_effect=fake_collect), \
+             patch('tools.msieve.postprocess', side_effect=fake_post_more):
+            self.assertEqual(finish.main(base_opts + ['--max-tiles', '15000'],
+                                         msieve_executable=executable, auto_tiles=True), 0)
+        self.assertEqual(events, [('post',), ('collect', 15000, 0), ('post',)])
+
+        # Case 4: Explicit --tiles-per-round disables auto sizing.
+        metrics_path.write_text(json.dumps({'backend': 'msieve', 'needs_more_rounds': 1, 'phases': {'filter': [{}]}}))
+        events.clear()
+        with patch('tools.finish.prepare', side_effect=[(10, 1), (150, 2)]), \
+             patch('tools.finish.next_tile_index', return_value=10), \
+             patch('tools.finish.tile_count', return_value=10), \
+             patch('tools.finish.collect', side_effect=fake_collect), \
+             patch('tools.msieve.postprocess', side_effect=fake_post_more):
+            self.assertEqual(finish.main(base_opts + ['--tiles-per-round', '500'],
+                                         msieve_executable=executable, auto_tiles=False), 0)
+        self.assertEqual(events, [('post',), ('collect', 510, 0), ('post',)])
+
+    def test_checked_relation_fast_path_and_strict_fallback(self):
+        # Canonical sorted lowercase hex lines return exact coordinates and identical text.
+        for raw in (b'0,1::\n',
+                    b'-123456789012345,18446744073709551615:2,3,f,10,ffffffffffff:5,d\n',
+                    f'{(1<<63)-1},{(1<<64)-1}:2:ffffffffffff\n'.encode()):
+            a, b_bytes, line = msieve.checked_relation(raw)
+            self.assertEqual(line.encode('ascii'), raw)
+            self.assertEqual(int.from_bytes(b_bytes, 'big'), int(raw.split(b',')[1].split(b':')[0]))
+        # Unsorted factors, leading zeros, and -0 fall back cleanly and normalize.
+        a, b_bytes, line = msieve.checked_relation(b'-5,7:0d,2,03:f,5\n')
+        self.assertEqual((a, int.from_bytes(b_bytes, 'big'), line), (-5, 7, '-5,7:2,3,d:5,f\n'))
+        a, b_bytes, line = msieve.checked_relation(b'-0,1:2:3\n')
+        self.assertEqual((a, int.from_bytes(b_bytes, 'big'), line), (0, 1, '0,1:2:3\n'))
+        # Invalid inputs are still rejected.
+        for bad in (b'1,1:1:2\n', b'1,1:0:2\n', b'1,1:1000000000000:2\n',
+                    b'+1,1:2:3\n', b'1,0:2:3\n',
+                    b'1,1:2:3:4\n', b'1,1,2:2:3\n', b'1,1:2:G\n', b'1,1:2:3'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                msieve.checked_relation(bad)
+
+    def test_incremental_publish_strips_free_relations_and_appends_deltas(self):
+        output = self.work / 'job.dat'
+        self.bundle('r1.gz', '10,1:3:5\n2,1:2:3\n10,1:3:5\n')
+        store = self.store()
+        self.assertEqual(store.update(), dict(raw_reports=3, distinct_relations=2, duplicate_relations=1))
+        store.publish(output, 8051, incremental=True)
+        self.assertEqual(output.read_text(), 'N 8051\n2,1:2:3\n10,1:3:5\n')
+
+        # Simulate Msieve appending free relations, with no new relations imported.
+        with output.open('ab') as out:
+            out.write(b'5,0:5:5\n11,0:b:b\n')
+        store.publish(output, 8051, incremental=True)
+        self.assertEqual(output.read_text(), 'N 8051\n2,1:2:3\n10,1:3:5\n')
+
+        # Simulate Msieve appending free relations AND a new bundle arriving with
+        # duplicates, negative a, and >32-bit / >2^63 coordinates.
+        with output.open('ab') as out:
+            out.write(b'7,0:7:7\n')
+        self.bundle('r2.gz', f'2,1:2:3\n-1,{1+(1<<63)}:10000000f:2\n{2+(1<<37)},1:3:5\n')
+        self.assertEqual(store.update(), dict(raw_reports=6, distinct_relations=4, duplicate_relations=2))
+        store.publish(output, 8051, incremental=True)
+        lines = output.read_text().splitlines()
+        self.assertEqual(lines[0], 'N 8051')
+        self.assertEqual(len(lines) - 1, 4)
+        self.assertNotIn('7,0:7:7', lines)
+        self.assertEqual(set(lines[1:]), {
+            '2,1:2:3', '10,1:3:5', f'-1,{1+(1<<63)}:10000000f:2', f'{2+(1<<37)},1:3:5'})
+        # Calling incremental publish again with no changes is a no-op.
+        store.publish(output, 8051, incremental=True)
+        self.assertEqual(output.read_text().splitlines(), lines)
+
+        # Corrupting the exported prefix forces a clean full atomic canonical rebuild.
+        output.write_text('N 8051\ncorrupted\n')
+        store.publish(output, 8051, incremental=True)
+        self.assertEqual(output.read_text().splitlines(),
+                         ['N 8051', f'-1,{1+(1<<63)}:10000000f:2', '2,1:2:3', '10,1:3:5', f'{2+(1<<37)},1:3:5'])
+
+        # Deleting job.dat also cleanly falls back to full rebuild.
+        output.unlink()
+        store.publish(output, 8051, incremental=True)
+        self.assertEqual(output.read_text().splitlines(),
+                         ['N 8051', f'-1,{1+(1<<63)}:10000000f:2', '2,1:2:3', '10,1:3:5', f'{2+(1<<37)},1:3:5'])
+
+    def test_batch_ingest_dedups_within_and_across_batches_atomically(self):
+        lines = [
+            f'{i},1:3:5\n' for i in range(10, 0, -1)
+        ] + [
+            '5,1:3:5\n', '1,1:3:5\n', f'5,{1+(1<<32)}:3:5\n', f'5,{1+(1<<63)}:3:5\n',
+        ]
+        self.bundle('batch.gz', ''.join(lines))
+        store = self.store()
+        with patch.object(msieve, 'INGEST_BATCH_SIZE', 4):
+            self.assertEqual(store.update(), dict(raw_reports=14, distinct_relations=12, duplicate_relations=2))
+        self.assertEqual(store.db.execute('SELECT COUNT(*) FROM pending_export').fetchone()[0], 12)
+        output = self.work / 'job.dat'
+        store.publish(output, 8051, incremental=True)
+        self.assertEqual(store.db.execute('SELECT COUNT(*) FROM pending_export').fetchone()[0], 0)
+        self.assertEqual(len(output.read_text().splitlines()) - 1, 12)
+
+        # Error in a later batch rolls back earlier flushed batches of the same bundle.
+        bad = [f'{i},1:2:3\n' for i in range(100, 108)] + ['200,0:2:3\n']
+        self.bundle('bad.gz', ''.join(bad))
+        with patch.object(msieve, 'INGEST_BATCH_SIZE', 3), self.assertRaises(ValueError):
+            store.update()
+        self.assertEqual(store.db.execute('SELECT COUNT(*) FROM relations').fetchone()[0], 12)
+        self.assertEqual(store.db.execute('SELECT COUNT(*) FROM pending_export').fetchone()[0], 0)
+
 
 if __name__ == '__main__':
     unittest.main()
