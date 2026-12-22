@@ -252,7 +252,7 @@ cc_library(
     name = "core",
     copts = CXX17,
     srcs = ["src/cpu.cpp"],
-    hdrs = ["src/core.hpp", "src/wide.hpp", "src/limbs.hpp", "src/filter.hpp", "src/verify_pool.hpp", "src/cofactor128.hpp", "src/word128.hpp", "src/log.hpp"],
+    hdrs = ["src/core.hpp", "src/wide.hpp", "src/limbs.hpp", "src/filter.hpp", "src/verify_pool.hpp", "src/cofactor128.hpp", "src/word128.hpp", "src/log.hpp", "src/shard_writer.hpp", "src/tile_reorder.hpp"],
 )
 
 cc_library(
@@ -468,6 +468,20 @@ cc_test(
     name = "memory_pool_unit",
     srcs = ["tests/memory_pool_unit.cpp", "src/memory_pool.hpp"],
     copts = CXX17 + ["-UNDEBUG"],
+)
+
+cc_test(
+    name = "shard_writer_unit",
+    srcs = ["tests/shard_writer_unit.cpp"],
+    copts = CXX17 + ["-UNDEBUG"],
+    deps = [":core"],
+)
+
+cc_test(
+    name = "tile_reorder_unit",
+    srcs = ["tests/tile_reorder_unit.cpp"],
+    copts = CXX17 + ["-UNDEBUG"],
+    deps = [":core"],
 )
 
 py_test(

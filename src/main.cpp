@@ -5,6 +5,8 @@
 #include "verify_helpers.hpp"
 #include "cofactor128.hpp"
 #include "log.hpp"
+#include "shard_writer.hpp"
+#include "tile_reorder.hpp"
 #include <unordered_set>
 #include <boost/multiprecision/cpp_int.hpp>
 #include <algorithm>
@@ -278,13 +280,21 @@ struct Journal {
  void commit(U i,size_t first){if(path.empty())return;if(i!=next)throw std::logic_error("checkpoint order");out<<i<<' '<<rs.size()-first;for(size_t j=first;j<rs.size();j++){auto& r=rs[j];out<<' '<<r.c.a<<' '<<r.c.b<<' '<<r.odd.size();for(auto& k:r.odd)out<<' '<<k;}out<<'\n';out.flush();if(!out)throw std::runtime_error("checkpoint write failed");next++;}
 };
 struct ShardWriter{
- // Manifest suffix: raw-v2 = every verified relation is written (exact); raw-v1 = the directory may hold
- // shards from the lossy geometric heuristic (GNFS_GEOMETRIC_DEDUP=1, and every older directory).
- // Exact shards may be added to a raw-v1 directory (it stays raw-v1); heuristic shards never enter raw-v2.
- std::filesystem::path dir;explicit ShardWriter(const std::string& name,const std::string& fingerprint,bool geometric):dir(name){if(name.empty())return;std::filesystem::create_directories(dir);auto manifest=dir/"manifest.txt";if(std::filesystem::exists(manifest)){std::ifstream in(manifest,std::ios::binary);std::string line;std::getline(in,line);if(!in)throw std::runtime_error("relation directory settings mismatch");if(line==fingerprint+" raw-v2"){if(geometric)throw std::runtime_error("GNFS_GEOMETRIC_DEDUP=1 would mix heuristic shards into a raw-v2 (exact) relation directory");}else if(line==fingerprint+" raw-v1"){if(!geometric)std::cerr<<log_stamp()<<"warning: raw-v1 relation directory; earlier shards may omit relations dropped by the geometric dedup heuristic\n";}else throw std::runtime_error("relation directory settings mismatch");}else{std::ofstream out(manifest,std::ios::binary|std::ios::trunc);out<<fingerprint<<(geometric?" raw-v1":" raw-v2")<<'\n';out.close();if(!out)throw std::runtime_error("relation manifest write failed");}}
- std::filesystem::path path(U i)const{return dir/("tile-"+std::to_string(i)+".rels");}
- bool done(U i)const{return !dir.empty()&&std::filesystem::is_regular_file(path(i));}
- void commit(U i,U q,U r,Tile t,const std::vector<Rel>& rels,double secs){auto final=path(i),tmp=final;tmp+=".tmp";std::ofstream out(tmp,std::ios::binary|std::ios::trunc);if(!out)throw std::runtime_error("cannot create relation shard");out<<"# GNFS-GPU tile "<<i<<" q="<<q<<" root="<<r<<" a0="<<t.a0<<" b0="<<t.b0<<" a1="<<t.a1<<" b1="<<t.b1<<" lo="<<t.lo<<" j0="<<t.j0<<" w="<<t.w<<" h="<<t.h<<'\n';for(auto& rel:rels){out<<std::dec<<rel.c.a<<','<<rel.c.b;for(auto& fs:rel.factors){out<<':';bool first=true;for(U p:fs){if(!first)out<<',';out<<std::hex<<p;first=false;}}out<<'\n';}out<<std::dec<<"# Total "<<rels.size()<<" reports ["<<(rels.empty()?0:secs/rels.size())<<"s/r, "<<rels.size()<<"r/sq]\n";out.close();if(!out)throw std::runtime_error("relation shard write failed");std::filesystem::rename(tmp,final);}
+ AsyncShardWriter writer;
+ explicit ShardWriter(const std::string& name,const std::string& fingerprint,bool geometric,bool async_mode=true):writer(name,fingerprint,geometric,async_mode){}
+ std::filesystem::path path(U i)const{return writer.path(i);}
+ bool done(U i)const{return writer.done(i);}
+ void commit(U i,U q,U r,Tile t,const std::vector<Rel>& rels,double secs){
+  if(!writer.enabled())return;
+  std::vector<ShardRelation> out;out.reserve(rels.size());
+  for(const auto& rel:rels){out.push_back(ShardRelation{rel.c.a,rel.c.b,rel.factors});}
+  writer.commit(i,q,r,t,std::move(out),secs);
+ }
+ void flush(){writer.flush();}
+ U written_shards()const{return writer.written_shards();}
+ U written_relations()const{return writer.written_relations();}
+ size_t queue_peak()const{return writer.queue_peak();}
+ double writer_seconds()const{return writer.writer_seconds();}
 };
 static void write_polyfile(const std::string& path,const Polynomial& f,const Big& N){if(path.empty())return;std::ofstream out(path);out<<"n: "<<N<<"\nY0: "<<f.g0<<"\nY1: "<<f.g1<<"\nskew: "<<std::ldexp(1.0,f.skew_exp)<<'\n';for(size_t i=0;i<f.c.size();i++)out<<'c'<<i<<": "<<f.c[i]<<'\n';out.close();if(!out)throw std::runtime_error("cannot export polynomial");}
 static void help(){std::cerr<<log_stamp()<<"usage: gnfs N [--cpu] [--plan] [--degree d] [--B n] [--lp n] [--k n] [--width n] [--height n] [--tiles n (0=unlimited)] [--relations-target n (new raw reports, 0=unlimited)] [--log-every n (default=10, 0=no progress)] [--gpu-dispatch-profile auto|bounded|throughput] [--gpu-memory-budget-mib n] [--gpu-inflight n (tiles in flight on the GPU, default=6)] [--q n | --q-min n --q-max n] [--q-tiles n] [--checkpoint file] [--la-every n] [--dependencies n (0=all)] [--poly c0,c1,...,c(d-1),m | --poly-file cado.poly] [--poly-keep n] [--audit] [--all] [--auto-q] [--relation-dir directory (implies --sieve-only)] [--exact-audit] [--write-poly file]\n";}
@@ -331,20 +341,66 @@ int main(int argc,char** argv){try{auto setup_start=std::chrono::steady_clock::n
  std::vector<V> trial_primes;if(exact_audit)for(V p=2;p<=B;p++)if(prime(p))trial_primes.push_back(p);
  U audit_exact=0,audit_gpu=0,audit_both=0,audit_sieve_miss=0,audit_cofactor_miss=0;
  const bool host_entries=cpu||o.audit;using EntrySet=std::array<std::vector<Entry>,2>;
- // Up to `depth` tiles in flight on the GPU, each on its own CUDA stream, while the
- // host verifies the oldest one. Tiles are finished (verified, saved) in submission
- // order, so the output does not depend on the depth. Profiling runs one at a time.
+ // Up to `depth` tiles in flight on the GPU, each on its own CUDA stream. Completed
+ // GPU tiles enter CPU verification in completion order (no head-of-line blocking),
+ // while shard/journal commits are strictly drained in submission/tile-ID order via
+ // TileReorderBuffer. Shard formatting and disk I/O run asynchronously on ShardWriter's
+ // background thread. Profiling runs one tile at a time.
  // --gpu-inflight (default 6). On RTX 4090 / 20 threads the throughput levels off from
  // 3; the default leaves headroom for faster GPUs. Each RSA-129-size tile (8192x4096)
  // in flight holds about 0.4 GB of device memory.
- struct Work{U k=0,q=0,root=0;Tile t{};Layout l;std::shared_ptr<const EntrySet> es;std::array<std::vector<Root>,2> extra;double backend=0;WideBatch b;std::future<WideBatch> fut;};
+ struct Work{U k=0,seq=0,q=0,root=0;Tile t{};Layout l;std::shared_ptr<const EntrySet> es;std::array<std::vector<Root>,2> extra;double backend=0;WideBatch b;std::exception_ptr error;};
+ struct VerifiedTile{U k=0,q=0,root=0;Tile t{};Layout l;WideBatch b;double backend=0,host=0;std::vector<Rel> accepted;U filtered=0,gpu_sides=0,gpu_rejects=0,verified_count=0;HitLists audit_hits;};
 #ifndef CPU_ONLY
  if(!cpu){configure_gpu_memory(gpu_memory_mib*1024*1024);configure_gpu_dispatch(gpu_dispatch_profile);}
+ auto merge_wide_batch=[&](WideBatch& dst,const WideBatch& src,V pos_offset){
+  if(dst.points==0){
+   dst.res_limbs=src.res_limbs;dst.has_hits=src.has_hits;
+   dst.factor_stride=src.factor_stride;dst.factors_are_32=src.factors_are_32;
+   if(src.has_hits){dst.hit_offsets[0]={0};dst.hit_offsets[1]={0};}
+  }else{
+   if(dst.res_limbs!=src.res_limbs)throw std::logic_error("stripe residual width mismatch");
+   if(dst.has_hits!=src.has_hits)throw std::logic_error("stripe hit certificate layout mismatch");
+   if(dst.factor_status.empty()!=src.factor_status.empty())throw std::logic_error("stripe cofactor status layout mismatch");
+   if(!dst.factor_status.empty()&&dst.factor_stride!=src.factor_stride)throw std::logic_error("stripe cofactor stride mismatch");
+  }
+  dst.points+=src.points;dst.rejected+=src.rejected;dst.filtered_candidates+=src.filtered_candidates;
+  dst.gpu_cofactor_sides+=src.gpu_cofactor_sides;dst.gpu_rejected_sides+=src.gpu_rejected_sides;
+  for(auto c:src.candidates){c.pos+=pos_offset;dst.candidates.push_back(c);}
+  dst.residuals.insert(dst.residuals.end(),src.residuals.begin(),src.residuals.end());
+  if(!src.factor_status.empty()){
+   dst.factor_status.insert(dst.factor_status.end(),src.factor_status.begin(),src.factor_status.end());
+   if(dst.factors_are_32&&src.factors_are_32){
+    dst.factors32.insert(dst.factors32.end(),src.factors32.begin(),src.factors32.end());
+   }else{
+    if(dst.factors_are_32){
+     dst.factors.reserve(dst.factors32.size()+src.factor_count());
+     for(V x:dst.factors32)dst.factors.push_back(U(x));
+     dst.factors32.clear();dst.factors_are_32=false;
+    }
+    for(size_t i=0;i<src.factor_count();i++)dst.factors.push_back(src.factor_at(i));
+   }
+  }
+  if(src.has_hits){
+   for(int s=0;s<2;s++){
+    U base=dst.hit_offsets[s].back();
+    for(size_t i=1;i<src.hit_offsets[s].size();i++)dst.hit_offsets[s].push_back(base+src.hit_offsets[s][i]);
+    dst.hit_primes[s].insert(dst.hit_primes[s].end(),src.hit_primes[s].begin(),src.hit_primes[s].end());
+   }
+  }
+ };
 #endif
  [[maybe_unused]] const size_t depth=std::getenv("GNFS_PROFILE")?1:size_t(gpu_inflight);
+ const size_t gpu_budget_bytes=gpu_memory_mib*1024*1024;
  // Cache holds only the current q's roots; after clear, only live Work objects retain old-q entries (bounded by depth plus the finishing Work).
- std::deque<std::unique_ptr<Work>> inflight;U index=0,exported=0;bool solved=false,stop=false;U cached_q=0;std::map<U,std::shared_ptr<const EntrySet>> cached_entries;
+ U index=0,commit_seq=0,exported=0,proactive_splits=0;size_t active_gpu=0;bool solved=false,stop=false;U cached_q=0;std::map<U,std::shared_ptr<const EntrySet>> cached_entries;
  VerifyPool verification;
+ CompletionQueue<std::unique_ptr<Work>> completed;
+ TileReorderBuffer<VerifiedTile> reorder(0);
+ std::unique_ptr<DispatchPool> dispatch_pool;
+#ifndef CPU_ONLY
+ if(!cpu)dispatch_pool=std::make_unique<DispatchPool>(depth);
+#endif
  double gpu_seconds=0,host_seconds=0,progress_seconds=0,verify_seconds=0,commit_seconds=0,queue_wait_seconds=0;U progress_lines=0;
  struct Progress{U count=0,first=0,last=0,points=0,candidates=0,rejected=0,gpu_sides=0,gpu_rejects=0,cpu_sides=0,verified=0,q=0,root=0;V limbs=0;double backend=0,host=0;} progress;
  auto emit_progress=[&](){if(!progress.count)return;auto began=std::chrono::steady_clock::now();
@@ -373,47 +429,118 @@ int main(int argc,char** argv){try{auto setup_start=std::chrono::steady_clock::n
    Tile u=cached_lattice(p,rt,w,h,f.skew_exp,lattice);
    if(lattice_contains_point(u,r.c.a,r.c.b,w,h,qtiles))return true;}
   return false;};
- auto finish=[&](Work& wk){if(wk.fut.valid()){auto wait=std::chrono::steady_clock::now();wk.b=wk.fut.get();queue_wait_seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-wait).count();}auto host_start=std::chrono::steady_clock::now();auto& b=wk.b;const Tile& t=wk.t;const Layout& l=wk.l;U k=wk.k,qq=wk.q,root=wk.root;gpu_seconds+=wk.backend;
- if(b.res_limbs[0]<1||b.res_limbs[1]<1||b.res_limbs[0]>l.spec.limbs||b.res_limbs[1]>l.spec.limbs)throw std::logic_error("GPU/CPU residual width mismatch");
- const size_t res_stride=size_t(b.res_limbs[0])+b.res_limbs[1];
- if(b.residuals.size()!=b.candidates.size()*res_stride||(!b.factor_status.empty()&&(b.factor_status.size()!=b.candidates.size()*2||b.factor_count()!=b.factor_status.size()*b.factor_stride)))throw std::logic_error("GPU/CPU result layout mismatch");if(b.has_hits)check_hit_layout(b);
- for(V status:b.factor_status){if(status==COF_STATUS_ARITH_ERROR)throw std::logic_error("GPU cofactor arithmetic error");if(status==COF_STATUS_PENDING||status==COF_STATUS_WIDE_PENDING)throw std::logic_error("unresolved GPU cofactor status");}
- if(o.audit&&!cpu)audit_wide(t,*wk.es,o,l,b);
- auto hits=b.has_hits?HitLists{}:collect_hits(t,*wk.es,b.candidates);size_t first=rs.size();std::vector<Rel> raw;
- // A GPU definitive cofactor reject needs no host work (audit mode re-checks it inside verify).
- std::vector<size_t> todo;todo.reserve(b.candidates.size());for(size_t i=0;i<b.candidates.size();i++){bool rejected=!b.factor_status.empty()&&(b.factor_status[2*i]==COF_STATUS_REJECT||b.factor_status[2*i+1]==COF_STATUS_REJECT);if(!rejected||o.audit)todo.push_back(i);}
- // Exact Boost verification of the survivors, split across host threads; results are merged in candidate order.
- std::vector<Rel> found(todo.size());std::vector<char> ok(todo.size());
- auto verify_start=std::chrono::steady_clock::now();verification.run(todo.size(),[&](size_t x){size_t i=todo[x];ok[x]=verify(f,t,hits,i,chars,o,b.candidates[i],b.residuals.data()+i*res_stride,found[x],b,sieve_only);if(ok[x]&&sieve_only&&duplicate(found[x],qq)){ok[x]=0;duplicates++;}},bound>UINT64_MAX?1:64);verify_seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-verify_start).count();
- for(size_t x=0;x<todo.size();x++)if(ok[x]){Rel& r=found[x];if(sieve_only)raw.push_back(std::move(r));else if(seen.emplace(r.c.a,r.c.b).second)rs.push_back(std::move(r));}if(sieve_only){auto began=std::chrono::steady_clock::now();shards.commit(k,qq,root,t,raw,wk.backend);commit_seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count();exported+=raw.size();if(relation_limit&&exported>=relation_limit)stop=true;}
- if(exact_audit){std::set<V> found,sieved;for(size_t i=0;i<b.candidates.size();i++){sieved.insert(b.candidates[i].pos);Rel r;if(verify(f,t,hits,i,chars,o,b.candidates[i],b.residuals.data()+i*res_stride,r,b,true))found.insert(b.candidates[i].pos);}
-  auto ex=exact_relations(f,t,qq,trial_primes,o);U both=0,sieve_miss=0,cof_miss=0;for(V pos:ex){if(found.count(pos))both++;else if(sieved.count(pos))cof_miss++;else sieve_miss++;}
-  audit_exact+=ex.size();audit_gpu+=found.size();audit_both+=both;audit_sieve_miss+=sieve_miss;audit_cofactor_miss+=cof_miss;
-  std::cerr<<log_stamp()<<"exact_audit tile="<<k<<" exact="<<ex.size()<<" backend="<<found.size()<<" both="<<both<<" missed_by_sieve="<<sieve_miss<<" missed_by_cofactor="<<cof_miss<<" backend_only="<<found.size()-both<<"\n";if(found.size()!=both)throw std::logic_error("backend reported a relation outside the exact reference set");}
- U filtered=cpu?U(b.candidates.size()):b.filtered_candidates,gpu_sides=cpu?U(0):b.gpu_cofactor_sides,gpu_rejects=cpu?U(0):b.gpu_rejected_sides;
- auto commit_start=std::chrono::steady_clock::now();j.commit(k,first);commit_seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-commit_start).count();double host=std::chrono::duration<double>(std::chrono::steady_clock::now()-host_start).count();host_seconds+=host;
- if(log_every){if(!progress.count)progress.first=k;++progress.count;progress.last=k;progress.q=qq;progress.root=root;progress.limbs=l.spec.limbs;progress.points+=b.points;progress.candidates+=filtered;progress.rejected+=b.rejected;progress.gpu_sides+=gpu_sides;progress.gpu_rejects+=gpu_rejects;progress.cpu_sides+=filtered*2-gpu_sides;progress.verified+=sieve_only?raw.size():rs.size()-first;progress.backend+=wk.backend;progress.host+=host;if(progress.count>=log_every)emit_progress();}
- if(!sieve_only&&la_every&&(k+1)%la_every==0&&rs.size()>=std::max<size_t>(30,la_next)){la_next=nb>120?rs.size()+rs.size()/10:0;if(solve())solved=stop=true;}};
+ auto verify_work=[&](Work& wk)->VerifiedTile{
+  auto host_start=std::chrono::steady_clock::now();
+  auto& b=wk.b;const Tile& t=wk.t;const Layout& l=wk.l;U qq=wk.q;gpu_seconds+=wk.backend;
+  if(b.res_limbs[0]<1||b.res_limbs[1]<1||b.res_limbs[0]>l.spec.limbs||b.res_limbs[1]>l.spec.limbs)throw std::logic_error("GPU/CPU residual width mismatch");
+  const size_t res_stride=size_t(b.res_limbs[0])+b.res_limbs[1];
+  if(b.residuals.size()!=b.candidates.size()*res_stride||(!b.factor_status.empty()&&(b.factor_status.size()!=b.candidates.size()*2||b.factor_count()!=b.factor_status.size()*b.factor_stride)))throw std::logic_error("GPU/CPU result layout mismatch");if(b.has_hits)check_hit_layout(b);
+  for(V status:b.factor_status){if(status==COF_STATUS_ARITH_ERROR)throw std::logic_error("GPU cofactor arithmetic error");if(status==COF_STATUS_PENDING||status==COF_STATUS_WIDE_PENDING)throw std::logic_error("unresolved GPU cofactor status");}
+  if(o.audit&&!cpu)audit_wide(t,*wk.es,o,l,b);
+  auto hits=b.has_hits?HitLists{}:collect_hits(t,*wk.es,b.candidates);
+  // A GPU definitive cofactor reject needs no host work (audit mode re-checks it inside verify).
+  std::vector<size_t> todo;todo.reserve(b.candidates.size());for(size_t i=0;i<b.candidates.size();i++){bool rejected=!b.factor_status.empty()&&(b.factor_status[2*i]==COF_STATUS_REJECT||b.factor_status[2*i+1]==COF_STATUS_REJECT);if(!rejected||o.audit)todo.push_back(i);}
+  // Exact Boost verification of the survivors, split across host threads; results are merged in candidate order.
+  std::vector<Rel> found(todo.size());std::vector<char> ok(todo.size());
+  auto verify_start=std::chrono::steady_clock::now();verification.run(todo.size(),[&](size_t x){size_t i=todo[x];ok[x]=verify(f,t,hits,i,chars,o,b.candidates[i],b.residuals.data()+i*res_stride,found[x],b,sieve_only);if(ok[x]&&sieve_only&&duplicate(found[x],qq)){ok[x]=0;duplicates++;}},bound>UINT64_MAX?1:64);verify_seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-verify_start).count();
+  VerifiedTile vt;vt.k=wk.k;vt.q=wk.q;vt.root=wk.root;vt.t=t;vt.l=l;vt.backend=wk.backend;
+  vt.filtered=cpu?U(b.candidates.size()):b.filtered_candidates;
+  vt.gpu_sides=cpu?U(0):b.gpu_cofactor_sides;
+  vt.gpu_rejects=cpu?U(0):b.gpu_rejected_sides;
+  vt.accepted.reserve(todo.size());
+  for(size_t x=0;x<todo.size();x++)if(ok[x])vt.accepted.push_back(std::move(found[x]));
+  vt.verified_count=U(vt.accepted.size());
+  if(exact_audit){vt.audit_hits=std::move(hits);vt.b=std::move(b);}
+  else{vt.b.points=b.points;vt.b.rejected=b.rejected;}
+  vt.host=std::chrono::duration<double>(std::chrono::steady_clock::now()-host_start).count();
+  return vt;
+ };
+ auto commit_tile=[&](VerifiedTile&& vt){
+  auto commit_start=std::chrono::steady_clock::now();
+  U k=vt.k,qq=vt.q,root=vt.root;size_t first=rs.size();U added=0;
+  if(sieve_only){
+   shards.commit(k,qq,root,vt.t,vt.accepted,vt.backend);
+   added=vt.accepted.size();exported+=added;
+   if(relation_limit&&exported>=relation_limit)stop=true;
+  }else{
+   for(auto& r:vt.accepted)if(seen.emplace(r.c.a,r.c.b).second)rs.push_back(std::move(r));
+   added=rs.size()-first;
+  }
+  if(exact_audit){
+   auto& b=vt.b;const size_t res_stride=size_t(b.res_limbs[0])+b.res_limbs[1];
+   std::set<V> found,sieved;for(size_t i=0;i<b.candidates.size();i++){sieved.insert(b.candidates[i].pos);Rel r;if(verify(f,vt.t,vt.audit_hits,i,chars,o,b.candidates[i],b.residuals.data()+i*res_stride,r,b,true))found.insert(b.candidates[i].pos);}
+   auto ex=exact_relations(f,vt.t,qq,trial_primes,o);U both=0,sieve_miss=0,cof_miss=0;for(V pos:ex){if(found.count(pos))both++;else if(sieved.count(pos))cof_miss++;else sieve_miss++;}
+   audit_exact+=ex.size();audit_gpu+=found.size();audit_both+=both;audit_sieve_miss+=sieve_miss;audit_cofactor_miss+=cof_miss;
+   std::cerr<<log_stamp()<<"exact_audit tile="<<k<<" exact="<<ex.size()<<" backend="<<found.size()<<" both="<<both<<" missed_by_sieve="<<sieve_miss<<" missed_by_cofactor="<<cof_miss<<" backend_only="<<found.size()-both<<"\n";if(found.size()!=both)throw std::logic_error("backend reported a relation outside the exact reference set");
+  }
+  j.commit(k,first);
+  double csec=std::chrono::duration<double>(std::chrono::steady_clock::now()-commit_start).count();
+  commit_seconds+=csec;host_seconds+=vt.host+csec;
+  if(log_every){if(!progress.count)progress.first=k;++progress.count;progress.last=k;progress.q=qq;progress.root=root;progress.limbs=vt.l.spec.limbs;progress.points+=vt.b.points;progress.candidates+=vt.filtered;progress.rejected+=vt.b.rejected;progress.gpu_sides+=vt.gpu_sides;progress.gpu_rejects+=vt.gpu_rejects;progress.cpu_sides+=vt.filtered*2-vt.gpu_sides;progress.verified+=added;progress.backend+=vt.backend;progress.host+=vt.host+csec;if(progress.count>=log_every)emit_progress();}
+  if(!sieve_only&&la_every&&(k+1)%la_every==0&&rs.size()>=std::max<size_t>(30,la_next)){la_next=nb>120?rs.size()+rs.size()/10:0;if(solve())solved=stop=true;}
+ };
+ auto drain_completed=[&](Work& wk){
+  if(wk.error)std::rethrow_exception(wk.error);
+  auto vt=verify_work(wk);
+  reorder.push(wk.seq,std::move(vt));
+  reorder.drain_ready([&](U,VerifiedTile&& ready){if(!solved)commit_tile(std::move(ready));});
+ };
+ auto wait_one=[&]()->std::unique_ptr<Work>{
+  auto wait=std::chrono::steady_clock::now();
+  auto done=completed.pop();
+  queue_wait_seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-wait).count();
+  --active_gpu;
+  return done;
+ };
  auto entry_identity=std::make_shared<const FactorBaseIdentity>();[[maybe_unused]] const bool reuse_entries=depth>1&&(!qmin||qtiles>1);
  auto job=[&](U qq,U root,U rowidx,const std::vector<Root>& extra){if(tiles&&index>=tiles){stop=true;return;}U k=index++;if(k<j.next||shards.done(k))return;if(rowidx>U(INT64_MAX-1-h)/h)throw std::runtime_error("lattice row index exceeds int64");
- auto wk=std::make_unique<Work>();wk->k=k;wk->q=qq;wk->root=root;wk->t=lattice(qq,root,w,h,I(rowidx*h+1),f.skew_exp);wk->l=layout(f,wk->t,o);wk->extra[1]=extra;
+ auto wk=std::make_unique<Work>();wk->k=k;wk->seq=commit_seq++;wk->q=qq;wk->root=root;wk->t=lattice(qq,root,w,h,I(rowidx*h+1),f.skew_exp);wk->l=layout(f,wk->t,o);wk->extra[1]=extra;
  if(host_entries){if(cached_q!=qq){cached_entries.clear();cached_q=qq;}auto it=cached_entries.find(root);if(it==cached_entries.end())it=cached_entries.emplace(root,std::make_shared<const EntrySet>(EntrySet{entries(fb[0],wk->t),entries(fb[1],wk->t,extra)})).first;wk->es=it->second;}
- if(cpu){auto s=std::chrono::steady_clock::now();wk->b=cpu_wide(wk->t,*wk->es,o,wk->l);wk->backend=std::chrono::duration<double>(std::chrono::steady_clock::now()-s).count();finish(*wk);return;}
+ if(cpu){auto s=std::chrono::steady_clock::now();wk->b=cpu_wide(wk->t,*wk->es,o,wk->l);wk->backend=std::chrono::duration<double>(std::chrono::steady_clock::now()-s).count();drain_completed(*wk);return;}
 #ifndef CPU_ONLY
- // At most `depth` GPU jobs: once full, wait for the oldest tile's device work, start
- // this tile, then verify the oldest on the host while the others use the GPU.
- std::unique_ptr<Work> done;if(inflight.size()>=depth){done=std::move(inflight.front());inflight.pop_front();if(done->fut.valid()){auto wait=std::chrono::steady_clock::now();done->fut.wait();queue_wait_seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-wait).count();}}
- Work* p=wk.get();const bool keep_rejected=o.audit||exact_audit;wk->fut=std::async(std::launch::async,[p,&fb,o,entry_identity,reuse_entries,keep_rejected]{auto s=std::chrono::steady_clock::now();auto r=gpu_wide_batch(p->t,{&fb[0],&fb[1]},p->extra,o,p->l.spec,p->l.co,p->l.sg,p->l.bound,entry_identity,reuse_entries,keep_rejected);p->backend=std::chrono::duration<double>(std::chrono::steady_clock::now()-s).count();return r;});
- inflight.push_back(std::move(wk));if(done)finish(*done);
+ // At most `depth` GPU jobs in flight: once full, accept whichever tile finishes
+ // GPU work first (no head-of-line blocking), immediately launch this tile to keep
+ // the GPU busy, then verify the completed tile and drain ready commits in order.
+ std::unique_ptr<Work> done;if(active_gpu>=depth){done=wait_one();}
+ const V stripes=recommended_stripe_count(wk->t,fb[0].size()+fb[1].size()+wk->extra[1].size(),wk->l.spec.limbs,gpu_budget_bytes,depth);
+ if(stripes>1)++proactive_splits;
+ Work* p=wk.get();wk.release();const bool keep_rejected=o.audit||exact_audit;
+ ++active_gpu;
+ dispatch_pool->submit([p,stripes,&fb,o,entry_identity,reuse_entries,keep_rejected,&completed,&merge_wide_batch]{
+  std::unique_ptr<Work> owned(p);
+  try{
+   auto s=std::chrono::steady_clock::now();
+   if(stripes<=1){
+    owned->b=gpu_wide_batch(owned->t,{&fb[0],&fb[1]},owned->extra,o,owned->l.spec,owned->l.co,owned->l.sg,owned->l.bound,entry_identity,reuse_entries,keep_rejected);
+   }else{
+    auto parts=split_tile_stripes(owned->t,stripes);
+    V pos_offset=0;
+    WideBatch merged;
+    for(const auto& part:parts){
+     auto sub=gpu_wide_batch(part,{&fb[0],&fb[1]},owned->extra,o,owned->l.spec,owned->l.co,owned->l.sg,owned->l.bound,entry_identity,reuse_entries,keep_rejected);
+     merge_wide_batch(merged,sub,pos_offset);
+     pos_offset+=V(U(part.w)*part.h);
+    }
+    owned->b=std::move(merged);
+   }
+   owned->backend=std::chrono::duration<double>(std::chrono::steady_clock::now()-s).count();
+  }catch(...){owned->error=std::current_exception();}
+  completed.push(std::move(owned));
+ });
+ if(done)drain_completed(*done);
 #endif
  };
  const std::vector<Root> none;
  if(qmin){for(U p=qmin;p<=qmax&&!stop;p++)if(prime(p)){auto r=roots(f,p);std::vector<Root> extra;if(p>B&&p<=UINT32_MAX){lifts(extra,f,1,V(p),powerlimit);by_modulus(extra);}for(U rowidx=0;rowidx<qtiles&&!stop;rowidx++)for(U root:r){if(stop)break;if(deriv(f,root,p))job(p,root,rowidx,p>B?extra:none);}}}
  else{if(q&&!prime(q))throw std::runtime_error("q must be prime");auto r=q?roots(f,q):F{0};if(q)r.erase(std::remove_if(r.begin(),r.end(),[&](U x){return !deriv(f,x,q);}),r.end());if(r.empty())throw std::runtime_error("q has no unramified root");std::vector<Root> extra;if(q>B&&q<=UINT32_MAX){lifts(extra,f,1,V(q),powerlimit);by_modulus(extra);}for(U rowidx=0;!stop;rowidx++){for(U root:r){if(stop)break;job(q,root,rowidx,q>B?extra:none);}if(rowidx==UINT64_MAX)throw std::runtime_error("row index exhausted");}}
- while(!inflight.empty()){auto wk=std::move(inflight.front());inflight.pop_front();if(!solved)finish(*wk);else if(wk->fut.valid())wk->fut.wait();}
+ std::exception_ptr pending_error;
+ while(active_gpu>0){auto wk=wait_one();if(!solved&&!pending_error){try{drain_completed(*wk);}catch(...){pending_error=std::current_exception();}}}
+ if(pending_error)std::rethrow_exception(pending_error);
+ // Drain all async shard writes and propagate any background I/O errors before reporting completion.
+ {auto flush_start=std::chrono::steady_clock::now();shards.flush();commit_seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-flush_start).count();}
  if(exact_audit)std::cerr<<log_stamp()<<"exact_audit total exact="<<audit_exact<<" backend="<<audit_gpu<<" both="<<audit_both<<" missed_by_sieve="<<audit_sieve_miss<<" missed_by_cofactor="<<audit_cofactor_miss<<" recall="<<(audit_exact?double(audit_both)/double(audit_exact):1.0)<<"\n";
  emit_progress();
- std::cerr<<log_stamp()<<"time backend_seconds="<<gpu_seconds<<" host_seconds="<<host_seconds<<" wall_seconds="<<std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count()<<" progress_log_seconds="<<progress_seconds<<" progress_lines="<<progress_lines<<" verify_seconds="<<verify_seconds<<" commit_seconds="<<commit_seconds<<" queue_wait_seconds="<<queue_wait_seconds<<" host_other_seconds="<<std::max(0.0,host_seconds-verify_seconds-commit_seconds)<<"\n";
+ std::cerr<<log_stamp()<<"time backend_seconds="<<gpu_seconds<<" host_seconds="<<host_seconds<<" wall_seconds="<<std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count()<<" progress_log_seconds="<<progress_seconds<<" progress_lines="<<progress_lines<<" verify_seconds="<<verify_seconds<<" commit_seconds="<<commit_seconds<<" queue_wait_seconds="<<queue_wait_seconds<<" host_other_seconds="<<std::max(0.0,host_seconds-verify_seconds-commit_seconds)<<" async_writer_seconds="<<shards.writer_seconds()<<" async_writer_queue_peak="<<shards.queue_peak()<<" out_of_order_completions="<<reorder.out_of_order_count()<<" reorder_queue_peak="<<reorder.peak_pending()<<" proactive_splits="<<proactive_splits<<"\n";
  {auto& pcs=prime_cache_stats();auto& dcs=dedup_cache_stats();U ph=pcs.hits.load(),pm=pcs.misses.load(),dh=dcs.hits.load(),dm=dcs.misses.load();
   std::cerr<<log_stamp()<<"verify_cache prime_hits="<<ph<<" prime_misses="<<pm<<" prime_hit_rate="<<(ph+pm?double(ph)/double(ph+pm):0.0)<<" dedup_hits="<<dh<<" dedup_misses="<<dm<<" dedup_hit_rate="<<(dh+dm?double(dh)/double(dh+dm):0.0)<<"\n";}
 #ifndef CPU_ONLY
