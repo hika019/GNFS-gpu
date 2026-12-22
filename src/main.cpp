@@ -2,6 +2,7 @@
 #include "limbs.hpp"
 #include "filter.hpp"
 #include "verify_pool.hpp"
+#include "verify_helpers.hpp"
 #include "cofactor128.hpp"
 #include "log.hpp"
 #include <unordered_set>
@@ -220,7 +221,8 @@ static std::string key(int side,U p,U r=0){return std::to_string(side)+":"+std::
 // Cache only successful, exact primality checks. Bound memory per persistent worker.
 static bool certificate_prime(U p){
  thread_local std::unordered_set<U> primes;
- if(primes.count(p))return true;
+ if(primes.count(p)){prime_cache_stats().hits.fetch_add(1,std::memory_order_relaxed);return true;}
+ prime_cache_stats().misses.fetch_add(1,std::memory_order_relaxed);
  if(!prime(p))return false;
  if(primes.size()<65536)primes.insert(p);
  return true;
@@ -233,9 +235,9 @@ static void check_hit_layout(const WideBatch& b){
  }
 }
 static bool verify(const Polynomial& f,Tile t,const HitLists& hits,size_t ci,const std::vector<std::pair<V,V>>& chars,Options o,Candidate c,const V* res,Rel& rel,const WideBatch& batch,bool raw=false){if(!batch.factor_status.empty()&&(batch.factor_status[2*ci]==COF_STATUS_ARITH_ERROR||batch.factor_status[2*ci+1]==COF_STATUS_ARITH_ERROR))throw std::logic_error("GPU cofactor arithmetic error");if(!o.audit&&!batch.factor_status.empty()&&(batch.factor_status[2*ci]==COF_STATUS_REJECT||batch.factor_status[2*ci+1]==COF_STATUS_REJECT))return false;if(c.b==0||gcd(mag(c.a),mag(c.b))!=1||c.pos>=U(t.w)*t.h)return false;auto expected=point(t,c.pos);if(expected.a!=c.a||expected.b!=c.b)throw std::logic_error("candidate coordinate mismatch");// (a,b) and (-a,-b) are one relation: normalize to b>0 instead of discarding half the lattice
- if(c.b<0){if(c.a==INT64_MIN)return false;c.a=-c.a;c.b=-c.b;}if(!raw&&f.c.back()!=1&&(bgcd(Big(c.b),f.c.back())!=1||bgcd(norm(f,c,1),f.c.back())!=1))return false;rel.c=c;std::set<std::string> odd;auto toggle=[&](std::string k){if(!odd.erase(k))odd.insert(k);};if(!raw&&(f.c.back()!=1||f.g1!=1))toggle(key(4,0));for(int s=0;s<2;s++){Options so=side_options(o,s);Big n=norm(f,c,s);if(!s&&!raw)rel.rat=n;if(!raw&&n<0)toggle(key(2,s));n=ab(n);if(n==0)return false;const Big original=n;std::vector<U> factors;auto strip=[&](U p){if(p<2)throw std::logic_error("invalid hit prime");while(n%p==0){factors.push_back(p);n/=p;}};if(batch.has_hits){const auto& off=batch.hit_offsets[s];const auto& ps=batch.hit_primes[s];for(U j=off[ci];j<off[ci+1];j++)strip(ps[j]);}else for(V p:hits[s][ci])strip(p);if(s==1&&tile_q(t)>UINT32_MAX)strip(tile_q(t));V Ls=batch.res_limbs[s];const V* rptr=res+(s?batch.res_limbs[0]:0);if(n!=fromlimbs(rptr,Ls))throw std::logic_error("GPU/CPU residual certificate mismatch");if(n>side_bound(o,s))return false;std::vector<U> extra;size_t side=ci*2+s;
+ if(c.b<0){if(c.a==INT64_MIN)return false;c.a=-c.a;c.b=-c.b;}if(!raw&&f.c.back()!=1&&(bgcd(Big(c.b),f.c.back())!=1||bgcd(norm(f,c,1),f.c.back())!=1))return false;rel.c=c;std::set<std::string> odd;auto toggle=[&](std::string k){if(!odd.erase(k))odd.insert(k);};if(!raw&&(f.c.back()!=1||f.g1!=1))toggle(key(4,0));for(int s=0;s<2;s++){Options so=side_options(o,s);Big n=norm(f,c,s);if(!s&&!raw)rel.rat=n;if(!raw&&n<0)toggle(key(2,s));n=ab(n);if(n==0)return false;std::vector<U> factors;auto strip=[&](U p){if(p<2)throw std::logic_error("invalid hit prime");while(n%p==0){factors.push_back(p);n/=p;}};if(batch.has_hits){const auto& off=batch.hit_offsets[s];const auto& ps=batch.hit_primes[s];for(U j=off[ci];j<off[ci+1];j++)strip(ps[j]);}else for(V p:hits[s][ci])strip(p);if(s==1&&tile_q(t)>UINT32_MAX)strip(tile_q(t));V Ls=batch.res_limbs[s];const V* rptr=res+(s?batch.res_limbs[0]:0);if(n!=fromlimbs(rptr,Ls))throw std::logic_error("GPU/CPU residual certificate mismatch");if(n>side_bound(o,s))return false;std::vector<U> extra;size_t side=ci*2+s;
  if(!batch.factor_status.empty()&&batch.factor_status[side]==COF_STATUS_REJECT){if(o.audit&&split(n,so,U(c.pos)+31*s+1,extra))throw std::logic_error("GPU rejected a CPU-splittable cofactor");return false;}if(!batch.factor_status.empty()&&batch.factor_status[side]!=COF_STATUS_FALLBACK){V count=batch.factor_status[side];if(count>batch.factor_stride||count>so.k)throw std::logic_error("GPU cofactor count mismatch");Big product=1;for(V j=0;j<count;j++){U p=batch.factor_at(side*batch.factor_stride+j);if(p>so.lp||p<2)throw std::logic_error("invalid GPU cofactor certificate");product*=p;extra.push_back(p);}if(product!=n)throw std::logic_error("GPU cofactor product mismatch");}
- else if(!split(n,so,U(c.pos)+31*s+1,extra))return false;factors.insert(factors.end(),extra.begin(),extra.end());Big prod=1;for(U p:factors){if(!certificate_prime(p))return false;prod*=p;U root=0;if(s&&!raw){U g=0,iv=inv(mod(c.b,p),p,g);if(g!=1)return false;root=mul(mod(c.a,p),iv,p);if(eval(f,root,p)||!deriv(f,root,p))return false;}if(!raw)toggle(key(s,p,root));}if(prod!=original)return false;if(raw){std::sort(factors.begin(),factors.end());rel.factors[s]=std::move(factors);}}if(raw)return true;for(size_t i=0;i<chars.size();i++){auto [p,r]=chars[i];U a=sub(mod(c.a,p),mul(r,mod(c.b,p),p),p);if(!a)return false;if(powmod(a,(p-1)/2,p)==p-1)toggle(key(3,i));}rel.odd.assign(odd.begin(),odd.end());return true;}
+ else{if(!split(n,so,U(c.pos)+31*s+1,extra))return false;Big product=1;for(U p:extra){if(p>so.lp||p<2)return false;product*=p;}if(product!=n)return false;}factors.insert(factors.end(),extra.begin(),extra.end());std::sort(factors.begin(),factors.end());for(size_t fi=0;fi<factors.size();){U p=factors[fi];size_t fj=fi+1;while(fj<factors.size()&&factors[fj]==p)++fj;size_t exp=fj-fi;if(!certificate_prime(p))return false;if(!raw){U root=0;if(s){U g=0,iv=inv(mod(c.b,p),p,g);if(g!=1)return false;root=mul(mod(c.a,p),iv,p);if(eval(f,root,p)||!deriv(f,root,p))return false;}if(exp&1)toggle(key(s,p,root));}fi=fj;}if(raw){rel.factors[s]=std::move(factors);}}if(raw)return true;for(size_t i=0;i<chars.size();i++){auto [p,r]=chars[i];U a=sub(mod(c.a,p),mul(r,mod(c.b,p),p),p);if(!a)return false;if(powmod(a,(p-1)/2,p)==p-1)toggle(key(3,i));}rel.odd.assign(odd.begin(),odd.end());return true;}
 static std::vector<std::pair<V,V>> characters(const Polynomial& f,U lp,V count){std::vector<std::pair<V,V>> v;for(U p=(lp>UINT32_MAX?(U(1)<<30):lp)+1;p<=UINT32_MAX&&v.size()<count;p++)if(prime(p)&&modb(f.c.back(),p))for(V r:roots(f,p))if(deriv(f,r,p)&&v.size()<count)v.emplace_back(V(p),r);if(v.size()!=count)throw std::runtime_error("character prime representation exhausted");return v;}
 template<class T,class Mul>static T balanced_product(std::vector<T> a,T identity,Mul mul){if(a.empty())return identity;while(a.size()>1){size_t j=0;for(size_t i=0;i+1<a.size();i+=2,j++){T x=mul(a[i],a[i+1]);a[j]=std::move(x);}if(a.size()&1){if(j!=a.size()-1)a[j]=std::move(a.back());j++;}a.resize(j);}return std::move(a.front());}
 static Big try_dep(const std::vector<Rel>& rs,const Ids& ids,const Polynomial& f,const Big& N,U budget){auto h=integral_model(f);V d=h.degree();P der(d);std::vector<Big> ratf;std::vector<P> alg;ratf.reserve(ids.size());alg.reserve(ids.size());std::set<std::string> parity;for(size_t i:ids){auto& r=rs[i];ratf.push_back(r.rat);P p(d);p[0]=f.c.back()*r.c.a;p[1]=-Big(r.c.b);alg.push_back(std::move(p));for(const auto& k:r.odd)if(!parity.erase(k))parity.insert(k);}if(!parity.empty())return 0;Big rat=balanced_product(std::move(ratf),Big(1),[](const Big& a,const Big& b)->Big{return a*b;});if(rat<=0)return 0;Big y=iroot(rat,2);if(y*y!=rat)return 0;P A=balanced_product(std::move(alg),one(d),[&](const P& a,const P& b){return pmul(a,b,h);});for(V i=1;i<=d;i++)der[i-1]=Big(i)*h.c[i];A=pmul(A,pmul(der,der,h),h);P z;if(!square_root(A,h,budget,z))return 0;Big X=peval(z,h.m,N),Y=bm(y*peval(der,h.m,N),N);if(f.c.back()!=1||f.g1!=1){if(ids.size()%2)return 0;Big scale=bm(f.c.back()*binv(f.g1,N),N),r=1;U k=ids.size()/2;while(k){if(k&1)r=bm(r*scale,N);k>>=1;if(k)scale=bm(scale*scale,N);}Y=bm(Y*r,N);}if(bm(X*X-Y*Y,N)!=0)throw std::logic_error("square root mismatch");Big g=bgcd(X-Y,N);if(g>1&&g<N)return g;g=bgcd(X+Y,N);return g>1&&g<N?g:Big(0);}
@@ -354,17 +356,22 @@ int main(int argc,char** argv){try{auto setup_start=std::chrono::steady_clock::n
  // Diagnostic only (GNFS_GEOMETRIC_DEDUP=1), lossy: drop a relation found at q when a smaller
  // special-q p in [qmin,q) geometrically covers it: (1) p divides the algebraic norm with an
  // unramified affine root a/b mod p, (2) (a,b) or (-a,-b) lies in p's sieved region, and
- // (3) with p as special-q the large primes (> B, p excluded) are at most k and all <= lp.
- // It ignores the side-specific lpb1, mfb1, the approximate score gate and finite-budget
+ // (3) with p as special-q the large primes (> B, p excluded) are at most k and all <= side 1 lp.
+ // It ignores mfb1, the approximate score gate and finite-budget
  // cofactorization at p, and assumes ascending special-q order, so p may not have written it.
  std::atomic<U> duplicates{0};
  auto duplicate=[&](const Rel& r,U q){if(!dedup)return false;const auto& fa=r.factors[1];
+  const U lp1=side_options(o,1).lp;
+  // Pre-aggregate large primes (> B) once per relation (Issue #9 / PERF-09).
+  V total_large=0,over_lp1=0;
+  for(U z:fa)if(z>B){++total_large;if(z>lp1)++over_lp1;}
   for(size_t x=0;x<fa.size();x++){U p=fa[x];if((x&&fa[x-1]==p)||p==q||p<qmin||p>=q)continue;
+   V rem_large=total_large;V rem_over=over_lp1;
+   if(p>B){for(size_t k=x;k<fa.size()&&fa[k]==p;++k){--rem_large;if(p>lp1)--rem_over;}}
+   if(rem_over>0||rem_large>o.k)continue;
    U g=0,bi=inv(mod(r.c.b,p),p,g);if(g!=1)continue;U rt=mul(mod(r.c.a,p),bi,p);if(!deriv(f,rt,p))continue;
-   V large=0;bool fits=true;for(U z:fa)if(z>B&&z!=p){if(z>o.lp||++large>o.k){fits=false;break;}}if(!fits)continue;
-   Tile u=lattice(p,rt,w,h,1,f.skew_exp);Big det=Big(u.a0)*u.b1-Big(u.a1)*u.b0;if(det==0)continue;
-   Big ni=Big(r.c.a)*u.b1-Big(u.a1)*r.c.b,nj=Big(u.a0)*r.c.b-Big(u.b0)*r.c.a;if(ni%det!=0||nj%det!=0)continue;Big i=ni/det,j=nj/det;if(j<0){i=-i;j=-j;}
-   if(j>=1&&j<=Big(qtiles)*h&&i>=-Big(w/2)&&i<Big(w)-Big(w/2))return true;}
+   Tile u=cached_lattice(p,rt,w,h,f.skew_exp,lattice);
+   if(lattice_contains_point(u,r.c.a,r.c.b,w,h,qtiles))return true;}
   return false;};
  auto finish=[&](Work& wk){if(wk.fut.valid()){auto wait=std::chrono::steady_clock::now();wk.b=wk.fut.get();queue_wait_seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-wait).count();}auto host_start=std::chrono::steady_clock::now();auto& b=wk.b;const Tile& t=wk.t;const Layout& l=wk.l;U k=wk.k,qq=wk.q,root=wk.root;gpu_seconds+=wk.backend;
  if(b.res_limbs[0]<1||b.res_limbs[1]<1||b.res_limbs[0]>l.spec.limbs||b.res_limbs[1]>l.spec.limbs)throw std::logic_error("GPU/CPU residual width mismatch");
@@ -407,6 +414,8 @@ int main(int argc,char** argv){try{auto setup_start=std::chrono::steady_clock::n
  if(exact_audit)std::cerr<<log_stamp()<<"exact_audit total exact="<<audit_exact<<" backend="<<audit_gpu<<" both="<<audit_both<<" missed_by_sieve="<<audit_sieve_miss<<" missed_by_cofactor="<<audit_cofactor_miss<<" recall="<<(audit_exact?double(audit_both)/double(audit_exact):1.0)<<"\n";
  emit_progress();
  std::cerr<<log_stamp()<<"time backend_seconds="<<gpu_seconds<<" host_seconds="<<host_seconds<<" wall_seconds="<<std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count()<<" progress_log_seconds="<<progress_seconds<<" progress_lines="<<progress_lines<<" verify_seconds="<<verify_seconds<<" commit_seconds="<<commit_seconds<<" queue_wait_seconds="<<queue_wait_seconds<<" host_other_seconds="<<std::max(0.0,host_seconds-verify_seconds-commit_seconds)<<"\n";
+ {auto& pcs=prime_cache_stats();auto& dcs=dedup_cache_stats();U ph=pcs.hits.load(),pm=pcs.misses.load(),dh=dcs.hits.load(),dm=dcs.misses.load();
+  std::cerr<<log_stamp()<<"verify_cache prime_hits="<<ph<<" prime_misses="<<pm<<" prime_hit_rate="<<(ph+pm?double(ph)/double(ph+pm):0.0)<<" dedup_hits="<<dh<<" dedup_misses="<<dm<<" dedup_hit_rate="<<(dh+dm?double(dh)/double(dh+dm):0.0)<<"\n";}
 #ifndef CPU_ONLY
  if(!cpu){auto m=gpu_memory_stats();std::cerr<<log_stamp()<<"gpu_memory requested_peak="<<m.requested_peak<<" reserved_peak="<<m.reserved_peak<<" live_bucket_peak="<<m.bucket_peak<<" allocs="<<m.allocs<<" cache_hits="<<m.cache_hits<<" trims="<<m.trims<<" h2d_bytes="<<m.h2d_bytes<<" d2h_bytes="<<m.d2h_bytes<<"\n";}
 #endif

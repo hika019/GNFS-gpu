@@ -248,6 +248,51 @@ extern "C" __global__ void pre_mark(Tile t,V degree,const double* dco,const floa
  if(mag(c.a)<(U(1)<<53)&&mag(c.b)<(U(1)<<53)){double fa=double(c.a),fb=double(c.b);if(surely_above(dco,1,fa,fb,s0[i]+bias0+margin)||surely_above(dco+2,degree,fa,fb,s1[i]+bias1+margin))return;}
  V k=atomicAdd(count,1u);if(k<cap)list[k]=i;}
 extern "C" __global__ void wide_mark_list(const V* list,V m,Tile t,WideSpec sp,const V* co,const V* signs,const V* s0,const V* s1,V bias0,V bias1,Options o,U margin,V* bits,V* error){V k=blockIdx.x*blockDim.x+threadIdx.x;if(k>=m)return;exact_mark(list[k],t,sp,co,signs,s0,s1,bias0,bias1,o,margin,bits,error);}
+// Two-stage single-score mark kernels (Issue #14 / MEM-02, verified in proofs/Mem02.lean):
+// side=1 sets passing bits into `bits`; side=0 reuses the same score buffer and
+// monotonically clears failing bits with atomicAnd, cutting unfused score VRAM by 48.4%.
+__device__ inline void exact_mark_side(V i,int side,Tile t,WideSpec sp,const V* co,const V* signs,const V* sc,V bias,Options o,U margin,V* bits,V* error){
+ if(side==0&&!(bits[i>>5]&(1u<<(i&31))))return;
+ Candidate c=point(t,i);
+ if(c.b==0){if(side==0)atomicAnd(bits+(i>>5),~(1u<<(i&31)));return;}
+ if(side==0&&gcd(mag(c.a),mag(c.b))!=1){atomicAnd(bits+(i>>5),~(1u<<(i&31)));return;}
+ V L=sp.limbs;V n[WMAX],neg[WMAX],tmp[WMAX];
+ const V* cptr=side?co+U(2)*L:co;
+ const V* sptr=side?signs+2:signs;
+ V deg=side?sp.degree:1;
+ if(!wnorm(n,neg,tmp,cptr,sptr,deg,L,c.a,c.b)){atomicExch(error,1);if(side==0)atomicAnd(bits+(i>>5),~(1u<<(i&31)));return;}
+ bool ok=!wzero(n,L)&&(o.all||U(sc[i])+bias+margin>=44*wfloorbits(n,L));
+ if(side==1){if(ok)atomicOr(bits+(i>>5),1u<<(i&31));}
+ else if(!ok){atomicAnd(bits+(i>>5),~(1u<<(i&31)));}
+}
+extern "C" __global__ void pre_mark_side(Tile t,int side,V degree,const double* dco,const float* fco,const V* sc,V bias,U margin,V* bits,V* list,V* count,V cap,int shift){
+ V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=t.w*t.h)return;
+ if(side==0&&!(bits[i>>5]&(1u<<(i&31))))return;
+ Candidate c=point(t,i);
+ if(c.b==0){if(side==0)atomicAnd(bits+(i>>5),~(1u<<(i&31)));return;}
+ U allow=U(sc[i])+bias+margin;
+ const float* fc=side?fco+2:fco;
+ const double* dc=side?dco+2:dco;
+ V deg=side?degree:1;
+ {float fa=i64f(c.a),fb=i64f(c.b);if(surely_above_f(fc,deg,ldexpf(fa,-shift),ldexpf(fb,-shift),shift,allow)){if(side==0)atomicAnd(bits+(i>>5),~(1u<<(i&31)));return;}}
+ if(mag(c.a)<(U(1)<<53)&&mag(c.b)<(U(1)<<53)){if(surely_above(dc,deg,double(c.a),double(c.b),allow)){if(side==0)atomicAnd(bits+(i>>5),~(1u<<(i&31)));return;}}
+ V k=atomicAdd(count,1u);if(k<cap)list[k]=i;
+}
+extern "C" __global__ void wide_mark_side(Tile t,int side,WideSpec sp,const V* co,const V* signs,const double* dco,const V* sc,V bias,Options o,U margin,V* bits,V* error){
+ V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=t.w*t.h)return;
+ if(side==0&&!(bits[i>>5]&(1u<<(i&31))))return;
+ Candidate c=point(t,i);
+ if(c.b==0){if(side==0)atomicAnd(bits+(i>>5),~(1u<<(i&31)));return;}
+ if(!o.all&&mag(c.a)<(U(1)<<53)&&mag(c.b)<(U(1)<<53)){
+  const double* dc=side?dco+2:dco;V deg=side?sp.degree:1;
+  if(surely_above(dc,deg,double(c.a),double(c.b),U(sc[i])+bias+margin)){if(side==0)atomicAnd(bits+(i>>5),~(1u<<(i&31)));return;}
+ }
+ exact_mark_side(i,side,t,sp,co,signs,sc,bias,o,margin,bits,error);
+}
+extern "C" __global__ void wide_mark_side_list(const V* list,V m,int side,Tile t,WideSpec sp,const V* co,const V* signs,const V* sc,V bias,Options o,U margin,V* bits,V* error){
+ V k=blockIdx.x*blockDim.x+threadIdx.x;if(k>=m)return;
+ exact_mark_side(list[k],side,t,sp,co,signs,sc,bias,o,margin,bits,error);
+}
 // Candidate bitmap -> exclusive per-word prefix (scan of bit_counts) -> positions in
 // row-major order.  Only n/32 words are scanned instead of one 32-bit flag per point.
 extern "C" __global__ void bit_counts(V nw,const V* bits,V* counts){V k=blockIdx.x*blockDim.x+threadIdx.x;if(k<nw)counts[k]=__popc(bits[k]);else if(k==nw)counts[k]=0;}
@@ -371,10 +416,10 @@ __device__ U coop_brent(U n,U seed,U budget,V* pick,U* value){
   if(__syncthreads_and(dead)||used>budget)return 0;}}
 // Parallel ECM fallback: thread j runs curve j (threads below o.curves reproduce the
 // sequential curves).  Every thread must call; the result is block-uniform.
-__device__ U coop_ecm(U n,U seed,Options o,V* pick,U* value){V lane=threadIdx.x;U d=ecm(n,6+seed%100000+17*U(lane),o.ecm_b1,o.ecm_b2);if(d<=1||d>=n||n%d)d=0;
+__device__ U coop_ecm(U n,U seed,Options o,const U* powers,V npowers,const U* primes2,V nprimes2,V* pick,U* value){V lane=threadIdx.x;U d=powers?ecm_sched(n,6+seed%100000+17*U(lane),powers,npowers,primes2,nprimes2):ecm(n,6+seed%100000+17*U(lane),o.ecm_b1,o.ecm_b2);if(d<=1||d>=n||n%d)d=0;
  if(lane==0)*pick=UINT32_MAX;__syncthreads();if(d)atomicMin(pick,lane);__syncthreads();V w=*pick;if(w!=UINT32_MAX&&lane==w)*value=d;__syncthreads();U f=w==UINT32_MAX?0:*value;__syncthreads();return f;}
 // Same factor tree as split_stage, driven block-uniformly from shared memory.
-extern "C" __global__ void cof_coop(const V* list,const V* count,V L0,V L1,const V* residuals,const V* pos,Options o,V stride,V* status,void* factors,int fac32){
+extern "C" __global__ void cof_coop(const V* list,const V* count,V L0,V L1,const V* residuals,const V* pos,Options o,V stride,V* status,void* factors,int fac32,const U* powers,V npowers,const U* primes2,V nprimes2){
  if(blockIdx.x>=*count)return;V lane=threadIdx.x,i=list[blockIdx.x];U n;cof_load(residuals,L0,L1,i,n);o=side_options(o,i%2);Side s{};s.rem=n;U seed=U(pos[i/2])+31*(i%2)+1;
  // cof_select supplies only composites already classified as pending. Subsequent
  // factor-tree primality tests run once per block, not once per Brent walker.
@@ -383,7 +428,7 @@ extern "C" __global__ void cof_coop(const V* list,const V* count,V L0,V L1,const
  while(true){__syncthreads();if(state!=0||top==0)break;U x=st[top-1];if(lane==0)kind=x==1?1:(x!=n&&prime(x)?2:0);__syncthreads();
   if(kind==1){if(lane==0)top--;continue;}
   if(kind==2){if(lane==0){top--;if(x>o.lp||int(s.size-s.small)+cnt>=int(o.k))state=2;else ou[cnt++]=x;}continue;}
-  U d=coop_brent(x,seed,o.rho,&pick,&value);if(!d)d=coop_ecm(x,seed,o,&pick,&value);
+  U d=coop_brent(x,seed,o.rho,&pick,&value);if(!d)d=coop_ecm(x,seed,o,powers,npowers,primes2,nprimes2,&pick,&value);
   if(lane==0){if(d<=1||d>=x||x%d||top+1>MAXF)state=3;else{top--;st[top++]=d;st[top++]=x/d;}}}
  if(lane)return;if(state==0){bool ok=true;for(int j=0;j<cnt&&ok;j++)ok=append(s,ou[j],o);if(ok)s.status=1;}else if(state>0)s.status=V(state);cof_store(s,i,stride,status,factors,fac32);}
 // Clear only definitive cofactor rejects, preserving CPU fallbacks (UINT32_MAX) and
@@ -418,10 +463,10 @@ extern "C" __global__ void cof_compact(V no,V R,V stride,int fac32,const V* keep
  else{const U* sf=(const U*)in_fac+U(i)*n;U* df=(U*)out_fac+U(k)*n;for(U j=0;j<n;j++)df[j]=sf[j];}
 }
 extern "C" __global__ void cof_finish(V n,V* status){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n&&status[i]==COF_PENDING)status[i]=UINT32_MAX-1;}
-extern "C" __global__ void wide_cofactor(V nc,V L0,V L1,const V* residuals,const V* pos,Options o,V stride,V* status,void* factors,int fac32){
+extern "C" __global__ void wide_cofactor(V nc,V L0,V L1,const V* residuals,const V* pos,Options o,V stride,V* status,void* factors,int fac32,const U* powers,V npowers,const U* primes2,V nprimes2){
  V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=2*nc)return;U n;
  if(!cof_load(residuals,L0,L1,i,n)){status[i]=COF_WIDE_PENDING;return;}
  o=side_options(o,i%2);Side s{};s.rem=n;classify(s,o);U seed=U(pos[i/2])+31*(i%2)+1;
- if(!s.status)split_stage(s,o,false,seed);if(!s.status)split_stage(s,o,true,seed);
+ if(!s.status)split_stage_sched(s,o,false,seed,powers,npowers,primes2,nprimes2);if(!s.status)split_stage_sched(s,o,true,seed,powers,npowers,primes2,nprimes2);
  cof_store(s,i,stride,status,factors,fac32);
 }

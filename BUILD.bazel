@@ -274,11 +274,18 @@ cc_test(
     deps = [":kernel_timing"],
 )
 
+cc_library(
+    name = "verify_helpers",
+    hdrs = ["src/verify_helpers.hpp"],
+    copts = CXX17,
+    deps = [":core", "@boost.multiprecision"],
+)
+
 cc_binary(
     name = "gnfs_native",
     copts = CXX17,
     srcs = ["src/main.cpp"],
-    deps = [":core", ":gpu_kernels", "@boost.multiprecision"],
+    deps = [":core", ":gpu_kernels", ":verify_helpers", "@boost.multiprecision"],
 )
 
 alias(name = "cuda", actual = ":gnfs")
@@ -288,7 +295,7 @@ cc_binary(
     copts = CXX17,
     srcs = ["src/main.cpp"],
     local_defines = ["CPU_ONLY"],
-    deps = [":core", "@boost.multiprecision"],
+    deps = [":core", ":verify_helpers", "@boost.multiprecision"],
 )
 
 alias(name = "cpu", actual = ":gnfs_cpu")
@@ -316,7 +323,7 @@ cc_test(
     name = "unit",
     srcs = ["tests/unit.cpp"],
     copts = CXX17 + ["-UNDEBUG"],
-    deps = [":core", "@boost.multiprecision"],
+    deps = [":core", ":verify_helpers", "@boost.multiprecision"],
 )
 
 py_test(
@@ -495,7 +502,7 @@ cc_library(
     srcs = ["src/main.cpp"],
     local_defines = ["main=gnfs_collect_main"],
     copts = CXX17,
-    deps = [":core", ":gpu_kernels", "@boost.multiprecision"],
+    deps = [":core", ":gpu_kernels", ":verify_helpers", "@boost.multiprecision"],
 )
 cc_binary(
     name = "memory_stress",

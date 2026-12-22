@@ -412,6 +412,36 @@ struct ChunkSplit{};
 // latest two side tables for the next internal chunk, not every previous width.
 static void entry_chunk_complete(){pool().completed();auto& holds=stream_holds();if(holds.size()>2)holds.erase(holds.begin(),holds.end()-2);}
 static V candidate_chunk(){static V c=std::max<V>(1,env_v("GNFS_CANDIDATE_CHUNK",1u<<21));return c;}
+// GPU-resident ECM (B1, B2) prime-power / stage-2 prime schedule cache (Issue #5 / PERF-05).
+// Eliminates per-tile CPU schedule generation, per-tile H2D upload, and per-curve prime(q) scans.
+struct EcmSchedule {
+ std::unique_ptr<Dev<U>> powers, primes2;
+ V npowers=0, nprimes2=0;
+};
+static const EcmSchedule& ecm_schedule(V b1,V b2){
+ static std::mutex mu;
+ static std::map<std::pair<V,V>,std::unique_ptr<EcmSchedule>>* cache=new std::map<std::pair<V,V>,std::unique_ptr<EcmSchedule>>();
+ std::lock_guard<std::mutex> lock(mu);
+ auto key=std::make_pair(b1,b2);
+ auto it=cache->find(key);
+ if(it!=cache->end())return *it->second;
+ std::vector<U> p1,p2;
+ for(U p=2;p<=std::max(b1,b2);p++)if(prime(p)){
+  if(p<=b1){U k=p;while(k<=b1/p)k*=p;p1.push_back(k);}
+  else if(p<=b2)p2.push_back(p);
+ }
+ auto sc=std::make_unique<EcmSchedule>();
+ sc->npowers=V(p1.size());sc->nprimes2=V(p2.size());
+ sc->powers=std::make_unique<Dev<U>>(p1.size());
+ sc->primes2=std::make_unique<Dev<U>>(p2.size());
+ if(sc->npowers)sc->powers->upload(p1.data());
+ if(sc->nprimes2)sc->primes2->upload(p2.data());
+ // Synchronize upload on current stream so other worker streams can read safely.
+ driver().synchronize_stream();
+ auto& ref=*sc;
+ (*cache)[key]=std::move(sc);
+ return ref;
+}
 static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot>*,2>& base,const std::array<std::vector<FBRoot>,2>& extra,Options o,WideSpec sp,const std::vector<V>& coeff,const std::vector<V>& signs,const std::vector<V>& bound,bool keep_rejected){
  current_kernel_stage()="setup";
  WideBatch b;b.has_hits=true;for(auto& x:b.hit_offsets)x.push_back(0);V n=t.w*t.h;b.points=n;V L=sp.limbs;if(L>64)throw std::runtime_error("norm exceeds 64 GPU limbs; reduce tile or use --cpu");
@@ -444,10 +474,33 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
   marked=fused_mark(t,sp,ent,co.p,sg.p,dco.p,fused_co.p,margin,fs0.first,fs1.first,fs0.second,fs1.second,bits.p,error.p,captured);
  }
  if(!marked){
-  if(use_fused)bits.zero();captured.reset();Dev<V> s0(n),s1(n);s0.zero();s1.zero();CUdeviceptr score[]={s0.p,s1.p};
-  for(int side=0;side<2;side++)score_side(ent[side],t,score[side]);
-  bool full=o.all;if(!full){V cap=std::max<V>(n/16,1024);Dev<V> list(cap),lc(1);lc.zero();K(pre_mark,n,t,sp.degree,dco.p,fco.p,s0.p,s1.p,ent[0].bias,ent[1].bias,margin,list.p,lc.p,cap,shift0,shift1);V m=lc.get(0);driver().count("premarked",m);if(m>cap)full=true;else K(wide_mark_list,m,list.p,m,t,sp,co.p,sg.p,s0.p,s1.p,ent[0].bias,ent[1].bias,o,margin,bits.p,error.p);}
-  if(full)K(wide_mark,n,t,sp,co.p,sg.p,dco.p,s0.p,s1.p,ent[0].bias,ent[1].bias,o,margin,bits.p,error.p);
+  if(use_fused)bits.zero();captured.reset();
+  if(env_v("GNFS_UNFUSED_SINGLE_SCORE",1)){
+   // Single-score two-stage unfused fallback (Issue #14 / MEM-02):
+   // Stage 1 evaluates side 1 into `bits`; Stage 2 reuses the same score buffer for side 0
+   // and monotonically clears failing bits (1024 MiB -> 528 MiB at 16K x 8K, -48.4% VRAM).
+   Dev<V> score(n);
+   V cap=std::max<V>(n/16,1024);Dev<V> list(o.all?0:cap),lc(1);
+   int shifts[2]={shift0,shift1};
+   for(int step=0;step<2;step++){
+    int side=step==0?1:0;
+    score.zero();score_side(ent[side],t,score.p);
+    bool full=o.all;
+    if(!full){
+     lc.zero();
+     K(pre_mark_side,n,t,side,sp.degree,dco.p,fco.p,score.p,ent[side].bias,margin,bits.p,list.p,lc.p,cap,shifts[side]);
+     V m=lc.get(0);driver().count(side?"premarked1":"premarked0",m);
+     if(m>cap)full=true;
+     else if(m)K(wide_mark_side_list,m,list.p,m,side,t,sp,co.p,sg.p,score.p,ent[side].bias,o,margin,bits.p,error.p);
+    }
+    if(full)K(wide_mark_side,n,t,side,sp,co.p,sg.p,dco.p,score.p,ent[side].bias,o,margin,bits.p,error.p);
+   }
+  }else{
+   Dev<V> s0(n),s1(n);s0.zero();s1.zero();CUdeviceptr score[]={s0.p,s1.p};
+   for(int side=0;side<2;side++)score_side(ent[side],t,score[side]);
+   bool full=o.all;if(!full){V cap=std::max<V>(n/16,1024);Dev<V> list(cap),lc(1);lc.zero();K(pre_mark,n,t,sp.degree,dco.p,fco.p,s0.p,s1.p,ent[0].bias,ent[1].bias,margin,list.p,lc.p,cap,shift0,shift1);V m=lc.get(0);driver().count("premarked",m);if(m>cap)full=true;else K(wide_mark_list,m,list.p,m,t,sp,co.p,sg.p,s0.p,s1.p,ent[0].bias,ent[1].bias,o,margin,bits.p,error.p);}
+   if(full)K(wide_mark,n,t,sp,co.p,sg.p,dco.p,s0.p,s1.p,ent[0].bias,ent[1].bias,o,margin,bits.p,error.p);
+  }
  }
 
  // Diagnostic only: compare every marked bit against independent unfused scoring
@@ -494,10 +547,10 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
  // Audit mode keeps the unstaged kernel: the host re-checks every GPU rejection.
  bool use_wide=env_v("GNFS_GPU_WIDE_COFACTOR",1)!=0;
  if(driver().dispatch.bounded){K(cof_quick,U(no)*2,no,L0,L1,ores.p,o,b.factor_stride,statuses.p,fac.p,int(fac32));K(cof_pending_cpu,U(no)*2,V(no*2),statuses.p);}
- else if(o.audit){K(wide_cofactor,U(no)*2,no,L0,L1,ores.p,out_pos.p,o,b.factor_stride,statuses.p,fac.p,int(fac32));if(use_wide)K(cof_wide_quick,U(no)*2,no,L0,L1,ores.p,statuses.p);}
+ else if(o.audit){const auto& ecm64=ecm_schedule(o.ecm_b1,o.ecm_b2);K(wide_cofactor,U(no)*2,no,L0,L1,ores.p,out_pos.p,o,b.factor_stride,statuses.p,fac.p,int(fac32),ecm64.powers->p,ecm64.npowers,ecm64.primes2->p,ecm64.nprimes2);if(use_wide)K(cof_wide_quick,U(no)*2,no,L0,L1,ores.p,statuses.p);}
  else{K(cof_quick,U(no)*2,no,L0,L1,ores.p,o,b.factor_stride,statuses.p,fac.p,int(fac32));if(use_wide)K(cof_wide_quick,U(no)*2,no,L0,L1,ores.p,statuses.p);Dev<V> list(size_t(no)*2),count(1);
   count.zero();K(cof_select,U(no)*2,V(no*2),statuses.p,list.p,count.p);V m=count.get(0);driver().count("pending",m);
-  if(m)driver().launch("cof_coop",m,coop_threads(m),list.p,count.p,L0,L1,ores.p,out_pos.p,o,b.factor_stride,statuses.p,fac.p,int(fac32));
+  if(m){const auto& ecm64=ecm_schedule(o.ecm_b1,o.ecm_b2);driver().launch("cof_coop",m,coop_threads(m),list.p,count.p,L0,L1,ores.p,out_pos.p,o,b.factor_stride,statuses.p,fac.p,int(fac32),ecm64.powers->p,ecm64.npowers,ecm64.primes2->p,ecm64.nprimes2);}
   K(cof_finish,U(no)*2,V(no*2),statuses.p);}
  if(use_wide&&!driver().dispatch.bounded){
   Dev<V> list(no),count(1);
@@ -507,21 +560,18 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
   for(V pass=0;pass<2;pass++){
    Options stage=o;V partial=pass==0;
    if(partial){stage.curves=std::min<V>(o.curves,2);stage.ecm_b1=std::min<V>(o.ecm_b1,100);stage.ecm_b2=0;stage.rho=std::min<V>(o.rho,2048);}
-   std::unique_ptr<Dev<U>> powers,primes2;V npowers=0,nprimes2=0;
+   const EcmSchedule* sched=nullptr;
    for(V side=0;side<2;side++){
     count.zero();K(cof_wide_select,no,no,side,statuses.p,list.p,count.p);V nwide=count.get(0);driver().count(partial?(side?"wide_cheap1":"wide_cheap0"):(side?"wide_pending1":"wide_pending0"),nwide);
     if(nwide){
-     if(!powers){std::vector<U> p1,p2;for(U p=2;p<=std::max(stage.ecm_b1,stage.ecm_b2);p++)if(prime(p)){
-       if(p<=stage.ecm_b1){U k=p;while(k<=stage.ecm_b1/p)k*=p;p1.push_back(k);}else if(p<=stage.ecm_b2)p2.push_back(p);}
-      npowers=V(p1.size());nprimes2=V(p2.size());powers=std::make_unique<Dev<U>>(p1.size());primes2=std::make_unique<Dev<U>>(p2.size());
-      if(npowers)powers->upload(p1.data());if(nprimes2)primes2->upload(p2.data());}
+     if(!sched)sched=&ecm_schedule(stage.ecm_b1,stage.ecm_b2);
      // Keep the cheap screening walks unchanged; narrowing them makes more
      // hopeless candidates reach the expensive pass. Pack only the full search.
      V width=o.k<=4&&!partial?(nwide>=1024?4:nwide>=128?8:32):32,jobs=32/width;
      Dev<V> ordered(width<32?nwide:0);CUdeviceptr work=list.p;
      if(width<32){Dev<V> hist(129),offsets(129);hist.zero();K(cof_wide_hist,nwide,nwide,L0,L1,ores.p,list.p,hist.p);scan<V>(hist.p,offsets.p,129);K(cof_wide_order,nwide,nwide,L0,L1,ores.p,list.p,offsets.p,ordered.p);work=ordered.p;}
      const char* kernel=width==4?"cof_wide_split4":width==8?"cof_wide_split8":"cof_wide_split";
-     driver().launch(kernel,(nwide+jobs-1)/jobs,32,work,count.p,L0,L1,ores.p,out_pos.p,stage,b.factor_stride,statuses.p,fac.p,int(fac32),powers->p,npowers,primes2->p,nprimes2,partial);
+     driver().launch(kernel,(nwide+jobs-1)/jobs,32,work,count.p,L0,L1,ores.p,out_pos.p,stage,b.factor_stride,statuses.p,fac.p,int(fac32),sched->powers->p,sched->npowers,sched->primes2->p,sched->nprimes2,partial);
     }
     K(cof_wide_skip,U(no)*2,V(no*2),statuses.p);
    }

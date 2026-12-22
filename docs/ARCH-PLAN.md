@@ -48,7 +48,7 @@
 | 6 | 64bit補因子の片側短絡 | 未解決 | `cof_select` が両側 pending を単一 `cof_coop` 投入 |
 | 7 | FB格子変換の再利用 | **Closed（PR #60, #65）**。inflight Entry/trial 共有＋構築・lock 計測・45条件CPU監査 | `validation/issue7/README.md` |
 | 8 | 多倍長幅・転送幅 | 未解決・#17と共同設計 | `layout` が両側共通のL、`WMAX=64` |
-| 9 | CPU検証の重複・dedupキャッシュ | 部分的（dedup正当性は **#41 Closed** 済み。検証重複削減のみ残存） | `main.cpp` `verify` の再 strip・再積計算 |
+| 9 | CPU検証の重複・dedupキャッシュ | **完了条件充足（本PRマージでClose）**。素因子冪集約・冗長 `Big` 全積再計算の廃止・`lpb1` 整合・格子基底キャッシュと `__int128` 逆変換・hit率計測 | `src/main.cpp`, `src/verify_helpers.hpp` |
 | 10 | head-of-line blocking・OOM再処理 | 未解決・**統合→#24/#27** | `main.cpp` 最古 `inflight.front()` 待ち |
 | 11 | filter後収率でパラメータ選択 | **統合→#30** | `core.hpp` `cofactor_margin` 両側 max |
 | 12 | 再起動・全体走査の繰り返し | 未解決・**統合→#33/#38** | `gnfs.py` 追加収集時の再起動・FB再生成 |
@@ -78,7 +78,7 @@
 | 42 | Msieve評価 | 部分的（SVN r1136統合・小規模同一行列比較完了。c130十分集合でのfilter/LA/sqrt・同一行列比較・大規模LA再開が残る） | `docs/MSIEVE-EVAL.md`, `docs/adr/0002-msieve-postprocessing.md` |
 | 43 | ライセンス | **保留（所有者判断）**。依存表を現行 `MODULE.bazel` へ同期済み | `docs/LICENSE-DECISION.md` |
 | 44 | 計測基盤 | 部分的（収集側 CUDA event・`Ledger`・`//:bench` 完了。後段内訳・工程別RSS・checkpoint overhead・M1/M2予算 manifest が残る） | `docs/MEASUREMENT.md` |
-| 45 | GPU差分ゲート | 部分的（Ubuntu `nvrtc_smoke` は **PR #67 で修正・復帰済み**。GPU ゲート運用規約・WSL2 Linux 検証の位置づけが残る） | `.github/workflows/cpu.yml` |
+| 45 | GPU差分ゲート | 部分的（Ubuntu `nvrtc_smoke` は PR #67 で復帰。手動レビューと WSL2 の記録方法を文書化。実機結果の確認は未完了） | [CI と PR の検証記録](CI.md#gpu-review) |
 | 46 | WDDM TDR | 部分的（31分同時負荷 TDR 0・強制終了再開済み。128bit `cof_wide_split` の250ms超過分割・実reset復旧が残る） | `validation/step4/wddm45/README.md` |
 | 54 | 低消費電力GPU効率調査 | **完了条件充足（本PRマージでClose）**。既存ncu統合・現行masterでの#25再評価・残課題引き継ぎ完了 | `validation/step5-entry/README.md` |
 | 55 | c130 `qmin` 再評価 | 未解決（#42 c130後処理の後に #11/#30 と合わせて実施） | `src/main.cpp` |
