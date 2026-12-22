@@ -1,4 +1,26 @@
-# CIの所要時間と短縮方針
+# CI と PR の検証記録
+
+<a id="gpu-review"></a>
+
+## GPU に影響する変更のレビュー（[#45](https://github.com/hika019/GNFS-gpu/issues/45)）
+
+[CPU ワークフロー](../.github/workflows/cpu.yml) は Windows と Ubuntu で
+CPU テスト、NVRTC によるコンパイル、CLI ビルドを行う。両ジョブが成功しても、
+実機での GPU 試験の結果は別に確認する。
+
+1. PR 作成者は [PR テンプレート](../.github/pull_request_template.md) に最新の
+   head SHA と CPU CI の実行 URL を記入する。文書だけの変更などで GPU 試験を
+   対象外とする場合は理由を示し、レビュアーが差分と照合する。実機がない場合は「未実施」とする。
+2. 対象の PR では OS ごとに実機の情報と両欄の結果を記入する。ログには対象 SHA、
+   実施日、入力と seed の識別情報、Issue に挙げた確認項目ごとの結果を残す。
+   WSL2 の記録は別行に追加し、ホストとゲストを明記する。ネイティブ環境の結果と混同しない。
+3. レビュアーは CPU CI が両方成功し、対象の全欄が「合格」で、同じ PR の head SHA に
+   対応するログを確認できた場合に承認する。失敗は「失敗」、一部のみ実施・ログ欠落・
+   SHA 不一致は「保留」とする。追加 push 後は前の判定を引き継がない。
+
+これは手動の確認手順であり、GitHub の自動マージ制限は設定していない。
+
+## CI の所要時間と短縮方針
 
 2026-12-03 JSTにPR #60のGitHub Actionsログを調査した。
 [PR実行](https://github.com/hika019/GNFS-gpu/actions/runs/47013091866)と

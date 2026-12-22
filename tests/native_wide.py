@@ -56,7 +56,7 @@ with tempfile.TemporaryDirectory(prefix='native-wide-') as temp:
     assert cofactor.bit_length()==128 and max(expected).bit_length()>32
     poly=root/'test.poly'
     poly.write_text(f'n: {n}\nY0: {cofactor-4}\nY1: 2\nc0: -5\nc1: 3\nc2: -1\nc3: 5\n')
-    common=[str(n),'--poly-file',str(poly),'--B','100','--width','8','--height','1',
+    common=[str(n),'--gpu-dispatch-profile','throughput','--poly-file',str(poly),'--B','100','--width','8','--height','1',
             '--tiles','1','--all','--sieve-only','--rho',str(1<<20),'--curves','8','--ecm-b1','2000']
     target='2,1:'+','.join(f'{p:x}' for p in expected)+':25'
     for name,path,cpu in (('cpu',a.cpu,True),('gpu',a.gpu,False)):

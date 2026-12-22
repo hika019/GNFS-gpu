@@ -144,7 +144,20 @@ HD inline XZ mladder(XZ p,U k,U a24,const Mont64& m){if(k==1)return p;if(!k)retu
 // Stage 2 uses a direct prime continuation from the stage-1 point. Correct but
 // not the high-performance product-tree/BSGS stage 2 of GMP-ECM.
 HD inline U ecm(U n,U sigma,V B,V B2=0){if(!(n&1))return 2;Mont64 m(n);U s=m.enc(sigma),u=sub(m.prod(s,s),m.enc(5),n),v=m.prod(m.enc(4),s);XZ p{m.prod(m.prod(u,u),u),m.prod(m.prod(v,v),v)};U t=sub(v,u,n),num=m.prod(m.prod(m.prod(t,t),t),add(m.prod(m.enc(3),u),v,n)),den=m.prod(m.enc(16),m.prod(p.x,v)),g;U di=inv(m.dec(den),n,g);if(g>1)return g<n?g:0;U a24=m.prod(num,m.enc(di));for(U q=2;q<=B;q++)if(prime(q)){U power=q;while(power<=B/q)power*=q;p=mladder(p,power,a24,m);g=gcd(p.z,n);if(g>1)return g<n?g:0;}for(U q=U(B)+1;q<=B2;q++)if(prime(q)){XZ x=mladder(p,q,a24,m);g=gcd(x.z,n);if(g>1&&g<n)return g;}return 0;}
+// Precomputed-schedule 64-bit ECM (Issue #5 / PERF-05): eliminates per-curve prime(q) scans.
+HD inline U ecm_sched(U n,U sigma,const U* powers,V npowers,const U* primes2,V nprimes2){
+ if(!(n&1))return 2;
+ Mont64 m(n);U s=m.enc(sigma),u=sub(m.prod(s,s),m.enc(5),n),v=m.prod(m.enc(4),s);
+ XZ p{m.prod(m.prod(u,u),u),m.prod(m.prod(v,v),v)};
+ U t=sub(v,u,n),num=m.prod(m.prod(m.prod(t,t),t),add(m.prod(m.enc(3),u),v,n)),den=m.prod(m.enc(16),m.prod(p.x,v)),g;
+ U di=inv(m.dec(den),n,g);if(g>1)return g<n?g:0;
+ U a24=m.prod(num,m.enc(di));
+ for(V j=0;j<npowers;j++){p=mladder(p,powers[j],a24,m);g=gcd(p.z,n);if(g>1)return g<n?g:0;}
+ for(V j=0;j<nprimes2;j++){XZ x=mladder(p,primes2[j],a24,m);g=gcd(x.z,n);if(g>1&&g<n)return g;}
+ return 0;
+}
 HD inline void split_stage(Side &s,Options o,bool use_ecm,U seed){if(s.status)return;U stack[MAXF],out[MAXF];int top=1,count=0;stack[0]=s.rem;while(top){U n=stack[--top];if(n==1)continue;if(prime(n)){if(n>o.lp||s.size-s.small+count>=o.k){s.status=2;return;}out[count++]=n;continue;}U d=0;for(V j=0;j<(use_ecm?o.curves:4)&&!d;j++)d=use_ecm?ecm(n,6+seed%100000+17*j,o.ecm_b1,o.ecm_b2):brent(n,seed+2*j,o.rho);if(d<=1||d>=n||n%d){if(use_ecm)s.status=3;return;}if(top+2>MAXF){s.status=3;return;}stack[top++]=d;stack[top++]=n/d;}for(int i=0;i<count;i++)if(!append(s,out[i],o))return;s.status=1;}
+HD inline void split_stage_sched(Side &s,Options o,bool use_ecm,U seed,const U* powers,V npowers,const U* primes2,V nprimes2){if(s.status)return;U stack[MAXF],out[MAXF];int top=1,count=0;stack[0]=s.rem;while(top){U n=stack[--top];if(n==1)continue;if(prime(n)){if(n>o.lp||s.size-s.small+count>=o.k){s.status=2;return;}out[count++]=n;continue;}U d=0;for(V j=0;j<(use_ecm?o.curves:4)&&!d;j++)d=use_ecm?(powers?ecm_sched(n,6+seed%100000+17*j,powers,npowers,primes2,nprimes2):ecm(n,6+seed%100000+17*j,o.ecm_b1,o.ecm_b2)):brent(n,seed+2*j,o.rho);if(d<=1||d>=n||n%d){if(use_ecm)s.status=3;return;}if(top+2>MAXF){s.status=3;return;}stack[top++]=d;stack[top++]=n/d;}for(int i=0;i<count;i++)if(!append(s,out[i],o))return;s.status=1;}
 struct Batch {std::vector<Result> results; U candidates=0,points=0,unresolved=0,overflow=0;};
 std::vector<Entry> entries(Poly f,Tile t,int side,V B,V power);
 Batch cpu_batch(Poly f,Tile t,const std::array<std::vector<Entry>,2>& es,Options o);

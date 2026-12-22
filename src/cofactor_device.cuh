@@ -35,9 +35,9 @@ __device__ U group_brent64(U n,U seed,U budget,V* pick,U* value,const CofGroup& 
   if(any){U d=0;if(g==n){for(V i=0;i<=64;i++){ys=add(m.prod(ys,ys),c,n);g=gcd(x>ys?x-ys:ys-x,n);if(g!=1)break;}}if(g>1&&g<n)d=g;else if(g!=1)dead=true;
    if(lane==0)*pick=UINT32_MAX;cg.sync();if(d)atomicMin(pick,lane);cg.sync();V w=*pick;if(w!=UINT32_MAX){if(lane==w)*value=d;cg.sync();U f=*value;cg.sync();return f;}}
   if(cg.all(dead)||used>budget)return 0;}}
-__device__ U group_ecm64(U n,U seed,Options o,V* pick,U* value,const CofGroup& cg){
+__device__ U group_ecm64(U n,U seed,Options o,const U* powers,V npowers,const U* primes2,V nprimes2,V* pick,U* value,const CofGroup& cg){
  U d=0;V which=UINT32_MAX;
- for(V j=cg.lane;j<o.curves;j+=cg.width){d=ecm(n,6+seed%100000+17*U(j),o.ecm_b1,o.ecm_b2);if(d>1&&d<n&&n%d==0){which=j;break;}}
+ for(V j=cg.lane;j<o.curves;j+=cg.width){d=powers?ecm_sched(n,6+seed%100000+17*U(j),powers,npowers,primes2,nprimes2):ecm(n,6+seed%100000+17*U(j),o.ecm_b1,o.ecm_b2);if(d>1&&d<n&&n%d==0){which=j;break;}}
  if(!cg.lane)*pick=UINT32_MAX;cg.sync();if(which!=UINT32_MAX)atomicMin(pick,which);cg.sync();V winner=*pick;
  if(winner!=UINT32_MAX&&which==winner)*value=d;cg.sync();U result=winner==UINT32_MAX?0:*value;cg.sync();return result;
 }
@@ -77,7 +77,7 @@ template<int Width>__device__ void wide_split_group(const V* list,const V* count
   if(kind==3){if(!lane)state=2;continue;}
   W128 d{};
   if(!(x.lo&1))d=2;
-  else if(!x.hi){U part=group_brent64(x.lo,seed,o.rho,&pick,&small_value,cg);if(!part)part=group_ecm64(x.lo,seed,o,&pick,&small_value,cg);d=part;}
+  else if(!x.hi){U part=group_brent64(x.lo,seed,o.rho,&pick,&small_value,cg);if(!part)part=group_ecm64(x.lo,seed,o,powers,npowers,primes2,nprimes2,&pick,&small_value,cg);d=part;}
   else{d=coop_ecm128(modulus,seed,o,powers,npowers,primes2,nprimes2,&pick,&value,cg);if(d==W128()){U budget=wbudget128(x,o);if(budget)d=coop_brent128(modulus,seed,budget,&pick,&value,cg);}}
   if(!lane){if(d==W128()){state=partial?3:2;}else if(d<=W128(1)||d>=x||top+1>Stack)state=4;
    else{W128 rem,quot=wdiv128(x,d,rem);if(rem!=W128())state=4;else{--top;stack[top++]=d;stack[top++]=quot;}}}

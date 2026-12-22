@@ -35,5 +35,6 @@ WideBatch gpu_wide_batch(Tile t,const std::array<const std::vector<FBRoot>*,2>& 
 struct GpuMemoryStats { U requested_live, requested_peak, bucket_live, bucket_peak, cached_free, reserved, reserved_peak, allocs, cache_hits, trims, h2d_bytes, d2h_bytes; };
 GpuMemoryStats gpu_memory_stats();
 void configure_gpu_memory(U bytes);
+void configure_gpu_dispatch(const std::string& profile);
 #endif
 }

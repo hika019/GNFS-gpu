@@ -88,7 +88,8 @@ def summarize(status,records):
         both_workloads_completed={r['kind'] for r in mixed_records}>={'s3','wide128'},
         all_native_exits_zero=bool(records) and all(r['exit_code']==0 for r in records),
         all_certificates_match=bool(records) and all(r.get('certificate_matches',False) and r.get('expected_certificate_present',False) for r in records),
-        no_missing_samples=bool(records) and all(r.get('complete_samples',False) and r.get('gpu_timing_samples',0)>0 and r.get('gpu_timing_extra_syncs')==0 for r in records),
+        no_missing_samples=bool(records) and all(r.get('complete_samples',False) and r.get('gpu_timing_samples',0)>0 and (r.get('gpu_timing_extra_syncs')==0 or (r.get('gpu_dispatch_profile')=='bounded' and isinstance(r.get('gpu_timing_extra_syncs'), int))) for r in records),
+        dispatch_budget_met=bool(records) and all(r.get('kernel_times') and all(k.get('samples',0)>0 and k.get('p99_upper_ms',float('inf'))<=250 and k.get('max_ms',float('inf'))<=1000 for k in r['kernel_times']) for r in records),
         finished=bool(status.get('end_utc')),no_failure=not status['failed'],
         within_deadline=not status['deadline_reached'])
     return dict(groups=groups,mixed_seconds=duration,checks=checks,application_stress_passed=all(checks.values()))

@@ -174,13 +174,18 @@ with tempfile.TemporaryDirectory() as temp:
     # raw-v2 never receives heuristic shards; exact shards may extend a raw-v1 directory.
     run(N,*full,'--relation-dir',temp/'dup-full',env=geo,rc=2)
     r=run(N,*full,'--relation-dir',temp/'dup-geo',env=env);assert 'warning: raw-v1 relation directory' in r.stderr and manifest(temp/'dup-geo').endswith(' raw-v1')
-    # Implementation loss of the heuristic: q > 2^lpb1 (or the residual with q > 2^mfb1) is not
-    # accepted at the smaller special-q p, but the heuristic assumes p wrote the relation.
-    for extra in (['--lpb0',16,'--lpb1',10],['--lp',60000,'--mfb1',10]):
+    # Issue #9: side-specific lpb1 is respected by the geometric dedup heuristic, so q > 2^lpb1
+    # is no longer falsely dropped when lpb0 > lpb1; mfb1 product bound remains an unmodeled loss.
+    for extra,expect_loss in ((['--lpb0',16,'--lpb1',10],False),(['--lp',60000,'--mfb1',10],True)):
         cfg=['--B',1000,*extra,'--width',128,'--height',64,'--q-min',1000,'--q-max',1300,'--tiles',0,'--sieve-only']
         d=temp/('loss-'+'-'.join(map(str,extra)));run(N,*cfg,'--relation-dir',d/'exact',env=env);run(N,*cfg,'--relation-dir',d/'geo',env=geo)
-        E,G=set(keys(d/'exact')),set(keys(d/'geo'));assert G<E,(len(G),len(E))
-        print(f'heuristic loss with {" ".join(map(str,extra))}: exact {len(E)} distinct, heuristic {len(G)}, exact recovers {len(E-G)}')
+        gk=keys(d/'geo');E,G=set(keys(d/'exact')),set(gk);assert len(gk)==len(G),(len(gk),len(G))
+        if expect_loss:
+            assert G<E,(len(G),len(E))
+            print(f'heuristic loss with {" ".join(map(str,extra))}: exact {len(E)} distinct, heuristic {len(G)}, exact recovers {len(E-G)}')
+        else:
+            assert G==E,(len(G),len(E))
+            print(f'heuristic lpb1 check with {" ".join(map(str,extra))}: exact {len(E)} distinct == heuristic {len(G)}')
     if args.cpu:
         # Snapshots from the original dense 64-bit CPU oracle (98fad00).
         # Cover vertical and horizontal chunk boundaries, translated special-q,

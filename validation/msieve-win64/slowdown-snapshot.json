@@ -1,0 +1,53 @@
+{
+  "snapshot": "Before user-requested second resume; 160000 tiles completed",
+  "raw_reports": 24701510,
+  "distinct_relations": 14005756,
+  "duplicate_relations": 10695754,
+  "duplicate_fraction": 0.4330000068821704,
+  "collection_seconds": 2202.2521390999973,
+  "dedup_and_export_seconds": 1898.32911770001,
+  "import_seconds": 44.74818130001222,
+  "filter_completed_invocations": 16,
+  "filter_completed_seconds": 1482.222113999991,
+  "old_first_160k_collection_seconds_approx": 1331.097,
+  "new_native_collection_wall_seconds_sum": 2512.3705,
+  "warm_matching_batches": {
+    "0-20k": {
+      "batches": 18,
+      "old_median_interval_seconds": 7.5945,
+      "new_median_interval_seconds": 8.5545,
+      "old_median_verify_seconds": 2.690875,
+      "new_median_verify_seconds": 8.206420000000001,
+      "new_cpu_cofactor_sides": 78588936.0,
+      "old_cpu_cofactor_sides": 0.0
+    },
+    "20k-80k": {
+      "batches": 54,
+      "old_median_interval_seconds": 8.286000000000001,
+      "new_median_interval_seconds": 17.027,
+      "old_median_verify_seconds": 2.598255,
+      "new_median_verify_seconds": 7.976925,
+      "new_cpu_cofactor_sides": 175385309.0,
+      "old_cpu_cofactor_sides": 0.0
+    },
+    "80k-160k": {
+      "batches": 72,
+      "old_median_interval_seconds": 8.485,
+      "new_median_interval_seconds": 15.16,
+      "old_median_verify_seconds": 2.94448,
+      "new_median_verify_seconds": 7.58105,
+      "new_cpu_cofactor_sides": 172761872.0,
+      "old_cpu_cofactor_sides": 0.0
+    }
+  },
+  "mandatory_event_sync_count": 0,
+  "source_explanations": {
+    "cofactor": "old throughput GPU; new bounded sends unresolved sides to CPU",
+    "dedup": "old collection geometric heuristic vs new all verified rows followed by exact SQLite coordinate dedup",
+    "filter": "new fixed 10000-tile batches, full export and filter repeat even when backend requests1000000additional distinct relations",
+    "measurement": "Diagnostic logs from actual runs, not an isolated one-variable performance A/B; timings may overlap and process start/stop costs differ."
+  },
+  "collection_counter_note": "collection_seconds is stale after a filter exception or interruption: finish.py persists it only after postprocess returns. Use native wall logs and externally measured segments; do not add this stale counter as a complete 160k total.",
+  "event_sync_note": "extra_syncs=0 in these runs: the pending-event cap did not force additional synchronization. Event timing overhead itself is not isolated by this comparison.",
+  "completed_filter_note": "Includes the initial failed filter and the successful replay after the fix; excludes the user-interrupted partial filter17."
+}

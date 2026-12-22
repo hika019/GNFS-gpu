@@ -1,3 +1,4 @@
+#include "../src/verify_helpers.hpp"
 #include "../src/core.hpp"
 #include "../src/verify_pool.hpp"
 #include "../src/cofactor128.hpp"
@@ -58,5 +59,23 @@ int main(){
  try{pool.run(300,[](size_t i){if(i==123)throw std::runtime_error("worker failure");});}
  catch(const std::runtime_error&){caught=true;}assert(caught);
  std::atomic<size_t> done{0};pool.run(300,[&](size_t){++done;});assert(done==300);
+ // Issue #9 (PERF-09): bounded thread-local lattice cache + __int128/Big inverse mapping tests.
+ {auto dummy_lat=[](U p,U rt,V w,V h,I j0,int skew){(void)w;(void)h;(void)j0;(void)skew;return Tile{I(p),I(rt),0,1,0,1,w,h};};
+  U h0=dedup_cache_stats().hits.load(),m0=dedup_cache_stats().misses.load();
+  Tile t1=cached_lattice(101,37,64,32,0,dummy_lat,4);
+  Tile t2=cached_lattice(101,37,64,32,0,dummy_lat,4);
+  assert(t1.a0==t2.a0&&t1.a1==t2.a1&&t1.b0==t2.b0&&t1.b1==t2.b1);
+  assert(dedup_cache_stats().misses.load()==m0+1);
+  assert(dedup_cache_stats().hits.load()==h0+1);
+  // Exact membership: fast __int128 path vs known lattice points & extreme Big fallback.
+  Tile u{101,3,0,1,-32,1,64,32};
+  // i = -5, j = 7 => a = 101*(-5) + 3*7 = -484, b = 7 (inside [-32,32) x [1,32])
+  assert(lattice_contains_point(u,-484,7,64,32,1));
+  // i = 40 (outside [-32,32))
+  assert(!lattice_contains_point(u,101*40+3*7,7,64,32,1));
+  // Big fallback path (|v| >= 2^62)
+  Tile bigu{I(1)<<62,1,0,1,-32,1,64,32};
+  assert(lattice_contains_point(bigu,(I(1)<<62)+3,3,64,32,1));
+  assert(!lattice_contains_point(bigu,(I(1)<<62)+3,33,64,32,1));}
  std::cout<<"unit tests OK\n";
 }

@@ -12,6 +12,7 @@ commands = [
     [lean, '--version'],
     [lean, '-o', 'GNFS.olean', 'GNFS.lean'],
     [lean, '-o', 'Postprocess.olean', 'Postprocess.lean'],
+    [lean, '-o', 'Mem02.olean', 'Mem02.lean'],
     [lean, 'Pipeline.lean'],
 ]
 for command in commands:
@@ -21,4 +22,4 @@ for command in commands:
     print(result.stdout, end='', flush=True)
     if result.returncode or 'sorryAx' in result.stdout or "declaration uses 'sorry'" in result.stdout:
         sys.exit(result.returncode or 1)
-print('PASS: all three Lean files checked; no sorryAx dependency.')
+print('PASS: all four Lean files checked; no sorryAx dependency.')

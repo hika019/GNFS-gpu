@@ -38,6 +38,18 @@ int main(){std::mt19937_64 rng(29);
   assert(got==ref);}
  std::cout<<"20000 Franke-Kleinjung strip enumeration tests OK\n";
  bool stage2=false;for(U a:{101ULL,103ULL,107ULL,109ULL,113ULL,127ULL})for(U b:{131ULL,137ULL,139ULL,149ULL,151ULL})for(U sigma=6;sigma<40&&!stage2;sigma++){U n=a*b;if(!ecm(n,sigma,5)){U d=ecm(n,sigma,5,50);if(d>1&&d<n){assert(n%d==0);stage2=true;}}}assert(stage2);std::cout<<"ECM stage-2 continuation test OK\n";
+ // Issue #5 (PERF-05): precomputed-schedule ecm_sched must match ecm() bit-for-bit.
+ {auto make_sched=[](V b1,V b2){std::pair<std::vector<U>,std::vector<U>> sc;
+   for(U p=2;p<=std::max(b1,b2);p++)if(prime(p)){if(p<=b1){U k=p;while(k<=b1/p)k*=p;sc.first.push_back(k);}else if(p<=b2)sc.second.push_back(p);}
+   return sc;};
+  for(auto [b1,b2]:std::vector<std::pair<V,V>>{{0,0},{1,0},{5,0},{5,50},{20,80}}){
+   auto [p1,p2]=make_sched(b1,b2);
+   for(U n:{91ULL,8051ULL,10403ULL,13231ULL,151*127ULL})for(U sigma:{6ULL,23ULL,40ULL}){
+    U ref=ecm(n,sigma,b1,b2);
+    U got=ecm_sched(n,sigma,p1.empty()?nullptr:p1.data(),V(p1.size()),p2.empty()?nullptr:p2.data(),V(p2.size()));
+    assert(got==ref);
+   }}
+  std::cout<<"ECM precomputed-schedule equivalence test OK\n";}
  for(int t=0;t<1000;t++){unsigned n=1+rng()%64,c=1+rng()%64;std::vector<R> rs(n);std::vector<U> mat(n);for(unsigned i=0;i<n;i++)for(unsigned j=0;j<c;j++)if(rng()%7==0){rs[i].odd.push_back(std::to_string(j));mat[i]|=U(1)<<j;}auto deps=dependencies(rs,0,false);assert(deps.size()==n-rank64(mat));std::vector<U> dv;for(auto& ids:deps){U x=0,v=0;for(auto i:ids){assert(i<n);x^=mat[i];v^=U(1)<<i;}assert(x==0&&v);dv.push_back(v);}assert(rank64(dv)==deps.size());}
  std::cout<<"1000 sparse filtering / dependency rank and reconstruction tests OK\n";
 }
