@@ -702,6 +702,9 @@ extern "C" __global__ void cof_quick(V nc,V L0,V L1,const V* residuals,Options o
 // Collect every pending side whose other side was not rejected by cof_quick.
 // List order is atomic order; each job's result depends only on its own seed.
 extern "C" __global__ void cof_select(V jobs,const V* status,V* list,V* count){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=jobs)return;if(status[i]==COF_PENDING&&status[i^1]!=UINT32_MAX-1)list[atomicAdd(count,1u)]=i;}
+// Two-phase 64-bit selection (Issue #6 / PERF-06): select only one side at a time
+// so that a definitive reject on side 0 skips side 1 before launching cof_coop.
+extern "C" __global__ void cof_select_side(V n,V side,const V* status,V* list,V* count){V k=blockIdx.x*blockDim.x+threadIdx.x;if(k>=n)return;V i=2*k+side;if(status[i]==COF_PENDING&&status[i^1]!=UINT32_MAX-1)list[atomicAdd(count,1u)]=i;}
 // One thread block per cofactor. A few hundred cofactors per tile cannot fill the
 // GPU, so a single Brent walk is pure latency; instead every thread walks its own
 // map x^2+c in lockstep (same doubling schedule, block vote after each gcd batch)

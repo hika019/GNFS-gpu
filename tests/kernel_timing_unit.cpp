@@ -46,4 +46,112 @@ int main(){
  gnfs::KernelStats zero;zero.add(0);assert(zero.quantile(.99)==0);
  auto copy=stats;copy.merge(stats);assert(copy.samples==20000&&copy.total_ms==2*stats.total_ms&&copy.quantile(.99)==stats.quantile(.99));
  std::cout<<"bounded event reuse, no read before existing wait, sampling, cancel, histogram quantiles OK\n";
+ // Issue #76: bounded cofactor dispatch policy defaults, validation, and chunking.
+ {
+  auto p=gnfs::DispatchPolicy::select("bounded",false);
+  assert(p.gpu_cofactor_enabled());
+  assert(p.cof_max_jobs==128&&p.wide_cof_max_jobs==64);
+  assert(p.cof_time_budget_ms==250.0&&p.cof_max_chunks==64);
+  assert(p.cof_chunk_size(500,false)==128);
+  assert(p.cof_chunk_size(50,false)==50);
+  assert(p.cof_chunk_size(500,true)==64);
+  assert(p.cof_chunk_size(20,true)==20);
+  assert(p.can_launch_cof_chunk(0.0,0));
+  assert(p.can_launch_cof_chunk(249.9,63));
+  assert(!p.can_launch_cof_chunk(250.0,0));
+  assert(!p.can_launch_cof_chunk(0.0,64));
+  p.set_cof_max_jobs("256");assert(p.cof_max_jobs==256);
+  p.set_wide_cof_max_jobs("32");assert(p.wide_cof_max_jobs==32);
+  p.set_cof_time_budget_ms("100.5");assert(p.cof_time_budget_ms==100.5);
+  p.set_cof_max_chunks("10");assert(p.cof_max_chunks==10);
+  // Zero budget or zero chunks cleanly disables bounded GPU cofactoring (CPU fallback).
+  auto optout=p;optout.set_cof_time_budget_ms("0");assert(!optout.gpu_cofactor_enabled());
+  optout=p;optout.set_cof_max_chunks("0");assert(!optout.gpu_cofactor_enabled());
+  // Throughput mode ignores bounded caps.
+  auto tp=gnfs::DispatchPolicy::select("throughput",false);
+  assert(tp.gpu_cofactor_enabled());
+  assert(tp.cof_chunk_size(1000000,false)==1000000);
+  assert(tp.cof_chunk_size(1000000,true)==1000000);
+  assert(tp.can_launch_cof_chunk(1e9,1000000));
+  // Invalid parameter values are rejected.
+  for(const auto& bad:{"","0","65537","-1","abc"}){
+   bool threw=false;try{p.set_cof_max_jobs(bad);}catch(const std::invalid_argument&){threw=true;}assert(threw);
+   threw=false;try{p.set_wide_cof_max_jobs(bad);}catch(const std::invalid_argument&){threw=true;}assert(threw);
+  }
+  for(const auto& bad:{"","1025","-1","1x"}){
+   bool threw=false;try{p.set_cof_max_chunks(bad);}catch(const std::invalid_argument&){threw=true;}assert(threw);
+  }
+  for(const auto& bad:{"","-0.1","10000.1","nan","inf","12ms"}){
+   bool threw=false;try{p.set_cof_time_budget_ms(bad);}catch(const std::invalid_argument&){threw=true;}assert(threw);
+  }
+ }
+ // Issue #6 + #76: simulate two-phase 64-bit short-circuit and bounded CPU remainder handoff.
+ {
+  constexpr uint32_t CPU=UINT32_MAX,REJ=UINT32_MAX-1,PEND=UINT32_MAX-2,WPEND=UINT32_MAX-3;
+  auto cof_select_side=[&](const std::vector<uint32_t>& st,uint32_t side){
+   std::vector<uint32_t> out;
+   for(uint32_t k=0;k<st.size()/2;++k){
+    uint32_t i=2*k+side;
+    if(st[i]==PEND&&st[i^1]!=REJ)out.push_back(i);
+   }
+   return out;
+  };
+  auto cof_pending_cpu=[&](std::vector<uint32_t>& st){
+   for(auto& x:st)if(x==PEND||x==WPEND)x=CPU;
+  };
+  auto cof_finish=[&](std::vector<uint32_t>& st){
+   for(auto& x:st)if(x==PEND)x=REJ;
+  };
+  // Candidate 0: both pending, side 0 rejects -> side 1 MUST be skipped.
+  // Candidate 1: both pending, side 0 accepts -> side 1 runs and accepts (relation!).
+  // Candidate 2: both pending, side 0 CPU fallback -> side 1 runs and accepts (not skipped!).
+  // Candidate 3: side 0 pending, side 1 wide pending -> side 0 runs and accepts.
+  // Candidate 4: side 0 already rejected, side 1 pending -> neither runs.
+  std::vector<uint32_t> initial={PEND,PEND, PEND,PEND, PEND,PEND, PEND,WPEND, REJ,PEND};
+  std::vector<uint32_t> outcome={REJ,1,     2,1,       CPU,1,     2,WPEND,     REJ,1};
+  // Throughput two-phase (#6):
+  {
+   auto st=initial;uint32_t launched=0;
+   for(uint32_t side=0;side<2;++side){
+    auto list=cof_select_side(st,side);
+    for(uint32_t i:list){st[i]=outcome[i];++launched;}
+   }
+   cof_finish(st);
+   assert(launched==6); // side 0: cand 0,1,2,3 (4 jobs); side 1: cand 1,2 (2 jobs; cand 0 & 4 skipped)
+   assert(st[0]==REJ&&st[1]==REJ);   // cand 0 skipped side 1 and finished as reject
+   assert(st[2]==2&&st[3]==1);       // cand 1 accepted both sides
+   assert(st[4]==CPU&&st[5]==1);     // cand 2 did NOT skip side 1 when side 0 fell back to CPU
+   assert(st[6]==2&&st[7]==WPEND);   // cand 3 wide side preserved
+   assert(st[8]==REJ&&st[9]==REJ);   // cand 4 never ran
+  }
+  // Bounded chunked cutoff (#76): test every chunk limit from 0..4 and verify
+  // NO unlaunched pending side is ever rejected (all become CPU fallback).
+  for(uint64_t max_chunks=0;max_chunks<=4;++max_chunks){
+   auto p=gnfs::DispatchPolicy::select("bounded",false);
+   p.set_cof_max_jobs("2");
+   p.set_cof_max_chunks(std::to_string(max_chunks));
+   p.set_cof_time_budget_ms("1000");
+   auto st=initial;uint64_t chunks=0;
+   if(p.gpu_cofactor_enabled()){
+    for(uint32_t side=0;side<2;++side){
+     if(!p.can_launch_cof_chunk(0.0,chunks))break;
+     auto list=cof_select_side(st,side);
+     for(size_t off=0;off<list.size();){
+      if(!p.can_launch_cof_chunk(0.0,chunks))break;
+      size_t n=size_t(p.cof_chunk_size(list.size()-off,false));
+      for(size_t j=0;j<n;++j)st[list[off+j]]=outcome[list[off+j]];
+      ++chunks;off+=n;
+     }
+    }
+   }
+   cof_pending_cpu(st);
+   for(auto x:st)assert(x!=PEND&&x!=WPEND);
+   // Every candidate whose true outcome is valid (not REJ on either side) MUST be kept (not REJ).
+   assert(st[2]!=REJ&&st[3]!=REJ); // cand 1
+   assert(st[4]!=REJ&&st[5]!=REJ); // cand 2
+   assert(st[6]!=REJ&&st[7]!=REJ); // cand 3
+   assert(chunks<=max_chunks);
+  }
+ }
+ std::cout<<"bounded cofactor policy and two-phase short-circuit OK\n";
 }

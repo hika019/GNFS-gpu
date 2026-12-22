@@ -56,8 +56,17 @@ Driver::Driver(){
  check(cuInit(0),"cuInit");int ordinal=0;if(auto v=std::getenv("GNFS_GPU_DEVICE")){std::string s(v);if(s.empty()||s.find_first_not_of("0123456789")!=std::string::npos)throw std::runtime_error("GNFS_GPU_DEVICE must be a nonnegative integer");size_t at=0;unsigned long x=std::stoul(s,&at);if(at!=s.size()||x>INT_MAX)throw std::runtime_error("GNFS_GPU_DEVICE is out of range");ordinal=int(x);}check(cuDeviceGet(&dev,ordinal),"cuDeviceGet");int major=0,minor=0;check(cuDeviceGetAttribute(&major,75,dev),"compute major");check(cuDeviceGetAttribute(&minor,76,dev),"compute minor");
  int watchdog=0;check(cuDeviceGetAttribute(&watchdog,17,dev),"kernel execution timeout attribute");
  dispatch=DispatchPolicy::select(dispatch_profile,watchdog!=0);
- if(dispatch.bounded){if(auto value=std::getenv("GNFS_DISPATCH_MAX_POINTS"))dispatch.set_point_limit(value);if(sample_every!=1)throw std::runtime_error("bounded dispatch requires GNFS_KERNEL_SAMPLE_EVERY=1");timing=!profile;}
- std::cerr<<log_stamp()<<"gpu_dispatch profile="<<(dispatch.bounded?"bounded":"throughput")<<" watchdog="<<watchdog<<" point_limit="<<dispatch.point_limit()<<" observed_limit_ms="<<dispatch.observed_limit_ms()<<" cofactor="<<(dispatch.bounded?"cpu":"gpu")<<"\n";
+ if(dispatch.bounded){
+  if(auto value=std::getenv("GNFS_DISPATCH_MAX_POINTS"))dispatch.set_point_limit(value);
+  if(auto value=std::getenv("GNFS_DISPATCH_COF_MAX_JOBS"))dispatch.set_cof_max_jobs(value);
+  if(auto value=std::getenv("GNFS_DISPATCH_WIDE_COF_MAX_JOBS"))dispatch.set_wide_cof_max_jobs(value);
+  if(auto value=std::getenv("GNFS_DISPATCH_COF_BUDGET_MS"))dispatch.set_cof_time_budget_ms(value);
+  if(auto value=std::getenv("GNFS_DISPATCH_COF_MAX_CHUNKS"))dispatch.set_cof_max_chunks(value);
+  if(sample_every!=1)throw std::runtime_error("bounded dispatch requires GNFS_KERNEL_SAMPLE_EVERY=1");
+  timing=!profile;
+ }
+ const char* cof_mode=!dispatch.bounded?"gpu":(dispatch.gpu_cofactor_enabled()?"gpu-bounded":"cpu");
+ std::cerr<<log_stamp()<<"gpu_dispatch profile="<<(dispatch.bounded?"bounded":"throughput")<<" watchdog="<<watchdog<<" point_limit="<<dispatch.point_limit()<<" observed_limit_ms="<<dispatch.observed_limit_ms()<<" cofactor="<<cof_mode<<" cof_max_jobs="<<dispatch.cof_max_jobs<<" wide_cof_max_jobs="<<dispatch.wide_cof_max_jobs<<" cof_budget_ms="<<dispatch.cof_time_budget_ms<<" cof_max_chunks="<<dispatch.cof_max_chunks<<"\n";
  auto code=compile_device_code(major,minor,true);
  check(cuDevicePrimaryCtxRetain(&ctx,dev),"cuDevicePrimaryCtxRetain");try{check(cuCtxSetCurrent(ctx),"cuCtxSetCurrent");int status=cuModuleLoadData(&module,code.data());if(status){auto fresh=compile_device_code(major,minor,false);check(cuModuleLoadData(&module,fresh.data()),"cuModuleLoadData fresh");save_cubin(cubin_path(major,minor),fresh);}}catch(...){cuDevicePrimaryCtxRelease_v2(dev);ctx=nullptr;throw;}
 }
@@ -546,14 +555,54 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
  Dev<V> statuses(size_t(no)*2),fac(size_t(no)*2*b.factor_stride*(fac32?1:2));fac.zero();
  // Audit mode keeps the unstaged kernel: the host re-checks every GPU rejection.
  bool use_wide=env_v("GNFS_GPU_WIDE_COFACTOR",1)!=0;
- if(driver().dispatch.bounded){K(cof_quick,U(no)*2,no,L0,L1,ores.p,o,b.factor_stride,statuses.p,fac.p,int(fac32));K(cof_pending_cpu,U(no)*2,V(no*2),statuses.p);}
+ const auto& policy=driver().dispatch;
+ const bool bounded_cof=policy.bounded;
+ const bool run_gpu_cof=policy.gpu_cofactor_enabled();
+ const auto cof_start=std::chrono::steady_clock::now();
+ U cof_chunks=0;
+ bool cof_budget_hit=false;
+ auto cof_elapsed_ms=[&](){return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-cof_start).count();};
+ auto cof_allow_chunk=[&](){
+  if(!bounded_cof)return true;
+  if(cof_budget_hit)return false;
+  if(!policy.can_launch_cof_chunk(cof_elapsed_ms(),cof_chunks)){cof_budget_hit=true;return false;}
+  return true;
+ };
+ if(bounded_cof&&!run_gpu_cof){K(cof_quick,U(no)*2,no,L0,L1,ores.p,o,b.factor_stride,statuses.p,fac.p,int(fac32));K(cof_pending_cpu,U(no)*2,V(no*2),statuses.p);}
  else if(o.audit){const auto& ecm64=ecm_schedule(o.ecm_b1,o.ecm_b2);K(wide_cofactor,U(no)*2,no,L0,L1,ores.p,out_pos.p,o,b.factor_stride,statuses.p,fac.p,int(fac32),ecm64.powers->p,ecm64.npowers,ecm64.primes2->p,ecm64.nprimes2);if(use_wide)K(cof_wide_quick,U(no)*2,no,L0,L1,ores.p,statuses.p);}
- else{K(cof_quick,U(no)*2,no,L0,L1,ores.p,o,b.factor_stride,statuses.p,fac.p,int(fac32));if(use_wide)K(cof_wide_quick,U(no)*2,no,L0,L1,ores.p,statuses.p);Dev<V> list(size_t(no)*2),count(1);
-  count.zero();K(cof_select,U(no)*2,V(no*2),statuses.p,list.p,count.p);V m=count.get(0);driver().count("pending",m);
-  if(m){const auto& ecm64=ecm_schedule(o.ecm_b1,o.ecm_b2);driver().launch("cof_coop",m,coop_threads(m),list.p,count.p,L0,L1,ores.p,out_pos.p,o,b.factor_stride,statuses.p,fac.p,int(fac32),ecm64.powers->p,ecm64.npowers,ecm64.primes2->p,ecm64.nprimes2);}
-  K(cof_finish,U(no)*2,V(no*2),statuses.p);}
- if(use_wide&&!driver().dispatch.bounded){
-  Dev<V> list(no),count(1);
+ else{
+  K(cof_quick,U(no)*2,no,L0,L1,ores.p,o,b.factor_stride,statuses.p,fac.p,int(fac32));
+  if(use_wide)K(cof_wide_quick,U(no)*2,no,L0,L1,ores.p,statuses.p);
+  // Two-phase 64-bit cofactoring (Issue #6): run side 0 first, then select
+  // side 1 only for candidates whose side 0 was not definitively rejected.
+  // In bounded mode (Issue #76), launch in WDDM-safe chunks within the time
+  // budget and leave any unlaunched COF_PENDING entries for cof_pending_cpu.
+  Dev<V> list(no),count(1),chunk_count(bounded_cof?1:0);
+  const EcmSchedule* ecm64=nullptr;
+  for(V side=0;side<2;side++){
+   if(bounded_cof&&!cof_allow_chunk())break;
+   count.zero();K(cof_select_side,no,no,side,statuses.p,list.p,count.p);
+   V m=count.get(0);driver().count(side?"pending1":"pending0",m);
+   if(!m)continue;
+   if(!ecm64)ecm64=&ecm_schedule(o.ecm_b1,o.ecm_b2);
+   if(!bounded_cof){
+    driver().launch("cof_coop",m,coop_threads(m),list.p,count.p,L0,L1,ores.p,out_pos.p,o,b.factor_stride,statuses.p,fac.p,int(fac32),ecm64->powers->p,ecm64->npowers,ecm64->primes2->p,ecm64->nprimes2);
+   }else{
+    for(V off=0;off<m;){
+     if(!cof_allow_chunk()){driver().count("cof_budget_cpu_handoff",m-off);break;}
+     V chunk=V(policy.cof_chunk_size(m-off,false));
+     chunk_count.upload(&chunk);
+     driver().launch("cof_coop",chunk,coop_threads(chunk),list.p+U(off)*sizeof(V),chunk_count.p,L0,L1,ores.p,out_pos.p,o,b.factor_stride,statuses.p,fac.p,int(fac32),ecm64->powers->p,ecm64->npowers,ecm64->primes2->p,ecm64->nprimes2);
+     driver().synchronize_stream();
+     ++cof_chunks;
+     off+=chunk;
+    }
+   }
+  }
+  if(!bounded_cof)K(cof_finish,U(no)*2,V(no*2),statuses.p);
+ }
+ if(use_wide&&(!bounded_cof||run_gpu_cof)){
+  Dev<V> list(no),count(1),chunk_count(bounded_cof?1:0);
   // Cheap work on BOTH sides can expose an oversized prime before spending a
   // full search on its partner. Unresolved cheap searches stay pending; only
   // proved policy failures or the final bounded search may reject a candidate.
@@ -562,6 +611,7 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
    if(partial){stage.curves=std::min<V>(o.curves,2);stage.ecm_b1=std::min<V>(o.ecm_b1,100);stage.ecm_b2=0;stage.rho=std::min<V>(o.rho,2048);}
    const EcmSchedule* sched=nullptr;
    for(V side=0;side<2;side++){
+    if(bounded_cof&&!cof_allow_chunk())break;
     count.zero();K(cof_wide_select,no,no,side,statuses.p,list.p,count.p);V nwide=count.get(0);driver().count(partial?(side?"wide_cheap1":"wide_cheap0"):(side?"wide_pending1":"wide_pending0"),nwide);
     if(nwide){
      if(!sched)sched=&ecm_schedule(stage.ecm_b1,stage.ecm_b2);
@@ -571,11 +621,26 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
      Dev<V> ordered(width<32?nwide:0);CUdeviceptr work=list.p;
      if(width<32){Dev<V> hist(129),offsets(129);hist.zero();K(cof_wide_hist,nwide,nwide,L0,L1,ores.p,list.p,hist.p);scan<V>(hist.p,offsets.p,129);K(cof_wide_order,nwide,nwide,L0,L1,ores.p,list.p,offsets.p,ordered.p);work=ordered.p;}
      const char* kernel=width==4?"cof_wide_split4":width==8?"cof_wide_split8":"cof_wide_split";
-     driver().launch(kernel,(nwide+jobs-1)/jobs,32,work,count.p,L0,L1,ores.p,out_pos.p,stage,b.factor_stride,statuses.p,fac.p,int(fac32),sched->powers->p,sched->npowers,sched->primes2->p,sched->nprimes2,partial);
+     if(!bounded_cof){
+      driver().launch(kernel,(nwide+jobs-1)/jobs,32,work,count.p,L0,L1,ores.p,out_pos.p,stage,b.factor_stride,statuses.p,fac.p,int(fac32),sched->powers->p,sched->npowers,sched->primes2->p,sched->nprimes2,partial);
+     }else{
+      for(V off=0;off<nwide;){
+       if(!cof_allow_chunk()){driver().count("wide_cof_budget_cpu_handoff",nwide-off);break;}
+       V chunk=V(policy.cof_chunk_size(nwide-off,true));
+       chunk_count.upload(&chunk);
+       driver().launch(kernel,(chunk+jobs-1)/jobs,32,work+U(off)*sizeof(V),chunk_count.p,L0,L1,ores.p,out_pos.p,stage,b.factor_stride,statuses.p,fac.p,int(fac32),sched->powers->p,sched->npowers,sched->primes2->p,sched->nprimes2,partial);
+       driver().synchronize_stream();
+       ++cof_chunks;
+       off+=chunk;
+      }
+     }
     }
     K(cof_wide_skip,U(no)*2,V(no*2),statuses.p);
    }
   }
+  if(bounded_cof)K(cof_pending_cpu,U(no)*2,V(no*2),statuses.p);
+ }else if(bounded_cof){
+  if(run_gpu_cof)K(cof_pending_cpu,U(no)*2,V(no*2),statuses.p);
  }else K(cof_wide_cpu,U(no)*2,V(no*2),statuses.p);
  // Compact surviving candidates (accepted, CPU fallback, or arithmetic error) before D2H;
  // audit/exact-audit modes retain all filtered candidates for reference comparisons.
