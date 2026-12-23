@@ -1333,6 +1333,126 @@ store.import_bundle('a.gz')
         self.assertEqual(store.db.execute('SELECT COUNT(*) FROM relations').fetchone()[0], 12)
         self.assertEqual(store.db.execute('SELECT COUNT(*) FROM pending_export').fetchone()[0], 0)
 
+    def test_multi_bundle_batched_ingest_dedup_and_deterministic_parallel_order(self):
+        bundle_texts = [
+            ('m0.gz', '# Total 3 reports [0s/r, 0r/sq]\n10,1:3:5\n2,1:2:3\n10,1:3:5\n'),
+            ('m1.gz', f'2,1:2:3\n-5,{1+(1<<63)}:2,10:f,ffffffffffff\n4,1:7:d,5,2\n'),
+            ('m2.gz', ''),  # empty bundle still records imported with reports=0
+            ('m3.gz', f'4,1:7:2,5,d\n-5,{1+(1<<63)}:2,10:f,ffffffffffff\n7,1:3,3:5\n'),
+            ('m4.gz', '0,1::\n9,1:2:3\n'),
+        ]
+        outputs = {}
+        for threads in (1, 4):
+            with tempfile.TemporaryDirectory() as tmp:
+                work = Path(tmp)
+                inv = finish.ImportInventory(work, self.job['manifest'])
+                inv.close()
+                db = sqlite3.connect(work / 'imports.sqlite3')
+                with db:
+                    for name, text in bundle_texts:
+                        (work / name).write_bytes(gzip.compress(text.encode('ascii'), mtime=0))
+                        db.execute('INSERT INTO bundles(path) VALUES (?)', (name,))
+                db.close()
+                store = msieve.ExactRelationStore(work, self.job['manifest'])
+                try:
+                    with patch.object(msieve, 'INGEST_BATCH_SIZE', 3), \
+                         patch.object(msieve, 'COMMIT_BUNDLE_BATCH', 2), \
+                         patch.object(msieve, 'COMMIT_ROW_LIMIT', 5):
+                        counts = store.update(threads=threads)
+                    self.assertEqual(counts, dict(raw_reports=11, distinct_relations=7, duplicate_relations=4))
+                    self.assertEqual(store.db.execute('SELECT COUNT(*) FROM imported').fetchone()[0], 5)
+                    pending = [r[0] for r in store.db.execute('SELECT line FROM pending_export ORDER BY seq')]
+                    self.assertEqual(len(pending), 7)
+                    out = work / 'job.dat'
+                    store.publish(out, 8051, incremental=True)
+                    self.assertEqual(store.db.execute('SELECT COUNT(*) FROM pending_export').fetchone()[0], 0)
+                    outputs[threads] = (pending, out.read_bytes())
+                finally:
+                    store.close()
+        self.assertEqual(outputs[1], outputs[4])
+
+    def test_multi_bundle_malformed_mid_batch_rolls_back_and_recovers(self):
+        for threads in (1, 3):
+            with self.subTest(threads=threads), tempfile.TemporaryDirectory() as tmp:
+                work = Path(tmp)
+                inv = finish.ImportInventory(work, self.job['manifest'])
+                inv.close()
+                db = sqlite3.connect(work / 'imports.sqlite3')
+                bundles = [
+                    ('ok0.gz', '1,1:2:3\n2,1:3:5\n'),
+                    ('ok1.gz', '3,1:5:7\n4,1:7:b\n'),
+                    ('bad2.gz', '5,1:2:3\n6,0:2:3\n'),
+                    ('ok3.gz', '7,1:3:5\n'),
+                ]
+                with db:
+                    for name, text in bundles:
+                        (work / name).write_bytes(gzip.compress(text.encode('ascii'), mtime=0))
+                        db.execute('INSERT INTO bundles(path) VALUES (?)', (name,))
+                db.close()
+                store = msieve.ExactRelationStore(work, self.job['manifest'])
+                try:
+                    with patch.object(msieve, 'INGEST_BATCH_SIZE', 2), \
+                         patch.object(msieve, 'COMMIT_BUNDLE_BATCH', 4), \
+                         self.assertRaises(ValueError):
+                        store.update(threads=threads)
+                    # Entire uncommitted multi-bundle transaction rolled back cleanly.
+                    self.assertEqual(store.db.execute('SELECT COUNT(*) FROM relations').fetchone()[0], 0)
+                    self.assertEqual(store.db.execute('SELECT COUNT(*) FROM pending_export').fetchone()[0], 0)
+                    self.assertEqual(store.db.execute('SELECT COUNT(*) FROM imported').fetchone()[0], 0)
+                    # Repair the malformed bundle and verify full recovery.
+                    (work / 'bad2.gz').write_bytes(gzip.compress(b'5,1:2:3\n6,1:2:3\n', mtime=0))
+                    counts = store.update(threads=threads)
+                    self.assertEqual(counts, dict(raw_reports=7, distinct_relations=7, duplicate_relations=0))
+                    self.assertEqual(store.db.execute('SELECT COUNT(*) FROM imported').fetchone()[0], 4)
+                    self.assertEqual(store.db.execute('SELECT COUNT(*) FROM pending_export').fetchone()[0], 7)
+                finally:
+                    store.close()
+
+    def test_checked_relation_canonical_and_fallback_boundaries(self):
+        # Canonical fast-path boundaries: min/max a, b, and hex primes in [2, 2^48).
+        max_a = (1 << 63) - 1
+        max_b = (1 << 64) - 1
+        for raw in (
+            b'0,1::\n',
+            f'-{max_a},{max_b}:2,2,f,10,1fffffffffff,ffffffffffff:3\n'.encode(),
+            f'{max_a},1:2:10\n'.encode(),
+            b'5,2:2,3,5,7,b,d:10,11,ff,100\n',
+        ):
+            with self.subTest(canonical=raw):
+                a, b_bytes, line = msieve.checked_relation(raw)
+                self.assertEqual(line.encode('ascii'), raw)
+                self.assertEqual(len(b_bytes), 8)
+                self.assertEqual(a, int(raw.split(b',', 1)[0]))
+        # Non-canonical valid inputs normalize cleanly via fallback.
+        for raw, expected in (
+            (b'-0,1:2:3\n', '0,1:2:3\n'),
+            (b'01,1:02:000f\n', '1,1:2:f\n'),
+            (b'-05,1:10,f:b,a\n', '-5,1:f,10:a,b\n'),
+        ):
+            with self.subTest(normalize=raw):
+                _, _, line = msieve.checked_relation(raw)
+                self.assertEqual(line, expected)
+        # Invalid inputs are rejected identically.
+        for bad in (
+            f'{1 << 63},1:2:3\n'.encode(),
+            f'-{1 << 63},1:2:3\n'.encode(),
+            f'1,{1 << 64}:2:3\n'.encode(),
+            b'1,01:2:3\n',
+            b'1,0:2:3\n',
+            b'1,1:0:2\n',
+            b'1,1:1:2\n',
+            b'1,1:1000000000000:2\n',
+            b'1,1:A:2\n',
+            b'1,1:2,,3:5\n',
+            b'1,1:,2:5\n',
+            b'1,1:2,:5\n',
+            b'1,1:2:3\r\n',
+            b'1,1:2:3',
+            b'\n',
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                msieve.checked_relation(bad)
+
 
 if __name__ == '__main__':
     unittest.main()
