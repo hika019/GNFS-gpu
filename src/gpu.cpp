@@ -554,7 +554,8 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
  current_kernel_stage()="cofactor";
  Dev<V> statuses(size_t(no)*2),fac(size_t(no)*2*b.factor_stride*(fac32?1:2));fac.zero();
  // Audit mode keeps the unstaged kernel: the host re-checks every GPU rejection.
- bool use_wide=env_v("GNFS_GPU_WIDE_COFACTOR",1)!=0;
+ const bool has_wide=L0>2||L1>2;
+ bool use_wide=has_wide&&env_v("GNFS_GPU_WIDE_COFACTOR",1)!=0;
  const auto& policy=driver().dispatch;
  const bool bounded_cof=policy.bounded;
  const bool run_gpu_cof=policy.gpu_cofactor_enabled();
@@ -591,11 +592,12 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
     for(V off=0;off<m;){
      if(!cof_allow_chunk()){driver().count("cof_budget_cpu_handoff",m-off);break;}
      V chunk=V(policy.cof_chunk_size(m-off,false));
-     chunk_count.upload(&chunk);
-     driver().launch("cof_coop",chunk,coop_threads(chunk),list.p+U(off)*sizeof(V),chunk_count.p,L0,L1,ores.p,out_pos.p,o,b.factor_stride,statuses.p,fac.p,int(fac32),ecm64->powers->p,ecm64->npowers,ecm64->primes2->p,ecm64->nprimes2);
-     driver().synchronize_stream();
+     CUdeviceptr cptr=count.p;
+     if(off!=0||chunk!=m){chunk_count.upload(&chunk);cptr=chunk_count.p;}
+     driver().launch("cof_coop",chunk,coop_threads(chunk),list.p+U(off)*sizeof(V),cptr,L0,L1,ores.p,out_pos.p,o,b.factor_stride,statuses.p,fac.p,int(fac32),ecm64->powers->p,ecm64->npowers,ecm64->primes2->p,ecm64->nprimes2);
      ++cof_chunks;
      off+=chunk;
+     if(off<m)driver().synchronize_stream();
     }
    }
   }
@@ -627,11 +629,12 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
       for(V off=0;off<nwide;){
        if(!cof_allow_chunk()){driver().count("wide_cof_budget_cpu_handoff",nwide-off);break;}
        V chunk=V(policy.cof_chunk_size(nwide-off,true));
-       chunk_count.upload(&chunk);
-       driver().launch(kernel,(chunk+jobs-1)/jobs,32,work+U(off)*sizeof(V),chunk_count.p,L0,L1,ores.p,out_pos.p,stage,b.factor_stride,statuses.p,fac.p,int(fac32),sched->powers->p,sched->npowers,sched->primes2->p,sched->nprimes2,partial);
-       driver().synchronize_stream();
+       CUdeviceptr cptr=count.p;
+       if(off!=0||chunk!=nwide){chunk_count.upload(&chunk);cptr=chunk_count.p;}
+       driver().launch(kernel,(chunk+jobs-1)/jobs,32,work+U(off)*sizeof(V),cptr,L0,L1,ores.p,out_pos.p,stage,b.factor_stride,statuses.p,fac.p,int(fac32),sched->powers->p,sched->npowers,sched->primes2->p,sched->nprimes2,partial);
        ++cof_chunks;
        off+=chunk;
+       if(off<nwide)driver().synchronize_stream();
       }
      }
     }
@@ -641,7 +644,7 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
   if(bounded_cof)K(cof_pending_cpu,U(no)*2,V(no*2),statuses.p);
  }else if(bounded_cof){
   if(run_gpu_cof)K(cof_pending_cpu,U(no)*2,V(no*2),statuses.p);
- }else K(cof_wide_cpu,U(no)*2,V(no*2),statuses.p);
+ }else if(has_wide)K(cof_wide_cpu,U(no)*2,V(no*2),statuses.p);
  // Compact surviving candidates (accepted, CPU fallback, or arithmetic error) before D2H;
  // audit/exact-audit modes retain all filtered candidates for reference comparisons.
  current_kernel_stage()="certificate";
