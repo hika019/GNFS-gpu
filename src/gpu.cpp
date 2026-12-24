@@ -1,4 +1,5 @@
 #include "core.hpp"
+#include "word128.hpp"
 #include "driver.hpp"
 #include "wide.hpp"
 #include "device_source.hpp"
@@ -629,9 +630,12 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
  }
  if(use_wide&&(!bounded_cof||run_gpu_cof)){
   Dev<V> list(no),count(1),chunk_count(bounded_cof?1:0);
+  Dev<WideCarry> wide_carry(size_t(no)*2);wide_carry.zero();
+  V carry_skip_eligible=(std::min<V>(o.ecm_b1,100)==o.ecm_b1&&o.ecm_b2==0)?1u:0u;
   // Cheap work on BOTH sides can expose an oversized prime before spending a
-  // full search on its partner. Unresolved cheap searches stay pending; only
-  // proved policy failures or the final bounded search may reject a candidate.
+  // full search on its partner. Unresolved cheap searches carry partial state
+  // into the full pass; only proved policy failures may reject a candidate,
+  // while finite-budget exhaustion falls back to the host.
   for(V pass=0;pass<2;pass++){
    Options stage=o;V partial=pass==0;
    if(partial){stage.curves=std::min<V>(o.curves,2);stage.ecm_b1=std::min<V>(o.ecm_b1,100);stage.ecm_b2=0;stage.rho=std::min<V>(o.rho,2048);}
@@ -648,14 +652,14 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
      if(width<32){Dev<V> hist(129),offsets(129);hist.zero();K(cof_wide_hist,nwide,nwide,L0,L1,ores.p,list.p,hist.p);scan<V>(hist.p,offsets.p,129);K(cof_wide_order,nwide,nwide,L0,L1,ores.p,list.p,offsets.p,ordered.p);work=ordered.p;}
      const char* kernel=width==4?"cof_wide_split4":width==8?"cof_wide_split8":"cof_wide_split";
      if(!bounded_cof){
-      driver().launch(kernel,(nwide+jobs-1)/jobs,32,work,count.p,L0,L1,ores.p,out_pos.p,stage,b.factor_stride,statuses.p,fac.p,int(fac32),sched->powers->p,sched->npowers,sched->primes2->p,sched->nprimes2,partial);
+      driver().launch(kernel,(nwide+jobs-1)/jobs,32,work,count.p,L0,L1,ores.p,out_pos.p,stage,b.factor_stride,statuses.p,fac.p,int(fac32),sched->powers->p,sched->npowers,sched->primes2->p,sched->nprimes2,partial,wide_carry.p,carry_skip_eligible);
      }else{
       for(V off=0;off<nwide;){
        if(!cof_allow_chunk()){driver().count("wide_cof_budget_cpu_handoff",nwide-off);break;}
        V chunk=V(policy.cof_chunk_size(nwide-off,true));
        CUdeviceptr cptr=count.p;
        if(off!=0||chunk!=nwide){chunk_count.upload(&chunk);cptr=chunk_count.p;}
-       driver().launch(kernel,(chunk+jobs-1)/jobs,32,work+U(off)*sizeof(V),cptr,L0,L1,ores.p,out_pos.p,stage,b.factor_stride,statuses.p,fac.p,int(fac32),sched->powers->p,sched->npowers,sched->primes2->p,sched->nprimes2,partial);
+       driver().launch(kernel,(chunk+jobs-1)/jobs,32,work+U(off)*sizeof(V),cptr,L0,L1,ores.p,out_pos.p,stage,b.factor_stride,statuses.p,fac.p,int(fac32),sched->powers->p,sched->npowers,sched->primes2->p,sched->nprimes2,partial,wide_carry.p,carry_skip_eligible);
        ++cof_chunks;
        off+=chunk;
        if(off<nwide)driver().synchronize_stream();
