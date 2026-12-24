@@ -295,9 +295,83 @@ HD inline void wdiv(V* a,V p,V L){while(L&&!a[L-1])--L;U r=0;for(V i=L;i--;){U x
 HD inline U wrem64(const V* a,U p,V L){U r=0;for(V i=L;i--;)for(int j=31;j>=0;--j){r=(r<<1)|((a[i]>>j)&1);if(r>=p)r-=p;}return r;}
 HD inline void wdiv64(V* a,U p,V L){U r=0;for(V i=L;i--;){V q=0;for(int j=31;j>=0;--j){r=(r<<1)|((a[i]>>j)&1);if(r>=p){r-=p;q|=V(1)<<j;}}a[i]=q;}}
 HD inline U wfloorbits(const V* a,V L){for(V i=L;i--;)if(a[i]){V x=a[i];U k=0;while(x>>=1)++k;return U(i)*32+k;}return 0;}
-// abs homogeneous norm, with separate positive/negative accumulators.
-// No cancellation or intermediate growth can overflow the host-proven bound.
-HD inline bool wnorm(V* out,V* neg,V* temp,const V* co,const V* signs,V degree,V L,I a,I b){wz(out,L);wz(neg,L);for(V i=0;i<=degree;i++){wcopy(temp,co+U(i)*L,L);for(V j=0;j<i;j++)if(wmul(temp,mag(a),L))return false;for(V j=i;j<degree;j++)if(wmul(temp,mag(b),L))return false;bool minus=(signs[i]!=0)^((a<0)&&(i&1))^((b<0)&&((degree-i)&1));if(wadd(minus?neg:out,temp,L))return false;}if(wcmp(out,neg,L)<0){wsub(neg,out,L);wcopy(out,neg,L);}else wsub(out,neg,L);return true;}
+// Signed-magnitude helpers for balanced block homogeneous norm evaluation.
+// Uses only the three caller-provided V[L] buffers (out, neg, temp) with zero recursion.
+HD inline bool wadd_signed(V* a,bool& sa,V* b,bool sb,V L){
+ if(sa==sb){if(wadd(a,b,L))return false;if(sa&&wzero(a,L))sa=false;return true;}
+ int c=wcmp(a,b,L);
+ if(c<0){wsub(b,a,L);wcopy(a,b,L);sa=sb;}
+ else if(c>0)wsub(a,b,L);
+ else{wz(a,L);sa=false;}
+ return true;
+}
+HD inline bool wmul_pow(V* a,U base,V exp,V L){
+ if(!exp)return true;
+ if(!base){wz(a,L);return true;}
+ if(base==1)return true;
+ if(exp>=2&&base<=UINT32_MAX){
+  U sq=base*base;
+#ifdef GNFS_DEVICE
+#pragma unroll 1
+#endif
+  while(exp>=2){if(wmul(a,sq,L))return false;exp-=2;}
+ }
+#ifdef GNFS_DEVICE
+#pragma unroll 1
+#endif
+ for(V i=0;i<exp;i++)if(wmul(a,base,L))return false;
+ return true;
+}
+HD inline void wterm(V* dst,bool& sgn,const V* co,const V* signs,V degree,V L,V i,I a,I b){
+ wcopy(dst,co+U(i)*L,L);
+ sgn=(signs[i]!=0)^((a<0)&&((i&1)!=0))^((b<0)&&(((degree-i)&1)!=0));
+}
+// abs homogeneous norm via balanced signed-magnitude block evaluation.
+// Every intermediate magnitude is bounded by max(sum_+ |term|, sum_- |term|) <= sum |term|,
+// so no cancellation or intermediate growth can overflow the host-proven bound.
+HD inline bool wnorm(V* out,V* neg,V* temp,const V* co,const V* signs,V degree,V L,I a,I b){
+ if(degree==0){wcopy(out,co,L);return true;}
+ U ma=mag(a),mb=mag(b);
+ if(!ma||!mb){wcopy(out,co+(ma?U(degree)*L:0),L);return wmul_pow(out,ma?ma:mb,degree,L);}
+ if(degree==1){
+  bool s0=false,s1=false;
+  wterm(out,s0,co,signs,1,L,0,a,b);
+  wterm(temp,s1,co,signs,1,L,1,a,b);
+  if((mb>1&&wmul(out,mb,L))||(ma>1&&wmul(temp,ma,L)))return false;
+  return wadd_signed(out,s0,temp,s1,L);
+ }
+ bool so=false;
+ V lo=0;
+#ifdef GNFS_DEVICE
+#pragma unroll 1
+#endif
+ while(lo<=degree){
+  V rem=degree-lo+1;
+  V w=(lo==0)?((rem==3||rem==6)?3u:2u):(lo==2&&rem>=5)?2u:((rem==2||rem==4||rem==5)?2u:3u);
+  V* dst=lo?neg:out;
+  bool sd=false;
+  wterm(dst,sd,co,signs,degree,L,lo,a,b);
+  V end=lo?w+1:w;
+#ifdef GNFS_DEVICE
+#pragma unroll 1
+#endif
+  for(V j=1;j<end;j++){
+   bool merge=(j==w);
+   V* lhs=merge?out:dst;
+   bool sl=merge?so:sd;
+   V* rhs=merge?neg:temp;
+   bool sr=sd;
+   if(!merge)wterm(rhs,sr,co,signs,degree,L,lo+j,a,b);
+   if(!wmul_pow(lhs,mb,merge?w:1u,L))return false;
+   if(!wmul_pow(rhs,ma,merge?lo:j,L))return false;
+   if(!wadd_signed(lhs,sl,rhs,sr,L))return false;
+   if(merge)so=sl;else sd=sl;
+  }
+  if(!lo)so=sd;
+  lo+=w;
+ }
+ return true;
+}
 
 struct WideSpec { V limbs, degree; };
 // Exclusive scan: each block scans its own 128 elements, then host recursively scans block totals.
@@ -602,8 +676,11 @@ extern "C" __global__ void bitmap_compare(V nw,const V* a,const V* b,V* first){V
 extern "C" __global__ void bits_list(V nw,const V* bits,const V* rank,V* pos){V k=blockIdx.x*blockDim.x+threadIdx.x;if(k>=nw)return;V b=bits[k],o=rank[k];while(b){pos[o++]=k*32+V(__ffs(b)-1);b&=b-1;}}
 // Exercise production bit_rank and point reconstruction independently of sieving.
 extern "C" __global__ void bitmap_rank_probe(V nc,Tile t,const V* positions,const V* bits,const V* rank,V* ranks,V* present,Candidate* coords){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc)return;bool found;ranks[i]=bit_rank(bits,rank,positions[i],found);present[i]=found;coords[i]=point(t,positions[i]);}
-extern "C" __global__ void wide_pack(V nc,Tile t,WideSpec sp,const V* co,const V* signs,const V* pos,Candidate* cs,V* residuals,V* error){V k=blockIdx.x*blockDim.x+threadIdx.x;if(k>=nc)return;V L=sp.limbs;Candidate c=point(t,pos[k]);cs[k]=c;V* r=residuals+U(k)*2*L;V neg[WMAX],tmp[WMAX];
- if(!wnorm(r,neg,tmp,co,signs,1,L,c.a,c.b)||!wnorm(r+L,neg,tmp,co+U(2)*L,signs+2,sp.degree,L,c.a,c.b))atomicExch(error,1);}
+extern "C" __global__ void wide_pack(V nc,Tile t,WideSpec sp,const V* co,const V* signs,const V* pos,Candidate* cs,V* residuals,V* error){V k=blockIdx.x*blockDim.x+threadIdx.x;if(k>=nc)return;V L=sp.limbs;Candidate c=point(t,pos[k]);cs[k]=c;V* r=residuals+U(k)*2*L;V n[WMAX],neg[WMAX],tmp[WMAX];
+ if(!wnorm(n,neg,tmp,co,signs,1,L,c.a,c.b)){atomicExch(error,1);return;}
+ wcopy(r,n,L);
+ if(!wnorm(n,neg,tmp,co+U(2)*L,signs+2,sp.degree,L,c.a,c.b)){atomicExch(error,1);return;}
+ wcopy(r+L,n,L);}
 // Barrett reduction by a 32-bit p with m=floor((2^64-1)/p): the estimate q is at most
 // two below floor(x/p), so two conditional subtractions give the exact quotient and
 // remainder for every x < 2^64 (no 64-bit hardware division on the GPU).

@@ -8,10 +8,6 @@ if not binary.is_file():
     from python.runfiles import runfiles
     binary=Path(runfiles.Create().Rlocation(args.binary))
 binary=binary.resolve()
-def run(n,*opts,rc=0,env=None):
-    cmd=[str(binary),str(n),*(['--cpu'] if args.cpu else ['--audit']),*map(str,opts)]
-    r=subprocess.run(cmd,text=True,capture_output=True,timeout=180,env=env);print(r.stderr,end='');print(r.stdout,end='');assert r.returncode==rc,(cmd,r.returncode);return r
-
 def factor(n,r):
     tag,a,b=r.stdout.strip().split();assert tag=='factor' and 1<int(a)<n and int(a)*int(b)==n
 
@@ -19,6 +15,13 @@ def isprime(n):
     return n>=2 and all(n%i for i in range(2,math.isqrt(n)+1))
 with tempfile.TemporaryDirectory() as temp:
     temp=Path(temp)
+    nvrtc_cache=str(temp/'nvrtc-cache')
+    def run(n,*opts,rc=0,env=None):
+        cmd=[str(binary),str(n),*(['--cpu'] if args.cpu else ['--audit']),*map(str,opts)]
+        run_env=dict(os.environ if env is None else env)
+        if not args.cpu:
+            run_env.setdefault('GNFS_NVRTC_CACHE',nvrtc_cache)
+        r=subprocess.run(cmd,text=True,capture_output=True,timeout=180,env=run_env);print(r.stderr,end='');print(r.stdout,end='');assert r.returncode==rc,(cmd,r.returncode);return r
     cases=[(10763,-13,2,[-5,3,-1,5]),(1014077,-25,2,[-3,5,-1,-5,3])]
     for n,y0,y1,c in cases:
         poly=temp/f'{n}.poly';poly.write_text(f'n: {n}\nY0: {y0}\nY1: {y1}\nskew: 1\n'+''.join(f'c{i}: {x}\n' for i,x in enumerate(c)))

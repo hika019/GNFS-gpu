@@ -300,8 +300,11 @@ extern "C" __global__ void bitmap_compare(V nw,const V* a,const V* b,V* first){V
 extern "C" __global__ void bits_list(V nw,const V* bits,const V* rank,V* pos){V k=blockIdx.x*blockDim.x+threadIdx.x;if(k>=nw)return;V b=bits[k],o=rank[k];while(b){pos[o++]=k*32+V(__ffs(b)-1);b&=b-1;}}
 // Exercise production bit_rank and point reconstruction independently of sieving.
 extern "C" __global__ void bitmap_rank_probe(V nc,Tile t,const V* positions,const V* bits,const V* rank,V* ranks,V* present,Candidate* coords){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc)return;bool found;ranks[i]=bit_rank(bits,rank,positions[i],found);present[i]=found;coords[i]=point(t,positions[i]);}
-extern "C" __global__ void wide_pack(V nc,Tile t,WideSpec sp,const V* co,const V* signs,const V* pos,Candidate* cs,V* residuals,V* error){V k=blockIdx.x*blockDim.x+threadIdx.x;if(k>=nc)return;V L=sp.limbs;Candidate c=point(t,pos[k]);cs[k]=c;V* r=residuals+U(k)*2*L;V neg[WMAX],tmp[WMAX];
- if(!wnorm(r,neg,tmp,co,signs,1,L,c.a,c.b)||!wnorm(r+L,neg,tmp,co+U(2)*L,signs+2,sp.degree,L,c.a,c.b))atomicExch(error,1);}
+extern "C" __global__ void wide_pack(V nc,Tile t,WideSpec sp,const V* co,const V* signs,const V* pos,Candidate* cs,V* residuals,V* error){V k=blockIdx.x*blockDim.x+threadIdx.x;if(k>=nc)return;V L=sp.limbs;Candidate c=point(t,pos[k]);cs[k]=c;V* r=residuals+U(k)*2*L;V n[WMAX],neg[WMAX],tmp[WMAX];
+ if(!wnorm(n,neg,tmp,co,signs,1,L,c.a,c.b)){atomicExch(error,1);return;}
+ wcopy(r,n,L);
+ if(!wnorm(n,neg,tmp,co+U(2)*L,signs+2,sp.degree,L,c.a,c.b)){atomicExch(error,1);return;}
+ wcopy(r+L,n,L);}
 // Barrett reduction by a 32-bit p with m=floor((2^64-1)/p): the estimate q is at most
 // two below floor(x/p), so two conditional subtractions give the exact quotient and
 // remainder for every x < 2^64 (no 64-bit hardware division on the GPU).
