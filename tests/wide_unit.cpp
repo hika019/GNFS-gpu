@@ -233,6 +233,122 @@ static void test_wnorm_overflow_and_zero_immunity(){
   check_wnorm({M-1},L,INT64_MIN,INT64_MIN);
  }
 }
+template<V CAP>
+static void check_wnorm_cap_case(const std::vector<Big>& cs,V L,I a,I b){
+ V d=V(cs.size()-1);
+ std::vector<V> co((d+1)*L,0),sg(d+1,0),out_ref(L,0xdeadbeefu),neg_ref(L,0xdeadbeefu),tmp_ref(L,0xdeadbeefu);
+ for(V j=0;j<=d;j++){sg[j]=cs[j]<0?1u:0u;write(co.data()+U(j)*L,L,absb(cs[j]));}
+ bool ok_ref=wnorm(out_ref.data(),neg_ref.data(),tmp_ref.data(),co.data(),sg.data(),d,L,a,b);
+ V out_c[CAP],neg_c[CAP],tmp_c[CAP];
+ for(V i=0;i<CAP;i++){out_c[i]=0xdeadbeefu;neg_c[i]=0xdeadbeefu;tmp_c[i]=0xdeadbeefu;}
+ bool ok_c=wnorm_cap<CAP>(out_c,neg_c,tmp_c,co.data(),sg.data(),d,L,a,b);
+ assert(ok_c==ok_ref);
+ if(ok_ref){
+  for(V i=0;i<L;i++)assert(out_c[i]==out_ref[i]);
+  for(V i=L;i<CAP;i++)assert(out_c[i]==0u);
+  assert(read(out_c,L)==ref_norm(cs,a,b));
+  assert(wzero_c<CAP>(out_c)==wzero(out_ref.data(),L));
+  assert(wfloorbits_c<CAP>(out_c)==wfloorbits(out_ref.data(),L));
+ }
+}
+template<V CAP>
+static void test_wnorm_cap_for(std::mt19937_64& rng){
+ // Reject out-of-range L
+ {
+  V co[CAP]={},sg[1]={0},out[CAP],neg[CAP],tmp[CAP];
+  assert(!wnorm_cap<CAP>(out,neg,tmp,co,sg,0,0,1,1));
+  assert(!wnorm_cap<CAP>(out,neg,tmp,co,sg,0,CAP+1,1,1));
+ }
+ // Direct overflow parity of wadd_c and wmul_c for EVERY L in 1..CAP
+ for(V L=1;L<=CAP;L++){
+  Big M=Big(1)<<(32*L);
+  // wadd_c exact fit vs +1 overflow
+  {
+   V a[CAP]={},b[CAP]={};
+   write(a,L,M-2);write(b,L,1);
+   assert(!wadd_c<CAP>(a,b,L)&&read(a,L)==M-1);
+   for(V i=L;i<CAP;i++)assert(a[i]==0u);
+   assert(wadd_c<CAP>(a,b,L));
+  }
+  // wmul_c 32-bit and 64-bit multipliers (including carries into limb L and limb L+1)
+  for(U mult:{U(2),U(UINT32_MAX),U(1)<<32,U(1)<<33,(U(1)<<63)|1,UINT64_MAX}){
+   std::vector<V> ref(L,0);
+   V a[CAP]={};
+   Big val=M-1;
+   write(ref.data(),L,val);write(a,L,val);
+   assert(wmul_c<CAP>(a,mult,L)==wmul(ref.data(),mult,L));
+   // High bit set in limb L-1
+   val=Big(1)<<(32*L-1);
+   wz_c<CAP>(a);write(ref.data(),L,val);write(a,L,val);
+   assert(wmul_c<CAP>(a,mult,L)==wmul(ref.data(),mult,L));
+   // Exact fit value: (M - 1) / mult
+   val=(M-1)/Big(mult);
+   wz_c<CAP>(a);write(ref.data(),L,val);write(a,L,val);
+   bool ov_ref=wmul(ref.data(),mult,L);
+   bool ov_c=wmul_c<CAP>(a,mult,L);
+   assert(!ov_ref&&!ov_c);
+   for(V i=0;i<L;i++)assert(a[i]==ref[i]);
+   for(V i=L;i<CAP;i++)assert(a[i]==0u);
+   // +1 causes overflow iff (val+1)*mult >= M
+   Big val1=val+1;
+   if(val1<M){
+    wz_c<CAP>(a);write(ref.data(),L,val1);write(a,L,val1);
+    assert(wmul_c<CAP>(a,mult,L)==wmul(ref.data(),mult,L));
+   }
+  }
+  // wnorm_cap exact fit vs overflow across degrees 1..5 at this L
+  for(V d=1;d<=5;d++){
+   // Tight same-sign fit == M-1 vs overflow == M
+   std::vector<Big> fit(d+1,0),ov(d+1,0);
+   fit[0]=Big(1)<<(32*L-1);fit[d]=(Big(1)<<(32*L-1))-1;
+   ov[0]=Big(1)<<(32*L-1);ov[d]=Big(1)<<(32*L-1);
+   check_wnorm_cap_case<CAP>(fit,L,1,1);
+   check_wnorm_cap_case<CAP>(ov,L,1,1);
+   // Scaling overflow at (a=2, b=3), (a=0, b=2), (a=2, b=0)
+   std::vector<Big> big_cs(d+1,M-1);
+   check_wnorm_cap_case<CAP>(big_cs,L,0,2);
+   check_wnorm_cap_case<CAP>(big_cs,L,2,0);
+   check_wnorm_cap_case<CAP>(big_cs,L,2,3);
+   // Zero immunity
+   check_wnorm_cap_case<CAP>(big_cs,L,0,0);
+   // Exact cancellation to zero with (a=1, b=1)
+   std::vector<Big> cancel(d+1,0);
+   cancel[0]=Big(1)<<(32*L-1);cancel[d]=-(Big(1)<<(32*L-1));
+   check_wnorm_cap_case<CAP>(cancel,L,1,1);
+   // Random polynomials & coordinates
+   for(int trial=0;trial<12;trial++){
+    I a=I(rng()%2000)-1000,b=I(rng()%2000)-1000;
+    if(trial==0){a=0;b=-7;}else if(trial==1){a=-7;b=0;}
+    else if(trial==2&&L>=4){a=INT64_MIN;b=INT64_MAX;}
+    std::vector<Big> cs(d+1);
+    V c_limbs=std::max<V>(1,L>2?L-2:1);
+    for(V j=0;j<=d;j++){
+     Big x=0;
+     for(V k=0;k<c_limbs;k++){x<<=32;x+=V(rng());}
+     if(trial%3==0)x%=M; // sometimes huge to trigger overflow parity
+     else x>>=(d>1?d*4:2);
+     cs[j]=(rng()&1)?-x:x;
+    }
+    check_wnorm_cap_case<CAP>(cs,L,a,b);
+   }
+  }
+ }
+ // Exact binomial cancellation to 0 for degrees 1..6
+ for(V d=1;d<=6;d++){
+  std::vector<Big> binom(d+1,0);binom[0]=1;
+  for(V i=1;i<=d;i++)for(V j=i;j>=1;j--)binom[j]+=binom[j-1];
+  I p=3,q=-5;
+  std::vector<Big> cs(d+1);
+  for(V i=0;i<=d;i++){
+   Big term=binom[i];
+   for(V k=0;k<i;k++)term*=q;
+   for(V k=i;k<d;k++)term*=(-p);
+   cs[i]=term;
+  }
+  check_wnorm_cap_case<CAP>(cs,CAP,p,q);
+  assert(ref_norm(cs,p,q)==0);
+ }
+}
 int main(){std::mt19937_64 rng(28);
  for(int i=0;i<10000;i++){
    V n=1+rng()%64;std::vector<V>a(n),b(n);for(auto& x:a)x=V(rng());for(auto& x:b)x=V(rng());Big A=read(a.data(),n),B=read(b.data(),n),M=Big(1)<<(32*n);U m=i%2?rng():V(rng());
@@ -254,5 +370,8 @@ int main(){std::mt19937_64 rng(28);
  test_wnorm_cancellation(rng);
  test_wnorm_max_limbs(rng);
  test_wnorm_overflow_and_zero_immunity();
- std::cout<<"10000 wide arithmetic + 2500 random + sentinel/cancellation/overflow/max-limb norm tests OK\n";
+ test_wnorm_cap_for<4>(rng);
+ test_wnorm_cap_for<8>(rng);
+ test_wnorm_cap_for<16>(rng);
+ std::cout<<"10000 wide arithmetic + 2500 random + sentinel/cancellation/overflow/max-limb/wnorm_cap<4,8,16> norm tests OK\n";
 }

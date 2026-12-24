@@ -168,13 +168,18 @@ __device__ inline bool surely_above(const double* dc,V degree,double a,double b,
  double sum=dc[degree],abs_sum=fabs(sum),bp=1;
  for(V k=degree;k--;){bp*=b;double term=dc[k]*bp;sum=sum*a+term;abs_sum=abs_sum*fabs(a)+fabs(term);}
  double low=fabs(sum)-abs_sum*0x1p-40;if(!(low>=4.0))return false;int e=ilogb(low);return e>=2&&U(allowance)<44*U(e-1);}
+// Host WideSpec ABI mirror: {limbs (side 1), degree, limbs0 (side 0, 0 => limbs)}.
+// Named DeviceWideSpec so tools/generate_device.py's legacy WideSpec declaration does not collide.
+struct DeviceWideSpec { V limbs, degree, limbs0; };
+static_assert(sizeof(DeviceWideSpec)==12,"DeviceWideSpec ABI");
+__device__ inline V spec_limbs(DeviceWideSpec sp,int side){return side?sp.limbs:(sp.limbs0?sp.limbs0:sp.limbs);}
 // Exact multi-limb survivor test of point i (the reference semantics); survivors set
 // bit i of the zeroed candidate bitmap.
-__device__ inline void exact_mark(V i,Tile t,WideSpec sp,const V* co,const V* signs,const V* s0,const V* s1,V bias0,V bias1,Options o,U margin,V* bits,V* error){Candidate c=point(t,i);if(c.b==0)return;V L=sp.limbs;V n[WMAX],neg[WMAX],tmp[WMAX];
- if(!wnorm(n,neg,tmp,co,signs,1,L,c.a,c.b)){atomicExch(error,1);return;}
- if(wzero(n,L)||(!o.all&&s0[i]+bias0+margin<44*wfloorbits(n,L)))return;
- if(!wnorm(n,neg,tmp,co+U(2)*L,signs+2,sp.degree,L,c.a,c.b)){atomicExch(error,1);return;}
- if(wzero(n,L)||(!o.all&&s1[i]+bias1+margin<44*wfloorbits(n,L)))return;
+__device__ inline void exact_mark(V i,Tile t,DeviceWideSpec sp,const V* co,const V* signs,const V* s0,const V* s1,V bias0,V bias1,Options o,U margin,V* bits,V* error){Candidate c=point(t,i);if(c.b==0)return;V R0=spec_limbs(sp,0),R1=spec_limbs(sp,1);V n[WMAX],neg[WMAX],tmp[WMAX];
+ if(!wnorm(n,neg,tmp,co,signs,1,R0,c.a,c.b)){atomicExch(error,1);return;}
+ if(wzero(n,R0)||(!o.all&&s0[i]+bias0+margin<44*wfloorbits(n,R0)))return;
+ if(!wnorm(n,neg,tmp,co+U(2)*R0,signs+2,sp.degree,R1,c.a,c.b)){atomicExch(error,1);return;}
+ if(wzero(n,R1)||(!o.all&&s1[i]+bias1+margin<44*wfloorbits(n,R1)))return;
  if(gcd(mag(c.a),mag(c.b))==1)atomicOr(bits+(i>>5),1u<<(i&31));}
 // margin = k*weight(lp)+slack+128, computed once on the host.
 // Float version of surely_above for the prefilter (consumer GPUs run FP64 at 1/64
@@ -230,23 +235,38 @@ extern "C" __global__ void row_pre_mark(const DeviceEntry* es,const V* ranges,V 
   if(decision>0&&output_gate){atomicOr(output_gate+(i>>5),1u<<(i&31));continue;}
   V k=atomicAdd(state+2,1u);if(k<capacity){positions[k]=i|(decision>0?1u<<31:0);scores[k]=sh[x];}}
 }
-extern "C" __global__ void exact_side_list(V amount,const V* positions,const V* scores,Tile t,WideSpec sp,const V* co,const V* signs,V degree,V bias,U margin,bool final,V* bits,V* error){
+extern "C" __global__ void exact_side_list(V amount,const V* positions,const V* scores,Tile t,DeviceWideSpec sp,const V* co,const V* signs,V degree,V bias,U margin,bool final,V* bits,V* error){
  V k=blockIdx.x*blockDim.x+threadIdx.x;if(k>=amount)return;V pos=positions[k],i=pos&0x7fffffffu;Candidate c=point(t,i);if(final&&gcd(mag(c.a),mag(c.b))!=1)return;
  if(pos>>31){atomicOr(bits+(i>>5),1u<<(i&31));return;}
- V n[WMAX],neg[WMAX],tmp[WMAX];if(!wnorm(n,neg,tmp,co,signs,degree,sp.limbs,c.a,c.b)){atomicExch(error,1);return;}
- if(!wzero(n,sp.limbs)&&U(V(scores[k]+bias))+margin>=44*wfloorbits(n,sp.limbs))atomicOr(bits+(i>>5),1u<<(i&31));
+ V L=spec_limbs(sp,final?0:1);
+ V n[WMAX],neg[WMAX],tmp[WMAX];if(!wnorm(n,neg,tmp,co,signs,degree,L,c.a,c.b)){atomicExch(error,1);return;}
+ if(!wzero(n,L)&&U(V(scores[k]+bias))+margin>=44*wfloorbits(n,L))atomicOr(bits+(i>>5),1u<<(i&31));
 }
-extern "C" __global__ void exact_side_list_dev(const V* state,const V* prev_state,V capacity,const V* positions,const V* scores,Tile t,WideSpec sp,const V* co,const V* signs,V degree,V bias,U margin,bool final,V* bits,V* error){
+template<V CAP>
+__device__ inline void exact_side_list_dev_impl(const V* state,const V* prev_state,V capacity,const V* positions,const V* scores,Tile t,DeviceWideSpec sp,const V* co,const V* signs,V degree,V bias,U margin,bool final,V* bits,V* error){
  if((prev_state&&(prev_state[0]||prev_state[2]>capacity))||state[0]||state[2]>capacity)return;
- V amount=state[2];
+ V amount=state[2],L=spec_limbs(sp,final?0:1);
  for(V k=blockIdx.x*blockDim.x+threadIdx.x;k<amount;k+=gridDim.x*blockDim.x){
   V pos=positions[k],i=pos&0x7fffffffu;Candidate c=point(t,i);if(final&&gcd(mag(c.a),mag(c.b))!=1)continue;
   if(pos>>31){atomicOr(bits+(i>>5),1u<<(i&31));continue;}
-  V n[WMAX],neg[WMAX],tmp[WMAX];if(!wnorm(n,neg,tmp,co,signs,degree,sp.limbs,c.a,c.b)){atomicExch(error,1);continue;}
-  if(!wzero(n,sp.limbs)&&U(V(scores[k]+bias))+margin>=44*wfloorbits(n,sp.limbs))atomicOr(bits+(i>>5),1u<<(i&31));
+  V n[CAP],neg[CAP],tmp[CAP];if(!wnorm_cap<CAP>(n,neg,tmp,co,signs,degree,L,c.a,c.b)){atomicExch(error,1);continue;}
+  if(!wzero_c<CAP>(n)&&U(V(scores[k]+bias))+margin>=44*wfloorbits_c<CAP>(n))atomicOr(bits+(i>>5),1u<<(i&31));
  }
 }
-extern "C" __global__ void wide_mark(Tile t,WideSpec sp,const V* co,const V* signs,const double* dco,const V* s0,const V* s1,V bias0,V bias1,Options o,U margin,V* bits,V* error){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=t.w*t.h)return;Candidate c=point(t,i);if(c.b==0)return;
+extern "C" __global__ void exact_side_list_dev_4(const V* state,const V* prev_state,V capacity,const V* positions,const V* scores,Tile t,DeviceWideSpec sp,const V* co,const V* signs,V degree,V bias,U margin,bool final,V* bits,V* error){exact_side_list_dev_impl<4>(state,prev_state,capacity,positions,scores,t,sp,co,signs,degree,bias,margin,final,bits,error);}
+extern "C" __global__ void exact_side_list_dev_8(const V* state,const V* prev_state,V capacity,const V* positions,const V* scores,Tile t,DeviceWideSpec sp,const V* co,const V* signs,V degree,V bias,U margin,bool final,V* bits,V* error){exact_side_list_dev_impl<8>(state,prev_state,capacity,positions,scores,t,sp,co,signs,degree,bias,margin,final,bits,error);}
+extern "C" __global__ void exact_side_list_dev_16(const V* state,const V* prev_state,V capacity,const V* positions,const V* scores,Tile t,DeviceWideSpec sp,const V* co,const V* signs,V degree,V bias,U margin,bool final,V* bits,V* error){exact_side_list_dev_impl<16>(state,prev_state,capacity,positions,scores,t,sp,co,signs,degree,bias,margin,final,bits,error);}
+extern "C" __global__ void exact_side_list_dev(const V* state,const V* prev_state,V capacity,const V* positions,const V* scores,Tile t,DeviceWideSpec sp,const V* co,const V* signs,V degree,V bias,U margin,bool final,V* bits,V* error){
+ if((prev_state&&(prev_state[0]||prev_state[2]>capacity))||state[0]||state[2]>capacity)return;
+ V amount=state[2],L=spec_limbs(sp,final?0:1);
+ for(V k=blockIdx.x*blockDim.x+threadIdx.x;k<amount;k+=gridDim.x*blockDim.x){
+  V pos=positions[k],i=pos&0x7fffffffu;Candidate c=point(t,i);if(final&&gcd(mag(c.a),mag(c.b))!=1)continue;
+  if(pos>>31){atomicOr(bits+(i>>5),1u<<(i&31));continue;}
+  V n[WMAX],neg[WMAX],tmp[WMAX];if(!wnorm(n,neg,tmp,co,signs,degree,L,c.a,c.b)){atomicExch(error,1);continue;}
+  if(!wzero(n,L)&&U(V(scores[k]+bias))+margin>=44*wfloorbits(n,L))atomicOr(bits+(i>>5),1u<<(i&31));
+ }
+}
+extern "C" __global__ void wide_mark(Tile t,DeviceWideSpec sp,const V* co,const V* signs,const double* dco,const V* s0,const V* s1,V bias0,V bias1,Options o,U margin,V* bits,V* error){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=t.w*t.h)return;Candidate c=point(t,i);if(c.b==0)return;
  if(!o.all&&mag(c.a)<(U(1)<<53)&&mag(c.b)<(U(1)<<53)){double fa=double(c.a),fb=double(c.b);if(surely_above(dco,1,fa,fb,s0[i]+bias0+margin)||surely_above(dco+2,sp.degree,fa,fb,s1[i]+bias1+margin))return;}
  exact_mark(i,t,sp,co,signs,s0,s1,bias0,bias1,o,margin,bits,error);}
 // Two-kernel form of wide_mark: a light kernel (no limb arrays, full occupancy) runs
@@ -257,17 +277,17 @@ extern "C" __global__ void pre_mark(Tile t,V degree,const double* dco,const floa
  {float fa=i64f(c.a),fb=i64f(c.b);if(surely_above_f(fco+2,degree,ldexpf(fa,-shift1),ldexpf(fb,-shift1),shift1,s1[i]+bias1+margin))return;if(surely_above_f(fco,1,ldexpf(fa,-shift0),ldexpf(fb,-shift0),shift0,s0[i]+bias0+margin))return;}
  if(mag(c.a)<(U(1)<<53)&&mag(c.b)<(U(1)<<53)){double fa=double(c.a),fb=double(c.b);if(surely_above(dco,1,fa,fb,s0[i]+bias0+margin)||surely_above(dco+2,degree,fa,fb,s1[i]+bias1+margin))return;}
  V k=atomicAdd(count,1u);if(k<cap)list[k]=i;}
-extern "C" __global__ void wide_mark_list(const V* list,V m,Tile t,WideSpec sp,const V* co,const V* signs,const V* s0,const V* s1,V bias0,V bias1,Options o,U margin,V* bits,V* error){V k=blockIdx.x*blockDim.x+threadIdx.x;if(k>=m)return;exact_mark(list[k],t,sp,co,signs,s0,s1,bias0,bias1,o,margin,bits,error);}
+extern "C" __global__ void wide_mark_list(const V* list,V m,Tile t,DeviceWideSpec sp,const V* co,const V* signs,const V* s0,const V* s1,V bias0,V bias1,Options o,U margin,V* bits,V* error){V k=blockIdx.x*blockDim.x+threadIdx.x;if(k>=m)return;exact_mark(list[k],t,sp,co,signs,s0,s1,bias0,bias1,o,margin,bits,error);}
 // Two-stage single-score mark kernels (Issue #14 / MEM-02, verified in proofs/Mem02.lean):
 // side=1 sets passing bits into `bits`; side=0 reuses the same score buffer and
 // monotonically clears failing bits with atomicAnd, cutting unfused score VRAM by 48.4%.
-__device__ inline void exact_mark_side(V i,int side,Tile t,WideSpec sp,const V* co,const V* signs,const V* sc,V bias,Options o,U margin,V* bits,V* error){
+__device__ inline void exact_mark_side(V i,int side,Tile t,DeviceWideSpec sp,const V* co,const V* signs,const V* sc,V bias,Options o,U margin,V* bits,V* error){
  if(side==0&&!(bits[i>>5]&(1u<<(i&31))))return;
  Candidate c=point(t,i);
  if(c.b==0){if(side==0)atomicAnd(bits+(i>>5),~(1u<<(i&31)));return;}
  if(side==0&&gcd(mag(c.a),mag(c.b))!=1){atomicAnd(bits+(i>>5),~(1u<<(i&31)));return;}
- V L=sp.limbs;V n[WMAX],neg[WMAX],tmp[WMAX];
- const V* cptr=side?co+U(2)*L:co;
+ V R0=spec_limbs(sp,0),L=spec_limbs(sp,side);V n[WMAX],neg[WMAX],tmp[WMAX];
+ const V* cptr=side?co+U(2)*R0:co;
  const V* sptr=side?signs+2:signs;
  V deg=side?sp.degree:1;
  if(!wnorm(n,neg,tmp,cptr,sptr,deg,L,c.a,c.b)){atomicExch(error,1);if(side==0)atomicAnd(bits+(i>>5),~(1u<<(i&31)));return;}
@@ -288,7 +308,7 @@ extern "C" __global__ void pre_mark_side(Tile t,int side,V degree,const double* 
  if(mag(c.a)<(U(1)<<53)&&mag(c.b)<(U(1)<<53)){if(surely_above(dc,deg,double(c.a),double(c.b),allow)){if(side==0)atomicAnd(bits+(i>>5),~(1u<<(i&31)));return;}}
  V k=atomicAdd(count,1u);if(k<cap)list[k]=i;
 }
-extern "C" __global__ void wide_mark_side(Tile t,int side,WideSpec sp,const V* co,const V* signs,const double* dco,const V* sc,V bias,Options o,U margin,V* bits,V* error){
+extern "C" __global__ void wide_mark_side(Tile t,int side,DeviceWideSpec sp,const V* co,const V* signs,const double* dco,const V* sc,V bias,Options o,U margin,V* bits,V* error){
  V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=t.w*t.h)return;
  if(side==0&&!(bits[i>>5]&(1u<<(i&31))))return;
  Candidate c=point(t,i);
@@ -299,7 +319,7 @@ extern "C" __global__ void wide_mark_side(Tile t,int side,WideSpec sp,const V* c
  }
  exact_mark_side(i,side,t,sp,co,signs,sc,bias,o,margin,bits,error);
 }
-extern "C" __global__ void wide_mark_side_list(const V* list,V m,int side,Tile t,WideSpec sp,const V* co,const V* signs,const V* sc,V bias,Options o,U margin,V* bits,V* error){
+extern "C" __global__ void wide_mark_side_list(const V* list,V m,int side,Tile t,DeviceWideSpec sp,const V* co,const V* signs,const V* sc,V bias,Options o,U margin,V* bits,V* error){
  V k=blockIdx.x*blockDim.x+threadIdx.x;if(k>=m)return;
  exact_mark_side(list[k],side,t,sp,co,signs,sc,bias,o,margin,bits,error);
 }
@@ -310,11 +330,31 @@ extern "C" __global__ void bitmap_compare(V nw,const V* a,const V* b,V* first){V
 extern "C" __global__ void bits_list(V nw,const V* bits,const V* rank,V* pos){V k=blockIdx.x*blockDim.x+threadIdx.x;if(k>=nw)return;V b=bits[k],o=rank[k];while(b){pos[o++]=k*32+V(__ffs(b)-1);b&=b-1;}}
 // Exercise production bit_rank and point reconstruction independently of sieving.
 extern "C" __global__ void bitmap_rank_probe(V nc,Tile t,const V* positions,const V* bits,const V* rank,V* ranks,V* present,Candidate* coords){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc)return;bool found;ranks[i]=bit_rank(bits,rank,positions[i],found);present[i]=found;coords[i]=point(t,positions[i]);}
-extern "C" __global__ void wide_pack(V nc,Tile t,WideSpec sp,const V* co,const V* signs,const V* pos,Candidate* cs,V* residuals,V* error){V k=blockIdx.x*blockDim.x+threadIdx.x;if(k>=nc)return;V L=sp.limbs;Candidate c=point(t,pos[k]);cs[k]=c;V* r=residuals+U(k)*2*L;V n[WMAX],neg[WMAX],tmp[WMAX];
- if(!wnorm(n,neg,tmp,co,signs,1,L,c.a,c.b)){atomicExch(error,1);return;}
- wcopy(r,n,L);
- if(!wnorm(n,neg,tmp,co+U(2)*L,signs+2,sp.degree,L,c.a,c.b)){atomicExch(error,1);return;}
- wcopy(r+L,n,L);}
+template<V CAP0,V CAP1>
+__device__ inline void wide_pack_impl(V nc,Tile t,DeviceWideSpec sp,const V* co,const V* signs,const V* pos,Candidate* cs,V* residuals,V* error){
+ V k=blockIdx.x*blockDim.x+threadIdx.x;if(k>=nc)return;
+ V R0=spec_limbs(sp,0),R1=spec_limbs(sp,1);
+ Candidate c=point(t,pos[k]);cs[k]=c;
+ V* r=residuals+U(k)*(R0+R1);
+ {
+  V n[CAP0],neg[CAP0],tmp[CAP0];
+  if(!wnorm_cap<CAP0>(n,neg,tmp,co,signs,1,R0,c.a,c.b)){atomicExch(error,1);return;}
+  wstore_c<CAP0>(r,n,R0);
+ }
+ {
+  V n[CAP1],neg[CAP1],tmp[CAP1];
+  if(!wnorm_cap<CAP1>(n,neg,tmp,co+U(2)*R0,signs+2,sp.degree,R1,c.a,c.b)){atomicExch(error,1);return;}
+  wstore_c<CAP1>(r+R0,n,R1);
+ }
+}
+extern "C" __global__ void wide_pack_4_8(V nc,Tile t,DeviceWideSpec sp,const V* co,const V* signs,const V* pos,Candidate* cs,V* residuals,V* error){wide_pack_impl<4,8>(nc,t,sp,co,signs,pos,cs,residuals,error);}
+extern "C" __global__ void wide_pack_4_16(V nc,Tile t,DeviceWideSpec sp,const V* co,const V* signs,const V* pos,Candidate* cs,V* residuals,V* error){wide_pack_impl<4,16>(nc,t,sp,co,signs,pos,cs,residuals,error);}
+extern "C" __global__ void wide_pack_8_16(V nc,Tile t,DeviceWideSpec sp,const V* co,const V* signs,const V* pos,Candidate* cs,V* residuals,V* error){wide_pack_impl<8,16>(nc,t,sp,co,signs,pos,cs,residuals,error);}
+extern "C" __global__ void wide_pack(V nc,Tile t,DeviceWideSpec sp,const V* co,const V* signs,const V* pos,Candidate* cs,V* residuals,V* error){V k=blockIdx.x*blockDim.x+threadIdx.x;if(k>=nc)return;V R0=spec_limbs(sp,0),R1=spec_limbs(sp,1);Candidate c=point(t,pos[k]);cs[k]=c;V* r=residuals+U(k)*(R0+R1);V n[WMAX],neg[WMAX],tmp[WMAX];
+ if(!wnorm(n,neg,tmp,co,signs,1,R0,c.a,c.b)){atomicExch(error,1);return;}
+ wcopy(r,n,R0);
+ if(!wnorm(n,neg,tmp,co+U(2)*R0,signs+2,sp.degree,R1,c.a,c.b)){atomicExch(error,1);return;}
+ wcopy(r+R0,n,R1);}
 // Barrett reduction by a 32-bit p with m=floor((2^64-1)/p): the estimate q is at most
 // two below floor(x/p), so two conditional subtractions give the exact quotient and
 // remainder for every x < 2^64 (no 64-bit hardware division on the GPU).
@@ -327,9 +367,9 @@ __device__ inline V wlen(const V* a,V L){while(L&&!a[L-1])--L;return L;}
 // survivors are ~1e-4 of the points.  One warp per candidate, primes split across
 // lanes; recip[k]=floor((2^64-1)/primes[k]).  Records each dividing prime once (the
 // host divides out the full power).  mode 1: count; mode 2: emit CSR; mode 3: slots.
-extern "C" __global__ void trial_hits(V nc,V L,const V* norms,int side,const V* primes,const U* recip,V np,HitOut h){
+extern "C" __global__ void trial_hits(V nc,V R0,V R1,const V* norms,int side,const V* primes,const U* recip,V np,HitOut h){
  U i=(U(blockIdx.x)*blockDim.x+threadIdx.x)>>5;V lane=threadIdx.x&31;if(i>=nc)return; // warp-uniform
- const V* n=norms+(i*2+side)*L;V len=wlen(n,L);U local=0;
+ V L=side?R1:R0;const V* n=norms+U(i)*(R0+R1)+(side?R0:0);V len=wlen(n,L);U local=0;
  for(V k=lane;k<np;k+=32){V p=primes[k];if(brem(n,p,recip[k],len))continue;if(h.mode==1)local++;else hit_emit(h,V(i),p);}
  if(h.mode==1){for(V s=16;s;s>>=1)local+=__shfl_down_sync(0xffffffffu,local,s);if(lane==0&&local)hit_slot(h,V(i),V(local));}}
 // Dense primes by coordinate congruence instead of norm division: a coprime (a,b) is
@@ -351,8 +391,8 @@ extern "C" __global__ void dense_hits(V nc,const Candidate* cs,const V* roots,co
 extern "C" __global__ void dense_prep(const DeviceEntry* es,const V* idx,const V* groups,V ng,Tile t,V* roots){V g=blockIdx.x*blockDim.x+threadIdx.x;if(g>=ng)return;bool all=true;
  for(V k=groups[g];k<groups[g+1];k++){Entry e=es[idx[k]].get(t);V* q=roots+4*U(k);q[0]=e.p;if(e.divisor!=1||e.step!=e.mod){all=false;continue;}q[1]=V(mul(e.slope,e.rowcoef,e.mod));q[2]=row(e,t,0).first;q[3]=V((U(1)<<32)/e.mod);}
  if(!all)for(V k=groups[g];k<groups[g+1];k++){V* q=roots+4*U(k);q[1]=q[2]=0;q[3]=k==groups[g]?0:1;}}
-extern "C" __global__ void dense_rows(V nc,const Candidate* cs,V w,const V* roots,V nr,V L,const V* norms,int side,HitOut h){
- U i=(U(blockIdx.x)*blockDim.x+threadIdx.x)>>5;V lane=threadIdx.x&31;if(i>=nc)return;V pos=cs[i].pos,y=pos/w,x=pos-y*w;U local=0;const V* n=norms+(i*2+side)*L;V len=wlen(n,L);
+extern "C" __global__ void dense_rows(V nc,const Candidate* cs,V w,const V* roots,V nr,V R0,V R1,const V* norms,int side,HitOut h){
+ U i=(U(blockIdx.x)*blockDim.x+threadIdx.x)>>5;V lane=threadIdx.x&31;if(i>=nc)return;V pos=cs[i].pos,y=pos/w,x=pos-y*w;U local=0;V L=side?R1:R0;const V* n=norms+U(i)*(R0+R1)+(side?R0:0);V len=wlen(n,L);
  auto red=[](V v,V m,V M){V r=v-__umulhi(v,M)*m;return r>=m?r-m:r;};
  for(V k=lane;k<nr;k+=32){const V* q=roots+4*k;V m=q[0],M=q[3];if(M==1||(M?red(q[1]*y+q[2],m,M)!=red(x,m,M):brem(n,m,~U(0)/m,len)!=0))continue;if(h.mode==1)local++;else hit_emit(h,V(i),m);}
  if(h.mode==1){for(V s=16;s;s>>=1)local+=__shfl_down_sync(0xffffffffu,local,s);if(lane==0&&local)hit_slot(h,V(i),V(local));}}
@@ -395,20 +435,36 @@ extern "C" __global__ void bucket_hits(V keys,V nseg,V shift,Tile t,const V* buc
  U id=U(blockIdx.x)*blockDim.x+threadIdx.x;V key=V(id>>5),lane=V(id&31);
  if(key<keys){V c=bcount[key],n=c<cap?c:cap,y=key/nseg,x0=(key-y*nseg)<<shift;const V* b=buckets+U(key)*cap;const V* q=hp+U(key)*cap;for(V k=lane;k<n;k+=32)hit_at(h,y*t.w+x0+(b[k]>>11),q[k]);}
  V m=bstate[1]<scap?bstate[1]:scap;for(U k=id;k<m;k+=U(gridDim.x)*blockDim.x){V sk=spill[2*k],y=sk/nseg,x0=(sk-y*nseg)<<shift;hit_at(h,y*t.w+x0+(spill[2*k+1]>>11),hs[k]);}}
-extern "C" __global__ void wide_strip_csr(V L,V nc,V* residuals,int side,const void* off,int wide,const V* primes){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc)return;V* n=residuals+(U(i)*2+side)*L;
+extern "C" __global__ void wide_strip_csr(V R0,V R1,V nc,V* residuals,int side,const void* off,int wide,const V* primes){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc)return;V L=side?R1:R0;V* n=residuals+U(i)*(R0+R1)+(side?R0:0);
  for(U j=off_at(off,wide,i),e=off_at(off,wide,i+1);j<e;j++){V p=primes[j];U m=~U(0)/p;V len=wlen(n,L);while(!brem(n,p,m,len)){bdiv(n,p,m,len);len=wlen(n,len);}}}
-extern "C" __global__ void wide_strip_csr_guarded(V L,V nc,V* residuals,int side,const void* off,int wide,const V* primes,const V* state,V qcap){
+extern "C" __global__ void wide_strip_csr_guarded(V R0,V R1,V nc,V* residuals,int side,const void* off,int wide,const V* primes,const V* state,V qcap){
  if(state[1]||state[0]>qcap||state[2]||off_at(off,wide,nc)==0)return;
- V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc)return;V* n=residuals+(U(i)*2+side)*L;
+ V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc)return;V L=side?R1:R0;V* n=residuals+U(i)*(R0+R1)+(side?R0:0);
  for(U j=off_at(off,wide,i),e=off_at(off,wide,i+1);j<e;j++){V p=primes[j];U m=~U(0)/p;V len=wlen(n,L);while(!brem(n,p,m,len)){bdiv(n,p,m,len);len=wlen(n,len);}}
 }
-extern "C" __global__ void wide_filter(V nc,V L,const V* res,const V* bound,V* mark){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<nc)mark[i]=wcmp(res+U(i)*2*L,bound,L)<=0&&wcmp(res+(U(i)*2+1)*L,bound+L,L)<=0;}
-extern "C" __global__ void wide_strip_special(V nc,V L,V* res,U q){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc)return;V* n=res+(U(i)*2+1)*L;if(wzero(n,L))return;while(!wrem64(n,q,L))wdiv64(n,q,L);}
-extern "C" __global__ void wide_strip_special_guarded(V nc,V L,V* res,U q,const V* st0,V qcap0,const V* st1,V qcap1){
+extern "C" __global__ void wide_filter(V nc,V R0,V R1,const V* res,const V* bound,V* mark){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<nc){const V* r=res+U(i)*(R0+R1);mark[i]=wcmp(r,bound,R0)<=0&&wcmp(r+R0,bound+R0,R1)<=0;}}
+extern "C" __global__ void wide_strip_special(V nc,V R0,V R1,V* res,U q){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc)return;V* n=res+U(i)*(R0+R1)+R0;if(wzero(n,R1))return;while(!wrem64(n,q,R1))wdiv64(n,q,R1);}
+extern "C" __global__ void wide_strip_special_guarded(V nc,V R0,V R1,V* res,U q,const V* st0,V qcap0,const V* st1,V qcap1){
  if(st0[1]||st0[0]>qcap0||st0[2]||st1[1]||st1[0]>qcap1||st1[2])return;
- V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc)return;V* n=res+(U(i)*2+1)*L;if(wzero(n,L))return;while(!wrem64(n,q,L))wdiv64(n,q,L);
+ V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc)return;V* n=res+U(i)*(R0+R1)+R0;if(wzero(n,R1))return;while(!wrem64(n,q,R1))wdiv64(n,q,R1);
 }
-extern "C" __global__ void wide_output(V nc,V L,V L0,V L1,const V* mark,const V* off,const Candidate* cs,const V* res,V* out_pos,V* outres,V* error){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc||!mark[i])return;V k=off[i];out_pos[k]=cs[i].pos;const V* src0=res+U(i)*2*L;const V* src1=src0+L;V* dst0=outres+U(k)*(L0+L1);V* dst1=dst0+L0;for(V j=0;j<L0;j++)dst0[j]=src0[j];for(V j=L0;j<L;j++)if(src0[j])atomicExch(error,1u);for(V j=0;j<L1;j++)dst1[j]=src1[j];for(V j=L1;j<L;j++)if(src1[j])atomicExch(error,1u);}
+extern "C" __global__ void wide_output(V nc,V R0,V R1,V L0,V L1,V no,int soa,const V* mark,const V* off,const Candidate* cs,const V* res,V* out_pos,V* outres,V* error){
+ V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc||!mark[i])return;
+ V k=off[i];out_pos[k]=cs[i].pos;
+ const V* src0=res+U(i)*(R0+R1);const V* src1=src0+R0;
+ if(soa){
+  for(V j=0;j<L0;j++)outres[U(j)*no+k]=src0[j];
+  for(V j=L0;j<R0;j++)if(src0[j])atomicExch(error,1u);
+  for(V j=0;j<L1;j++)outres[U(L0+j)*no+k]=src1[j];
+  for(V j=L1;j<R1;j++)if(src1[j])atomicExch(error,1u);
+ }else{
+  V* dst0=outres+U(k)*(L0+L1);V* dst1=dst0+L0;
+  for(V j=0;j<L0;j++)dst0[j]=src0[j];
+  for(V j=L0;j<R0;j++)if(src0[j])atomicExch(error,1u);
+  for(V j=0;j<L1;j++)dst1[j]=src1[j];
+  for(V j=L1;j<R1;j++)if(src1[j])atomicExch(error,1u);
+ }
+}
 
 // Keep only the resieve certificates of surviving candidates (mark; null keeps all) at
 // index to[i] (null: i); CSR order within a row is immaterial (atomic emit order). The
@@ -425,13 +481,50 @@ extern "C" __global__ void hit_compact(V nc,const V* mark,const V* to,const void
 #define COF_PENDING (UINT32_MAX-2)
 #define COF_WIDE_PENDING (UINT32_MAX-3)
 #define COF_ARITH_ERROR (UINT32_MAX-5)
-__device__ inline const V* res_ptr(const V* residuals,V L0,V L1,V i,V& len){V k=i>>1,s=i&1;len=s?L1:L0;return residuals+U(k)*(L0+L1)+(s?L0:0);}
-__device__ inline bool cof_load(const V* residuals,V L0,V L1,V i,U& n){V len;const V* r=res_ptr(residuals,L0,L1,i,len);for(V j=2;j<len;j++)if(r[j])return false;n=r[0];if(len>1)n|=U(r[1])<<32;return true;}
+__device__ inline bool cof_load(const V* residuals,V no,V L0,V L1,V i,U& n,int soa){
+ V k=i>>1,s=i&1,len=s?L1:L0;
+ if(soa){
+  V base=s?L0:0;
+  for(V j=2;j<len;j++)if(residuals[U(base+j)*no+k])return false;
+  n=residuals[U(base)*no+k];
+  if(len>1)n|=U(residuals[U(base+1)*no+k])<<32;
+  return true;
+ }
+ const V* r=residuals+U(k)*(L0+L1)+(s?L0:0);
+ for(V j=2;j<len;j++)if(r[j])return false;
+ n=r[0];if(len>1)n|=U(r[1])<<32;return true;
+}
 __device__ inline void cof_store(Side& s,V i,V stride,V* status,void* factors,int fac32){if(s.status==2){status[i]=UINT32_MAX-1;return;}if(s.status!=1||s.size>stride){status[i]=UINT32_MAX;return;}if(fac32){for(V j=0;j<s.size;j++)if(s.factors[j]>UINT32_MAX){status[i]=COF_ARITH_ERROR;return;}for(V j=0;j<s.size;j++)((V*)factors)[U(i)*stride+j]=V(s.factors[j]);}else{for(V j=0;j<s.size;j++)((U*)factors)[U(i)*stride+j]=s.factors[j];}status[i]=s.size;}
 // Watchdog profile: unresolved work reaches the existing CPU verifier, with
 // unchanged cofactor search options; a GPU work cap must never mean rejection.
 extern "C" __global__ void cof_pending_cpu(V n,V* status){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n&&(status[i]==COF_PENDING||status[i]==COF_WIDE_PENDING))status[i]=UINT32_MAX;}
-extern "C" __global__ void cof_quick(V nc,V L0,V L1,const V* residuals,Options o,V stride,V* status,void* factors,int fac32){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=2*nc)return;U n;if(!cof_load(residuals,L0,L1,i,n)){status[i]=COF_WIDE_PENDING;return;}o=side_options(o,i%2);Side s{};s.rem=n;classify(s,o);if(!s.status){status[i]=COF_PENDING;return;}cof_store(s,i,stride,status,factors,fac32);}
+// Register-only fast classifier matching classify()+cof_store() bit-for-bit without
+// allocating a 544-byte Side struct in local memory (Issue #8 / PERF-08).
+extern "C" __global__ void cof_quick(V nc,V L0,V L1,const V* residuals,Options o,V stride,V* status,void* factors,int fac32,int soa){
+ V tid=blockIdx.x*blockDim.x+threadIdx.x;if(tid>=2*nc)return;
+ V i=soa?(tid>=nc?(tid-nc)*2+1:tid*2):tid;
+ U n;if(!cof_load(residuals,nc,L0,L1,i,n,soa)){status[i]=COF_WIDE_PENDING;return;}
+ if(n==1){status[i]=0;return;}
+ o=side_options(o,i&1);
+ U bound=1;
+ if(o.lp==0){bound=o.k?0:1;}
+ else{for(V j=0;j<o.k;j++){if(bound>UINT64_MAX/o.lp){bound=UINT64_MAX;break;}bound*=o.lp;}}
+ if(o.mfb0&&o.mfb0<64){U cap=(U(1)<<o.mfb0)-1;if(cap<bound)bound=cap;}
+ if(n>bound){status[i]=UINT32_MAX-1;return;}
+ if(prime(n)){
+  if(n>o.lp||o.k==0){status[i]=UINT32_MAX-1;return;}
+  if(stride<1){status[i]=UINT32_MAX;return;}
+  if(fac32){
+   if(n>UINT32_MAX){status[i]=COF_ARITH_ERROR;return;}
+   ((V*)factors)[U(i)*stride]=V(n);
+  }else{
+   ((U*)factors)[U(i)*stride]=n;
+  }
+  status[i]=1;
+  return;
+ }
+ status[i]=COF_PENDING;
+}
 // Collect every pending side whose other side was not rejected by cof_quick.
 // List order is atomic order; each job's result depends only on its own seed.
 extern "C" __global__ void cof_select(V jobs,const V* status,V* list,V* count){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=jobs)return;if(status[i]==COF_PENDING&&status[i^1]!=UINT32_MAX-1)list[atomicAdd(count,1u)]=i;}
@@ -480,8 +573,8 @@ __device__ U coop_ecm(U n,U seed,Options o,const U* powers,V npowers,const U* pr
  return 0;
 }
 // Same factor tree as split_stage, driven block-uniformly from shared memory.
-extern "C" __global__ void cof_coop(const V* list,const V* count,V L0,V L1,const V* residuals,const V* pos,Options o,V stride,V* status,void* factors,int fac32,const U* powers,V npowers,const U* primes2,V nprimes2){
- if(blockIdx.x>=*count)return;V lane=threadIdx.x,i=list[blockIdx.x];U n;cof_load(residuals,L0,L1,i,n);o=side_options(o,i%2);Side s{};s.rem=n;U seed=U(pos[i/2])+31*(i%2)+1;
+extern "C" __global__ void cof_coop(const V* list,const V* count,V no,V L0,V L1,const V* residuals,int soa,const V* pos,Options o,V stride,V* status,void* factors,int fac32,const U* powers,V npowers,const U* primes2,V nprimes2){
+ if(blockIdx.x>=*count)return;V lane=threadIdx.x,i=list[blockIdx.x];U n;cof_load(residuals,no,L0,L1,i,n,soa);o=side_options(o,i%2);Side s{};s.rem=n;U seed=U(pos[i/2])+31*(i%2)+1;
  // cof_select supplies only composites already classified as pending. Subsequent
  // factor-tree primality tests run once per block, not once per Brent walker.
  __shared__ U st[MAXF],ou[MAXF],value;__shared__ V pick;__shared__ int top,cnt,state,kind;
@@ -514,19 +607,21 @@ extern "C" __global__ void cof_keep(V no,const V* status,V* keep,U* stats){
   if(cb)atomicAdd((unsigned long long*)(stats+4),(unsigned long long)cb);
  }
 }
-extern "C" __global__ void cof_compact(V no,V R,V stride,int fac32,const V* keep,const V* off,const V* in_pos,const V* in_res,const V* in_st,const void* in_fac,V* out_pos,V* out_res,V* out_st,void* out_fac){
+extern "C" __global__ void cof_compact(V no,V R,V stride,int fac32,int soa,const V* keep,const V* off,const V* in_pos,const V* in_res,const V* in_st,const void* in_fac,V* out_pos,V* out_res,V* out_st,void* out_fac){
  V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=no||!keep[i])return;
  V k=off[i];out_pos[k]=in_pos[i];
- const V* sr=in_res+U(i)*R;V* dr=out_res+U(k)*R;for(V j=0;j<R;j++)dr[j]=sr[j];
+ V* dr=out_res+U(k)*R;
+ if(soa){for(V j=0;j<R;j++)dr[j]=in_res[U(j)*no+i];}
+ else{const V* sr=in_res+U(i)*R;for(V j=0;j<R;j++)dr[j]=sr[j];}
  out_st[2*k]=in_st[2*i];out_st[2*k+1]=in_st[2*i+1];
  U n=U(2)*stride;
  if(fac32){const V* sf=(const V*)in_fac+U(i)*n;V* df=(V*)out_fac+U(k)*n;for(U j=0;j<n;j++)df[j]=sf[j];}
  else{const U* sf=(const U*)in_fac+U(i)*n;U* df=(U*)out_fac+U(k)*n;for(U j=0;j<n;j++)df[j]=sf[j];}
 }
 extern "C" __global__ void cof_finish(V n,V* status){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n&&status[i]==COF_PENDING)status[i]=UINT32_MAX-1;}
-extern "C" __global__ void wide_cofactor(V nc,V L0,V L1,const V* residuals,const V* pos,Options o,V stride,V* status,void* factors,int fac32,const U* powers,V npowers,const U* primes2,V nprimes2){
+extern "C" __global__ void wide_cofactor(V nc,V L0,V L1,const V* residuals,int soa,const V* pos,Options o,V stride,V* status,void* factors,int fac32,const U* powers,V npowers,const U* primes2,V nprimes2){
  V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=2*nc)return;U n;
- if(!cof_load(residuals,L0,L1,i,n)){status[i]=COF_WIDE_PENDING;return;}
+ if(!cof_load(residuals,nc,L0,L1,i,n,soa)){status[i]=COF_WIDE_PENDING;return;}
  o=side_options(o,i%2);Side s{};s.rem=n;classify(s,o);U seed=U(pos[i/2])+31*(i%2)+1;
  if(!s.status)split_stage_sched(s,o,false,seed,powers,npowers,primes2,nprimes2);if(!s.status)split_stage_sched(s,o,true,seed,powers,npowers,primes2,nprimes2);
  cof_store(s,i,stride,status,factors,fac32);
