@@ -413,17 +413,40 @@ extern "C" __global__ void cof_select_side(V n,V side,const V* status,V* list,V*
 // seeds of the sequential retries.  The final prime factorization is unique, so the
 // relation set does not depend on which walk succeeds first.
 __device__ U coop_brent(U n,U seed,U budget,V* pick,U* value){
- V lane=threadIdx.x;if(!(n&1))return 2;if(n<4)return 0;Mont64 m(n);U sd=seed+2*U(lane),c=m.enc(sd%(n-1)+1),y=m.enc(sd%(n-3)+2),x=y,ys=y,q=m.one,g=1,r=1,used=0;bool dead=false;
+ V lane=threadIdx.x;if(!(n&1))return 2;if(!budget||n<4)return 0;Mont64 m(n);U sd=seed+2*U(lane),c=m.enc(sd%(n-1)+1),y=m.enc(sd%(n-3)+2),x=y,ys=y,q=m.one,g=1,r=1,used=0;bool dead=false;
  while(true){x=y;for(U i=0;i<r;i++)y=add(m.prod(y,y),c,n);used+=r;bool any=false;
   for(U k=0;k<r;){ys=y;U lim=r-k<64?r-k:64;for(U i=0;i<lim;i++){y=add(m.prod(y,y),c,n);q=m.prod(q,x>y?x-y:y-x);}g=dead?1:gcd(q,n);k+=lim;if(__syncthreads_or(g!=1)){any=true;break;}}
   used+=r;r*=2;
   if(any){U d=0;if(g==n){for(V i=0;i<=64;i++){ys=add(m.prod(ys,ys),c,n);g=gcd(x>ys?x-ys:ys-x,n);if(g!=1)break;}}if(g>1&&g<n)d=g;else if(g!=1)dead=true;
    if(lane==0)*pick=UINT32_MAX;__syncthreads();if(d)atomicMin(pick,lane);__syncthreads();V w=*pick;if(w!=UINT32_MAX){if(lane==w)*value=d;__syncthreads();U f=*value;__syncthreads();return f;}}
   if(__syncthreads_and(dead)||used>budget)return 0;}}
-// Parallel ECM fallback: thread j runs curve j (threads below o.curves reproduce the
-// sequential curves).  Every thread must call; the result is block-uniform.
-__device__ U coop_ecm(U n,U seed,Options o,const U* powers,V npowers,const U* primes2,V nprimes2,V* pick,U* value){V lane=threadIdx.x;U d=powers?ecm_sched(n,6+seed%100000+17*U(lane),powers,npowers,primes2,nprimes2):ecm(n,6+seed%100000+17*U(lane),o.ecm_b1,o.ecm_b2);if(d<=1||d>=n||n%d)d=0;
- if(lane==0)*pick=UINT32_MAX;__syncthreads();if(d)atomicMin(pick,lane);__syncthreads();V w=*pick;if(w!=UINT32_MAX&&lane==w)*value=d;__syncthreads();U f=w==UINT32_MAX?0:*value;__syncthreads();return f;}
+// Parallel ECM fallback: threads cover curves [0, o.curves) in block-sized waves,
+// independent of blockDim.x, with block-wide early exit on the first wave that finds
+// a factor (lowest curve index wins). Every thread must call; result is block-uniform.
+__device__ U coop_ecm(U n,U seed,Options o,const U* powers,V npowers,const U* primes2,V nprimes2,V* pick,U* value){
+ if(!o.curves)return 0;
+ V lane=threadIdx.x,width=blockDim.x,waves=(o.curves-1)/width+1;
+ for(V wave=0;wave<waves;++wave){
+  U ju=U(wave)*width+lane;V j=V(ju);U d=0;
+  if(ju<o.curves){
+   d=ecm_sched(n,6+seed%100000+17*ju,powers,npowers,primes2,nprimes2);
+   if(d<=1||d>=n||n%d)d=0;
+  }
+  if(__syncthreads_or(d!=0)){
+   if(lane==0)*pick=UINT32_MAX;
+   __syncthreads();
+   if(d)atomicMin(pick,j);
+   __syncthreads();
+   V w=*pick;
+   if(w!=UINT32_MAX&&ju==U(w))*value=d;
+   __syncthreads();
+   U f=*value;
+   __syncthreads();
+   return f;
+  }
+ }
+ return 0;
+}
 // Same factor tree as split_stage, driven block-uniformly from shared memory.
 extern "C" __global__ void cof_coop(const V* list,const V* count,V L0,V L1,const V* residuals,const V* pos,Options o,V stride,V* status,void* factors,int fac32,const U* powers,V npowers,const U* primes2,V nprimes2){
  if(blockIdx.x>=*count)return;V lane=threadIdx.x,i=list[blockIdx.x];U n;cof_load(residuals,L0,L1,i,n);o=side_options(o,i%2);Side s{};s.rem=n;U seed=U(pos[i/2])+31*(i%2)+1;

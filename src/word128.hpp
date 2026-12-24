@@ -101,17 +101,102 @@ HD inline bool wprime128(const WMont128& m){
  return true;
 }
 struct WXZ { W128 x,z; };
+// Compact cheap -> full cofactorization carry-over state for 65..128-bit sides (Issue #5).
+constexpr int WIDE_CARRY_MAX=8;
+struct WideCarry { W128 stack[WIDE_CARRY_MAX]; U output[WIDE_CARRY_MAX]; V top,nf,curve_skip,flags; };
+static_assert(sizeof(WideCarry)==208,"WideCarry ABI");
 HD inline WXZ wdbl128(WXZ p,W128 a,const WMont128& m){W128 u=m.plus(p.x,p.z),v=m.minus(p.x,p.z);u=m.prod(u,u);v=m.prod(v,v);W128 d=m.minus(u,v);return {m.prod(u,v),m.prod(d,m.plus(v,m.prod(a,d)))};}
 HD inline WXZ wadd128(WXZ p,WXZ q,WXZ d,const WMont128& m){W128 a=m.prod(m.plus(p.x,p.z),m.minus(q.x,q.z)),b=m.prod(m.minus(p.x,p.z),m.plus(q.x,q.z)),s=m.plus(a,b),t=m.minus(a,b);return {m.prod(d.z,m.prod(s,s)),m.prod(d.x,m.prod(t,t))};}
-HD inline WXZ wladder128(WXZ p,U k,W128 a,const WMont128& m){WXZ x=p,y=wdbl128(p,a,m);int bit=63;while(bit>0&&!(k&(U(1)<<bit)))--bit;for(--bit;bit>=0;--bit){WXZ z=wadd128(x,y,p,m);if(k&(U(1)<<bit)){x=z;y=wdbl128(y,a,m);}else{y=z;x=wdbl128(x,a,m);}}return x;}
+HD inline WXZ wladder128(WXZ p,U k,W128 a,const WMont128& m){if(k==1)return p;if(!k)return {m.one,W128()};WXZ x=p,y=wdbl128(p,a,m);int bit=63;while(bit>0&&!(k&(U(1)<<bit)))--bit;for(--bit;bit>=0;--bit){WXZ z=wadd128(x,y,p,m);if(k&(U(1)<<bit)){x=z;y=wdbl128(y,a,m);}else{y=z;x=wdbl128(x,a,m);}}return x;}
+HD inline void wladder128_pair(WXZ p,U k,W128 a,const WMont128& m,WXZ& x,WXZ& y){x=p;y=wdbl128(p,a,m);int bit=63;while(bit>0&&!(k&(U(1)<<bit)))--bit;for(--bit;bit>=0;--bit){WXZ z=wadd128(x,y,p,m);if(k&(U(1)<<bit)){x=z;y=wdbl128(y,a,m);}else{y=z;x=wdbl128(x,a,m);}}}
+// Out-of-line on device so B2==0 hot paths avoid register pressure from BSGS baby steps.
+#ifdef GNFS_DEVICE
+__device__ __noinline__
+#else
+inline
+#endif
+W128 wecm128_stage2_bsgs(const WMont128& m,WXZ p,W128 a,const U* primes2,V nprimes2){
+ W128 g;
+ V idx0=0;
+ while(idx0<nprimes2&&primes2[idx0]<=29){
+  WXZ x=wladder128(p,primes2[idx0],a,m);g=wgcd128(x.z,m.n);if(g>W128(1)&&g<m.n)return g;
+  ++idx0;
+ }
+ if(idx0>=nprimes2)return {};
+ WXZ B[8];
+ WXZ p2=wdbl128(p,a,m),p3=wadd128(p2,p,p,m),p4=wdbl128(p2,a,m),p5=wadd128(p3,p2,p,m),p6=wdbl128(p3,a,m);
+ B[0]=p;
+ B[1]=wadd128(p4,p3,p,m);      // 7P
+ B[2]=wadd128(p6,p5,p,m);      // 11P
+ B[3]=wadd128(B[1],p6,p,m);    // 13P
+ B[4]=wadd128(B[2],p6,p5,m);   // 17P
+ B[5]=wadd128(B[3],p6,B[1],m); // 19P
+ B[6]=wadd128(B[4],p6,B[2],m); // 23P
+ B[7]=wadd128(B[6],p6,B[4],m); // 29P
+ WXZ p10=wdbl128(p5,a,m),p15=wadd128(p10,p5,p5,m),p30=wdbl128(p15,a,m),S=wdbl128(p30,a,m);
+ W128 init_acc=S.z;for(int k=1;k<8;k++)init_acc=m.prod(init_acc,B[k].z);
+ g=wgcd128(init_acc,m.n);
+ if(g>W128(1)){
+  if(g<m.n)return g;
+  g=wgcd128(S.z,m.n);if(g>W128(1)&&g<m.n)return g;
+  for(int k=1;k<8;k++){g=wgcd128(B[k].z,m.n);if(g>W128(1)&&g<m.n)return g;}
+ }
+ U cur_j=0;W128 acc=m.one;WXZ G{},G_prev{};V batch_start=idx0,batch_cnt=0;
+ for(V j=idx0;j<nprimes2;j++){
+  U q=primes2[j],tj=(q+29)/60,r=q>=60*tj?q-60*tj:60*tj-q;int bi=bsgs_idx(r);
+  if(bi<0){
+   WXZ x=wladder128(p,q,a,m);g=wgcd128(x.z,m.n);if(g>W128(1)&&g<m.n)return g;
+  }else{
+   if(cur_j==0||tj<cur_j){
+    if(tj==1){G=S;G_prev={m.one,W128()};}else wladder128_pair(S,tj-1,a,m,G_prev,G);
+    cur_j=tj;acc=m.prod(acc,G.z);
+   }else while(cur_j<tj){
+    if(cur_j==1){G_prev=G;G=wdbl128(S,a,m);cur_j=2;}
+    else{WXZ Gn=wadd128(G,S,G_prev,m);G_prev=G;G=Gn;++cur_j;}
+    acc=m.prod(acc,G.z);
+   }
+   W128 diff=m.minus(m.prod(G.x,B[bi].z),m.prod(G.z,B[bi].x));
+   acc=m.prod(acc,diff);
+   ++batch_cnt;
+  }
+  if(batch_cnt==0)batch_start=j+1;
+  if(batch_cnt==64||(j+1==nprimes2&&batch_cnt>0)){
+   g=wgcd128(acc,m.n);
+   if(g>W128(1)){
+    if(g<m.n)return g;
+    for(V k=batch_start;k<=j;k++){
+     WXZ x=wladder128(p,primes2[k],a,m);g=wgcd128(x.z,m.n);if(g>W128(1)&&g<m.n)return g;
+    }
+    U rj=0;WXZ rG{},rG_prev{};
+    for(V k=batch_start;k<=j;k++){
+     U qk=primes2[k],rtj=(qk+29)/60,rr=qk>=60*rtj?qk-60*rtj:60*rtj-qk;int rbi=bsgs_idx(rr);if(rbi<0)continue;
+     if(rj==0||rtj<rj){
+      if(rtj==1){rG=S;rG_prev={m.one,W128()};}else wladder128_pair(S,rtj-1,a,m,rG_prev,rG);
+      rj=rtj;g=wgcd128(rG.z,m.n);if(g>W128(1)&&g<m.n)return g;
+     }else while(rj<rtj){
+      if(rj==1){rG_prev=rG;rG=wdbl128(S,a,m);rj=2;}
+      else{WXZ rGn=wadd128(rG,S,rG_prev,m);rG_prev=rG;rG=rGn;++rj;}
+      g=wgcd128(rG.z,m.n);if(g>W128(1)&&g<m.n)return g;
+     }
+     g=wgcd128(B[rbi].z,m.n);if(g>W128(1)&&g<m.n)return g;
+     W128 rdiff=m.minus(m.prod(rG.x,B[rbi].z),m.prod(rG.z,B[rbi].x));
+     g=wgcd128(rdiff,m.n);if(g>W128(1)&&g<m.n)return g;
+    }
+   }
+   acc=m.one;batch_cnt=0;batch_start=j+1;
+  }
+ }
+ return {};
+}
 HD inline W128 wecm128(const WMont128& m,U sigma,const U* powers,V npowers,const U* primes2,V nprimes2){
  W128 s=m.enc(sigma),u=m.minus(m.prod(s,s),m.enc(5)),v=m.prod(m.enc(4),s);
  WXZ p{m.prod(m.prod(u,u),u),m.prod(m.prod(v,v),v)};
  W128 t=m.minus(v,u),num=m.prod(m.prod(m.prod(t,t),t),m.plus(m.prod(m.enc(3),u),v)),den=m.prod(m.enc(16),m.prod(p.x,v)),g;
  W128 inverse=winv128(m.dec(den),m.n,g);if(g>W128(1))return g<m.n?g:W128();
- W128 a=m.prod(num,m.enc(inverse));for(V j=0;j<npowers;j++)p=wladder128(p,powers[j],a,m);
+ W128 a=m.prod(num,m.enc(inverse));
+ if(powers)for(V j=0;j<npowers;j++)p=wladder128(p,powers[j],a,m);
  g=wgcd128(p.z,m.n);if(g>W128(1))return g<m.n?g:W128();
- for(V j=0;j<nprimes2;j++){WXZ x=wladder128(p,primes2[j],a,m);g=wgcd128(x.z,m.n);if(g>W128(1)&&g<m.n)return g;}
+ if(primes2&&nprimes2)return wecm128_stage2_bsgs(m,p,a,primes2,nprimes2);
  return {};
 }
 HD inline U wbudget128(W128 n,Options o){unsigned needed=1;W128 capacity(o.lp);while(capacity<n){bool overflow;capacity=wmul128_small(capacity,o.lp,overflow);++needed;if(needed>o.k)return 0;if(overflow)break;}

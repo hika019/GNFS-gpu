@@ -77,5 +77,124 @@ int main(){
   Tile bigu{I(1)<<62,1,0,1,-32,1,64,32};
   assert(lattice_contains_point(bigu,(I(1)<<62)+3,3,64,32,1));
   assert(!lattice_contains_point(bigu,(I(1)<<62)+3,33,64,32,1));}
+ // Issue #5 (PERF-05): Stage-2 BSGS (D=60) + batched product GCD + localization fallback (64-bit & 128-bit).
+ {
+  auto make_sched=[](V b1,V b2){
+   std::pair<std::vector<U>,std::vector<U>> sc;
+   for(U p=2;p<=std::max(b1,b2);p++)if(prime(p)){
+    if(p<=b1){U k=p;while(k<=b1/p)k*=p;sc.first.push_back(k);}
+    else if(p<=b2)sc.second.push_back(p);
+   }
+   return sc;
+  };
+  // 1) 64-bit Stage-2 BSGS with primes <= 29 and > 29, plus ecm() == ecm_sched() equivalence.
+  for(auto [b1,b2]:std::vector<std::pair<V,V>>{{5,50},{50,500},{100,2000}}){
+   auto [p1,p2]=make_sched(b1,b2);
+   for(U n:{91ULL,8051ULL,10403ULL,1000003ULL*1000033ULL}){
+    for(U sigma:{6ULL,23ULL,40ULL}){
+     U ref=ecm(n,sigma,b1,b2);
+     U got=ecm_sched(n,sigma,p1.empty()?nullptr:p1.data(),V(p1.size()),p2.empty()?nullptr:p2.data(),V(p2.size()));
+     assert(got==ref);
+     if(got)assert(got>1&&got<n&&n%got==0);
+    }
+   }
+  }
+  // Verify Stage 2 actually finds factors missed by Stage 1 at both (50,500) and (100,2000).
+  for(auto [b1,b2]:std::vector<std::pair<V,V>>{{50,500},{100,2000}}){
+   auto [p1,p2]=make_sched(b1,b2);
+   bool found=false;
+   for(U a=10007;a<12000&&!found;a+=2){
+    if(!prime(a))continue;
+    U n=a*1000003ULL;
+    for(U sigma=6;sigma<40&&!found;sigma++){
+     if(ecm_sched(n,sigma,p1.data(),V(p1.size()),nullptr,0)!=0)continue;
+     U d=ecm_sched(n,sigma,p1.data(),V(p1.size()),p2.data(),V(p2.size()));
+     if(d>1&&d<n){assert(n%d==0);found=true;}
+    }
+   }
+   assert(found);
+  }
+  // 2) 64-bit batch-GCD g == n localization fallback: two distinct primes both hit in the SAME <64-prime batch.
+  {
+   auto [p1,p2]=make_sched(50,300); // 47 primes in (50,300] -> single batch of <64 primes
+   assert(p2.size()>0&&p2.size()<64);
+   U qa=0,qb=0,qsig=0;
+   for(U sigma=6;sigma<60&&!qb;sigma++){
+    qa=qb=0;
+    for(U p=1009;p<5000&&!qb;p+=2){
+     if(!prime(p))continue;
+     U test_n=p*1000000007ULL;
+     if(ecm_sched(test_n,sigma,p1.data(),V(p1.size()),nullptr,0)!=0)continue;
+     U d=ecm_sched(test_n,sigma,p1.data(),V(p1.size()),p2.data(),V(p2.size()));
+     if(d==p){
+      if(!qa)qa=p;
+      else if(p!=qa){
+       // Verify distinct Stage-2 primes split qa*p via localization fallback.
+       U f=ecm_sched(qa*p,sigma,p1.data(),V(p1.size()),p2.data(),V(p2.size()));
+       if(f==qa||f==p){qb=p;qsig=sigma;}
+      }
+     }
+    }
+   }
+   assert(qa&&qb&&qsig);
+   U d=ecm_sched(qa*qb,qsig,p1.data(),V(p1.size()),p2.data(),V(p2.size()));
+   assert(d==qa||d==qb);
+  }
+  // 3) 128-bit wecm128 Stage-2 BSGS (B1=100, B2=1000) on 70..110-bit composites.
+  {
+   auto [p1,p2]=make_sched(100,1000);
+   auto make_w128=[](boost::multiprecision::cpp_int v){
+    return W128((v&((boost::multiprecision::cpp_int(1)<<64)-1)).convert_to<U>(),(v>>64).convert_to<U>());
+   };
+   // Use 55-bit, 75-bit, and 95-bit cofactors with ~16-bit primes -> 71-bit, 91-bit, and 111-bit composites.
+   std::vector<boost::multiprecision::cpp_int> big_primes{
+    (boost::multiprecision::cpp_int(1)<<55)+21,
+    (boost::multiprecision::cpp_int(1)<<75)+31,
+    (boost::multiprecision::cpp_int(1)<<95)+73
+   };
+   for(auto& bp:big_primes){
+    while(!wprime128(WMont128(make_w128(bp))))bp+=2;
+    bool found=false;
+    for(U sp=65537;sp<70000&&!found;sp+=2){
+     if(!prime(sp))continue;
+     W128 nw=make_w128(bp*sp);
+     assert(nw.hi!=0);
+     WMont128 m(nw);
+     for(U sigma=6;sigma<40&&!found;sigma++){
+      if(wecm128(m,sigma,p1.data(),V(p1.size()),nullptr,0)!=W128())continue;
+      W128 d=wecm128(m,sigma,p1.data(),V(p1.size()),p2.data(),V(p2.size()));
+      if(d>W128(1)&&d<nw){
+       W128 rem;wdiv128(nw,d,rem);assert(rem==W128());
+       found=true;
+      }
+     }
+    }
+    assert(found);
+   }
+   // 4) 128-bit wecm128 batch-GCD g == n localization fallback (single <64-prime batch (100,450]).
+   auto [p1b,p2b]=make_sched(100,450);
+   assert(p2b.size()>0&&p2b.size()<64);
+   U wa=0,wb=0,wsig=0;
+   for(U sigma=6;sigma<60&&!wb;sigma++){
+    wa=wb=0;
+    for(U p=2003;p<8000&&!wb;p+=2){
+     if(!prime(p))continue;
+     WMont128 mt(W128(p*1000000007ULL));
+     if(wecm128(mt,sigma,p1b.data(),V(p1b.size()),nullptr,0)!=W128())continue;
+     W128 d=wecm128(mt,sigma,p1b.data(),V(p1b.size()),p2b.data(),V(p2b.size()));
+     if(d==W128(p)){
+      if(!wa)wa=p;
+      else if(p!=wa){
+       W128 f=wecm128(WMont128(W128(wa*p)),sigma,p1b.data(),V(p1b.size()),p2b.data(),V(p2b.size()));
+       if(f==W128(wa)||f==W128(p)){wb=p;wsig=sigma;}
+      }
+     }
+    }
+   }
+   assert(wa&&wb&&wsig);
+   W128 fd=wecm128(WMont128(W128(wa*wb)),wsig,p1b.data(),V(p1b.size()),p2b.data(),V(p2b.size()));
+   assert(fd==W128(wa)||fd==W128(wb));
+  }
+ }
  std::cout<<"unit tests OK\n";
 }

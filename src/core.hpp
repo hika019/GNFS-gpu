@@ -141,10 +141,104 @@ HD inline XZ ladder(XZ p,U k,U a24,U n){if(k==1)return p;XZ a=p,b=dbl(p,a24,n);i
 HD inline XZ mdbl(XZ p,U a24,const Mont64& m){U n=m.n,u=add(p.x,p.z,n),v=sub(p.x,p.z,n);u=m.prod(u,u);v=m.prod(v,v);U d=sub(u,v,n);return {m.prod(u,v),m.prod(d,add(v,m.prod(a24,d),n))};}
 HD inline XZ madden(XZ p,XZ q,XZ d,const Mont64& m){U n=m.n,a=m.prod(add(p.x,p.z,n),sub(q.x,q.z,n)),b=m.prod(sub(p.x,p.z,n),add(q.x,q.z,n)),s=add(a,b,n),t=sub(a,b,n);return {m.prod(d.z,m.prod(s,s)),m.prod(d.x,m.prod(t,t))};}
 HD inline XZ mladder(XZ p,U k,U a24,const Mont64& m){if(k==1)return p;if(!k)return {m.one,0};XZ a=p,b=mdbl(p,a24,m);int bit=63;while(bit>0&&!(k&(U(1)<<bit)))--bit;for(--bit;bit>=0;--bit){XZ c=madden(a,b,p,m);if(k&(U(1)<<bit)){a=c;b=mdbl(b,a24,m);}else{b=c;a=mdbl(a,a24,m);}}return a;}
-// Stage 2 uses a direct prime continuation from the stage-1 point. Correct but
-// not the high-performance product-tree/BSGS stage 2 of GMP-ECM.
-HD inline U ecm(U n,U sigma,V B,V B2=0){if(!(n&1))return 2;Mont64 m(n);U s=m.enc(sigma),u=sub(m.prod(s,s),m.enc(5),n),v=m.prod(m.enc(4),s);XZ p{m.prod(m.prod(u,u),u),m.prod(m.prod(v,v),v)};U t=sub(v,u,n),num=m.prod(m.prod(m.prod(t,t),t),add(m.prod(m.enc(3),u),v,n)),den=m.prod(m.enc(16),m.prod(p.x,v)),g;U di=inv(m.dec(den),n,g);if(g>1)return g<n?g:0;U a24=m.prod(num,m.enc(di));for(U q=2;q<=B;q++)if(prime(q)){U power=q;while(power<=B/q)power*=q;p=mladder(p,power,a24,m);g=gcd(p.z,n);if(g>1)return g<n?g:0;}for(U q=U(B)+1;q<=B2;q++)if(prime(q)){XZ x=mladder(p,q,a24,m);g=gcd(x.z,n);if(g>1&&g<n)return g;}return 0;}
+HD inline void mladder_pair(XZ p,U k,U a24,const Mont64& m,XZ& a,XZ& b){a=p;b=mdbl(p,a24,m);int bit=63;while(bit>0&&!(k&(U(1)<<bit)))--bit;for(--bit;bit>=0;--bit){XZ c=madden(a,b,p,m);if(k&(U(1)<<bit)){a=c;b=mdbl(b,a24,m);}else{b=c;a=mdbl(a,a24,m);}}}
+// Map half-residue r in {1,7,11,13,17,19,23,29} (coprime to D=60) to baby-step slot 0..7.
+HD inline int bsgs_idx(U r){switch(V(r)){case 1:return 0;case 7:return 1;case 11:return 2;case 13:return 3;case 17:return 4;case 19:return 5;case 23:return 6;case 29:return 7;default:return -1;}}
+struct EcmPrimeArray{const U* p;V n,i;HD V mark()const{return i;}HD bool next(U& q){if(i>=n)return false;q=p[i++];return true;}HD EcmPrimeArray slice(V s,V e)const{return {p,e,s};}};
+struct EcmPrimeScan{U cur,hi;HD U mark()const{return cur;}HD bool next(U& q){while(cur<=hi){U x=cur++;if(prime(x)){q=x;return true;}}return false;}HD EcmPrimeScan slice(U s,U e)const{return {s,e>0?e-1:0};}};
+// Stage-2 BSGS (wheel D=60) with batched product GCD (64 primes/GCD) and localization fallback.
+template<class PrimeSrc>
+HD inline U ecm_stage2_bsgs64(U n,XZ p,U a24,const Mont64& m,PrimeSrc src){
+ U q=0;auto q_mark=src.mark();bool have_q=false;
+ while(true){
+  q_mark=src.mark();
+  if(!src.next(q))return 0;
+  if(q>29){have_q=true;break;}
+  XZ x=mladder(p,q,a24,m);U g=gcd(x.z,n);if(g>1&&g<n)return g;
+ }
+ if(!have_q)return 0;
+ // Build the 8 baby steps B[0..7] = [r]P for r in {1,7,11,13,17,19,23,29} and S = [60]P.
+ XZ B[8];
+ XZ p2=mdbl(p,a24,m),p3=madden(p2,p,p,m),p4=mdbl(p2,a24,m),p5=madden(p3,p2,p,m),p6=mdbl(p3,a24,m);
+ B[0]=p;
+ B[1]=madden(p4,p3,p,m);      // 7P
+ B[2]=madden(p6,p5,p,m);      // 11P
+ B[3]=madden(B[1],p6,p,m);    // 13P
+ B[4]=madden(B[2],p6,p5,m);   // 17P
+ B[5]=madden(B[3],p6,B[1],m); // 19P
+ B[6]=madden(B[4],p6,B[2],m); // 23P
+ B[7]=madden(B[6],p6,B[4],m); // 29P
+ XZ p10=mdbl(p5,a24,m),p15=madden(p10,p5,p5,m),p30=mdbl(p15,a24,m),S=mdbl(p30,a24,m);
+ U init_acc=S.z;for(int k=1;k<8;k++)init_acc=m.prod(init_acc,B[k].z);
+ U g=gcd(init_acc,n);
+ if(g>1){
+  if(g<n)return g;
+  g=gcd(S.z,n);if(g>1&&g<n)return g;
+  for(int k=1;k<8;k++){g=gcd(B[k].z,n);if(g>1&&g<n)return g;}
+ }
+ auto batch_start=q_mark;
+ U cur_j=0,acc=m.one;XZ G{},G_prev{};V batch_cnt=0;
+ while(true){
+  U tj=(q+29)/60,r=q>=60*tj?q-60*tj:60*tj-q;int idx=bsgs_idx(r);
+  if(idx<0){
+   XZ x=mladder(p,q,a24,m);g=gcd(x.z,n);if(g>1&&g<n)return g;
+  }else{
+   if(cur_j==0||tj<cur_j){
+    if(tj==1){G=S;G_prev={m.one,0};}else mladder_pair(S,tj-1,a24,m,G_prev,G);
+    cur_j=tj;acc=m.prod(acc,G.z);
+   }else while(cur_j<tj){
+    if(cur_j==1){G_prev=G;G=mdbl(S,a24,m);cur_j=2;}
+    else{XZ Gn=madden(G,S,G_prev,m);G_prev=G;G=Gn;++cur_j;}
+    acc=m.prod(acc,G.z);
+   }
+   U diff=sub(m.prod(G.x,B[idx].z),m.prod(G.z,B[idx].x),n);
+   acc=m.prod(acc,diff);
+   ++batch_cnt;
+  }
+  auto next_mark=src.mark();
+  bool more=src.next(q);
+  if(batch_cnt==0)batch_start=next_mark;
+  if(batch_cnt==64||(!more&&batch_cnt>0)){
+   g=gcd(acc,n);
+   if(g>1){
+    if(g<n)return g;
+    // Localization fallback when g == n: check individual primes via ladder, then replay BSGS steps/diffs.
+    PrimeSrc rep=src.slice(batch_start,next_mark);U qk=0;
+    while(rep.next(qk)){XZ x=mladder(p,qk,a24,m);g=gcd(x.z,n);if(g>1&&g<n)return g;}
+    PrimeSrc rep2=src.slice(batch_start,next_mark);U rj=0;XZ rG{},rG_prev{};
+    while(rep2.next(qk)){
+     U rtj=(qk+29)/60,rr=qk>=60*rtj?qk-60*rtj:60*rtj-qk;int ridx=bsgs_idx(rr);if(ridx<0)continue;
+     if(rj==0||rtj<rj){
+      if(rtj==1){rG=S;rG_prev={m.one,0};}else mladder_pair(S,rtj-1,a24,m,rG_prev,rG);
+      rj=rtj;g=gcd(rG.z,n);if(g>1&&g<n)return g;
+     }else while(rj<rtj){
+      if(rj==1){rG_prev=rG;rG=mdbl(S,a24,m);rj=2;}
+      else{XZ rGn=madden(rG,S,rG_prev,m);rG_prev=rG;rG=rGn;++rj;}
+      g=gcd(rG.z,n);if(g>1&&g<n)return g;
+     }
+     g=gcd(B[ridx].z,n);if(g>1&&g<n)return g;
+     U rdiff=sub(m.prod(rG.x,B[ridx].z),m.prod(rG.z,B[ridx].x),n);
+     g=gcd(rdiff,n);if(g>1&&g<n)return g;
+    }
+   }
+   acc=m.one;batch_cnt=0;batch_start=next_mark;
+  }
+  if(!more)break;
+ }
+ return 0;
+}
+// Stage 2 uses D=60 BSGS with batched product GCD and localization fallback.
+HD inline U ecm(U n,U sigma,V B,V B2=0){if(!(n&1))return 2;Mont64 m(n);U s=m.enc(sigma),u=sub(m.prod(s,s),m.enc(5),n),v=m.prod(m.enc(4),s);XZ p{m.prod(m.prod(u,u),u),m.prod(m.prod(v,v),v)};U t=sub(v,u,n),num=m.prod(m.prod(m.prod(t,t),t),add(m.prod(m.enc(3),u),v,n)),den=m.prod(m.enc(16),m.prod(p.x,v)),g;U di=inv(m.dec(den),n,g);if(g>1)return g<n?g:0;U a24=m.prod(num,m.enc(di));for(U q=2;q<=B;q++)if(prime(q)){U power=q;while(power<=B/q)power*=q;p=mladder(p,power,a24,m);g=gcd(p.z,n);if(g>1)return g<n?g:0;}if(B2>B)return ecm_stage2_bsgs64(n,p,a24,m,EcmPrimeScan{U(B)+1,U(B2)});return 0;}
 // Precomputed-schedule 64-bit ECM (Issue #5 / PERF-05): eliminates per-curve prime(q) scans.
+// Keep Stage-2 BSGS out-of-line on device so B2==0 hot paths retain low register pressure and fast NVRTC compiles.
+#ifdef GNFS_DEVICE
+__device__ __noinline__
+#else
+inline
+#endif
+U ecm_stage2_bsgs64_arr(U n,XZ p,U a24,const Mont64& m,const U* primes2,V nprimes2){
+ return ecm_stage2_bsgs64(n,p,a24,m,EcmPrimeArray{primes2,nprimes2,0});
+}
 HD inline U ecm_sched(U n,U sigma,const U* powers,V npowers,const U* primes2,V nprimes2){
  if(!(n&1))return 2;
  Mont64 m(n);U s=m.enc(sigma),u=sub(m.prod(s,s),m.enc(5),n),v=m.prod(m.enc(4),s);
@@ -152,12 +246,12 @@ HD inline U ecm_sched(U n,U sigma,const U* powers,V npowers,const U* primes2,V n
  U t=sub(v,u,n),num=m.prod(m.prod(m.prod(t,t),t),add(m.prod(m.enc(3),u),v,n)),den=m.prod(m.enc(16),m.prod(p.x,v)),g;
  U di=inv(m.dec(den),n,g);if(g>1)return g<n?g:0;
  U a24=m.prod(num,m.enc(di));
- for(V j=0;j<npowers;j++){p=mladder(p,powers[j],a24,m);g=gcd(p.z,n);if(g>1)return g<n?g:0;}
- for(V j=0;j<nprimes2;j++){XZ x=mladder(p,primes2[j],a24,m);g=gcd(x.z,n);if(g>1&&g<n)return g;}
+ if(powers)for(V j=0;j<npowers;j++){p=mladder(p,powers[j],a24,m);g=gcd(p.z,n);if(g>1)return g<n?g:0;}
+ if(primes2&&nprimes2)return ecm_stage2_bsgs64_arr(n,p,a24,m,primes2,nprimes2);
  return 0;
 }
 HD inline void split_stage(Side &s,Options o,bool use_ecm,U seed){if(s.status)return;U stack[MAXF],out[MAXF];int top=1,count=0;stack[0]=s.rem;while(top){U n=stack[--top];if(n==1)continue;if(prime(n)){if(n>o.lp||s.size-s.small+count>=o.k){s.status=2;return;}out[count++]=n;continue;}U d=0;for(V j=0;j<(use_ecm?o.curves:4)&&!d;j++)d=use_ecm?ecm(n,6+seed%100000+17*j,o.ecm_b1,o.ecm_b2):brent(n,seed+2*j,o.rho);if(d<=1||d>=n||n%d){if(use_ecm)s.status=3;return;}if(top+2>MAXF){s.status=3;return;}stack[top++]=d;stack[top++]=n/d;}for(int i=0;i<count;i++)if(!append(s,out[i],o))return;s.status=1;}
-HD inline void split_stage_sched(Side &s,Options o,bool use_ecm,U seed,const U* powers,V npowers,const U* primes2,V nprimes2){if(s.status)return;U stack[MAXF],out[MAXF];int top=1,count=0;stack[0]=s.rem;while(top){U n=stack[--top];if(n==1)continue;if(prime(n)){if(n>o.lp||s.size-s.small+count>=o.k){s.status=2;return;}out[count++]=n;continue;}U d=0;for(V j=0;j<(use_ecm?o.curves:4)&&!d;j++)d=use_ecm?(powers?ecm_sched(n,6+seed%100000+17*j,powers,npowers,primes2,nprimes2):ecm(n,6+seed%100000+17*j,o.ecm_b1,o.ecm_b2)):brent(n,seed+2*j,o.rho);if(d<=1||d>=n||n%d){if(use_ecm)s.status=3;return;}if(top+2>MAXF){s.status=3;return;}stack[top++]=d;stack[top++]=n/d;}for(int i=0;i<count;i++)if(!append(s,out[i],o))return;s.status=1;}
+HD inline void split_stage_sched(Side &s,Options o,bool use_ecm,U seed,const U* powers,V npowers,const U* primes2,V nprimes2){if(s.status)return;U stack[MAXF],out[MAXF];int top=1,count=0;stack[0]=s.rem;while(top){U n=stack[--top];if(n==1)continue;if(prime(n)){if(n>o.lp||s.size-s.small+count>=o.k){s.status=2;return;}out[count++]=n;continue;}U d=0;for(V j=0;j<(use_ecm?o.curves:4)&&!d;j++)d=use_ecm?ecm_sched(n,6+seed%100000+17*j,powers,npowers,primes2,nprimes2):brent(n,seed+2*j,o.rho);if(d<=1||d>=n||n%d){if(use_ecm)s.status=3;return;}if(top+2>MAXF){s.status=3;return;}stack[top++]=d;stack[top++]=n/d;}for(int i=0;i<count;i++)if(!append(s,out[i],o))return;s.status=1;}
 struct Batch {std::vector<Result> results; U candidates=0,points=0,unresolved=0,overflow=0;};
 std::vector<Entry> entries(Poly f,Tile t,int side,V B,V power);
 Batch cpu_batch(Poly f,Tile t,const std::array<std::vector<Entry>,2>& es,Options o);

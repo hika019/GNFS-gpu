@@ -27,6 +27,11 @@ FIELDS = ('B lp k width height power q q_min q_max q_tiles chars slack all '
           'rho curves ecm_b1 ecm_b2 lpb0 lpb1 mfb0 mfb1').split()
 _FACTORS = r'(?:[0-9a-f]+(?:,[0-9a-f]+)*)?'
 _RELATION_LINE = re.compile(r'-?\d+,[1-9]\d*:' + _FACTORS + ':' + _FACTORS)
+TOTAL_PRIME_CACHE_BUDGET = 1_000_000
+SHARD_BATCH_SIZE = 128
+SCAN_INSERT_CHUNK = 4096
+RECHECK_CHUNK_SIZE = 128
+RELATIONS_LIST_CHUNK = 4096
 
 
 def log_message(message, *, file=None):
@@ -308,7 +313,14 @@ def prime32(n):
     return True
 
 
-def checked_shard(path, job, out, primes, verify_relations=True):
+def _worker_prime_cache_limit(workers, total_budget=None):
+    if total_budget is None:
+        total_budget = TOTAL_PRIME_CACHE_BUDGET
+    return max(1, total_budget // max(1, workers))
+
+
+def checked_shard(path, job, out, primes, verify_relations=True,
+                  prime_cache_limit=None):
     """Check framing/format/count; optionally recheck mathematical certificates.
 
     Memory is bounded by one line and a prime cache, independent of raw count.
@@ -317,6 +329,8 @@ def checked_shard(path, job, out, primes, verify_relations=True):
     full Python recheck. Keep the low-level checker's default strict.
     CADO performs global deduplication; raw reports are never called unique.
     """
+    if prime_cache_limit is None:
+        prime_cache_limit = TOTAL_PRIME_CACHE_BUDGET
     count, footer, q = 0, None, None
     digest = hashlib.sha256()
     with path.open('rb') as source:
@@ -361,7 +375,7 @@ def checked_shard(path, job, out, primes, verify_relations=True):
                             if not prime32(p):
                                 raise ValueError(f'{path}:{number}: nonprime factor {p}')
                             # Bound cache memory even for very large jobs.
-                            if len(primes) < 1000000:
+                            if len(primes) < prime_cache_limit:
                                 primes.add(p)
                         product *= p
                     if product != abs(norm):
@@ -381,28 +395,37 @@ def _check_imported(item):
         raise ValueError(f'previously imported shard changed: {path}')
 
 
-def _checked_bundle(batch, job, primes, tmp, verify_relations=True):
+def _checked_bundle(batch, job, primes, tmp, verify_relations=True,
+                    prime_cache_limit=None):
+    if prime_cache_limit is None:
+        prime_cache_limit = TOTAL_PRIME_CACHE_BUDGET
     records, count = {}, 0
     # No temporary filename or timestamp in the gzip header: serial and parallel
     # verification produce identical bundles, independent of completion order.
     with tmp.open('wb') as target, gzip.GzipFile(
             filename='', mode='wb', fileobj=target, compresslevel=1, mtime=0) as out:
         for path in batch:
-            record = checked_shard(path, job, out, primes, verify_relations)
+            record = checked_shard(path, job, out, primes, verify_relations,
+                                   prime_cache_limit=prime_cache_limit)
             records[path.name] = record
             count += record['count']
         out.write(f'# Total {count} reports [0.00s/r, 0.00r/sq]\n'.encode())
     return records, count, tmp
 
 
-def _verification_init(job, verify_relations):
-    global _verification_job, _verification_primes, _verify_relations
-    _verification_job, _verification_primes, _verify_relations = job, set(), verify_relations
+def _verification_init(job, verify_relations, prime_cache_limit=None):
+    global _verification_job, _verification_primes, _verify_relations, _verification_prime_limit
+    _verification_job = job
+    _verification_primes = set()
+    _verify_relations = verify_relations
+    _verification_prime_limit = (TOTAL_PRIME_CACHE_BUDGET if prime_cache_limit is None
+                                 else prime_cache_limit)
 
 
 def _verification_task(task):
     batch, tmp = task
-    return _checked_bundle(batch, _verification_job, _verification_primes, tmp, _verify_relations)
+    return _checked_bundle(batch, _verification_job, _verification_primes, tmp,
+                           _verify_relations, prime_cache_limit=_verification_prime_limit)
 
 
 class ImportInventory:
@@ -412,6 +435,7 @@ class ImportInventory:
         try:
             self.db.execute('PRAGMA journal_mode=WAL')
             self.db.execute('PRAGMA synchronous=FULL')
+            self.db.execute('PRAGMA temp_store=FILE')
             self.db.executescript('''
                 CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS sources (
@@ -454,8 +478,39 @@ class ImportInventory:
             self.db.execute('INSERT INTO bundles(path) VALUES (?)', (bundle,))
             self._insert_sources(records)
 
+    def iter_paths(self, chunk_size=None):
+        if chunk_size is None:
+            chunk_size = RELATIONS_LIST_CHUNK
+        cursor = self.db.execute('SELECT path FROM bundles ORDER BY id')
+        try:
+            while True:
+                rows = cursor.fetchmany(chunk_size)
+                if not rows:
+                    break
+                for (path,) in rows:
+                    yield path
+        finally:
+            cursor.close()
+
     def paths(self):
-        return [r[0] for r in self.db.execute('SELECT path FROM bundles ORDER BY id')]
+        return list(self.iter_paths())
+
+    def write_relations_list(self, dest, chunk_size=None):
+        # Stream bundle paths in bounded chunks and replace atomically so large
+        # jobs keep O(1) memory and interrupted writes never corrupt the list.
+        fd, name = tempfile.mkstemp(prefix=f'.{dest.name}.', suffix='.tmp', dir=dest.parent)
+        tmp = Path(name)
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as out:
+                for path in self.iter_paths(chunk_size=chunk_size):
+                    out.write('/work/' + path + '\n')
+                out.flush()
+            _replace_file(tmp, dest)
+        finally:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     def totals(self):
         count, reports, q = self.db.execute(
@@ -486,6 +541,53 @@ def read_inventory(work):
         db.close()
 
 
+def _parse_shard_tile_index(name):
+    if not (name.startswith('tile-') and name.endswith('.rels')):
+        return None
+    body = name[5:-5]
+    if not (body.isascii() and body.isdigit()):
+        raise ValueError(f'invalid relation shard filename: {name}')
+    return int(body)
+
+
+def _scan_shards_into_temp(db, directory, chunk_size=None):
+    if chunk_size is None:
+        chunk_size = SCAN_INSERT_CHUNK
+    if not directory.exists():
+        return
+    chunk = []
+    try:
+        with db:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    name = entry.name
+                    if not (name.startswith('tile-') and name.endswith('.rels')) or entry.is_dir():
+                        continue
+                    tile_index = _parse_shard_tile_index(name)
+                    chunk.append((tile_index, name))
+                    if len(chunk) >= chunk_size:
+                        db.executemany(
+                            'INSERT INTO temp.scanned(tile_index, name) VALUES (?, ?)',
+                            chunk,
+                        )
+                        chunk.clear()
+            if chunk:
+                db.executemany(
+                    'INSERT INTO temp.scanned(tile_index, name) VALUES (?, ?)',
+                    chunk,
+                )
+                chunk.clear()
+    except sqlite3.IntegrityError as error:
+        raise ValueError('duplicate tile index in relation directory') from error
+
+
+def _build_scanned_index(db):
+    try:
+        db.execute('CREATE UNIQUE INDEX temp.scanned_tile ON scanned(tile_index)')
+    except sqlite3.IntegrityError as error:
+        raise ValueError('duplicate tile index in relation directory') from error
+
+
 def prepare(directory, work, job, threads=None, recheck_imported=False, verify_relations=False):
     threads = (os.cpu_count() or 1) if threads is None else threads
     if threads < 1:
@@ -503,70 +605,151 @@ def prepare(directory, work, job, threads=None, recheck_imported=False, verify_r
 
 def _prepare(directory, work, job, threads, recheck_imported, verify_relations,
              inventory, imports, began):
-    # Normal resume needs only names; load source hashes only for explicit audit.
-    previous_names = {r[0] for r in inventory.db.execute('SELECT name FROM sources')}
-    paths = sorted(directory.glob('tile-*.rels'), key=lambda p: int(p.stem.split('-')[1]))
-    if not paths and not previous_names:
-        raise ValueError('no completed relation shards')
-    names = {p.name for p in paths}
-    if recheck_imported and previous_names - names:
-        raise ValueError('previously imported source shards are missing')
-    pending, previous_files = [], []
-    hashes = dict(inventory.db.execute('SELECT name,sha256 FROM sources')) if recheck_imported else {}
-    for path in paths:
-        if path.name in previous_names:
-            # Committed bundles are the input now; original shards are immutable.
-            if recheck_imported:
-                previous_files.append((path, hashes[path.name]))
-        else:
-            pending.append(path)
-    if previous_files:
-        with ThreadPoolExecutor(max_workers=min(threads, len(previous_files))) as pool:
-            # Bound outstanding futures even for jobs with millions of shards.
-            for start in range(0, len(previous_files), 128):
-                list(pool.map(_check_imported, previous_files[start:start + 128]))
+    directory = Path(directory)
+    # Keep all shard discovery, diffing, ordering, and recheck metadata in a
+    # disk-backed SQLite temp table so Python memory stays O(1) in shard count.
+    # Append sequentially first, then build a single unique B-tree via SQLite's
+    # external merge sort to avoid random page-cache thrashing on large directories.
+    inventory.db.execute('PRAGMA main.cache_size = -16384')
+    inventory.db.execute('PRAGMA temp.cache_size = -16384')
+    inventory.db.execute('DROP TABLE IF EXISTS temp.pending_tiles')
+    inventory.db.execute('DROP TABLE IF EXISTS temp.scanned')
+    inventory.db.execute(
+        'CREATE TEMP TABLE scanned (tile_index INTEGER NOT NULL, name TEXT NOT NULL)'
+    )
+    try:
+        _scan_shards_into_temp(inventory.db, directory)
+        _build_scanned_index(inventory.db)
+        has_scanned = bool(
+            inventory.db.execute('SELECT EXISTS(SELECT 1 FROM temp.scanned)').fetchone()[0]
+        )
+        has_sources = bool(
+            inventory.db.execute('SELECT EXISTS(SELECT 1 FROM sources)').fetchone()[0]
+        )
+        if not has_scanned and not has_sources:
+            raise ValueError('no completed relation shards')
 
-    def commit(result):
-        records, count, tmp = result
-        identity = hashlib.sha256(json.dumps(records, sort_keys=True).encode()).hexdigest()
-        bundle = f'imports/{identity}.rels.gz'
-        _replace_file(tmp, work / bundle)
-        (work / (bundle + '.stats.txt')).write_text(
-            f'# Total {count} reports [0.00s/r, 0.00r/sq]\n', encoding='ascii')
-        inventory.commit_bundle(bundle, records)
-        action = 'validated' if verify_relations else 'imported'
-        log_message(f'{action} raw reports={sum(r["count"] for r in records.values())} '
-              f'shards={len(records)}')
+        if recheck_imported:
+            missing = inventory.db.execute(
+                'SELECT 1 FROM sources s LEFT JOIN temp.scanned d '
+                'ON d.tile_index = s.tile_index AND d.name = s.name '
+                'WHERE d.tile_index IS NULL LIMIT 1'
+            ).fetchone()
+            if missing is not None:
+                raise ValueError('previously imported source shards are missing')
+            cursor = inventory.db.execute(
+                'SELECT s.name, s.sha256 FROM sources s '
+                'JOIN temp.scanned d ON d.tile_index = s.tile_index AND d.name = s.name '
+                'ORDER BY s.tile_index'
+            )
+            try:
+                first_chunk = cursor.fetchmany(RECHECK_CHUNK_SIZE)
+                if first_chunk:
+                    with ThreadPoolExecutor(max_workers=threads) as pool:
+                        chunk = first_chunk
+                        while chunk:
+                            items = [(directory / name, expected) for name, expected in chunk]
+                            list(pool.map(_check_imported, items))
+                            chunk = cursor.fetchmany(RECHECK_CHUNK_SIZE)
+            finally:
+                cursor.close()
 
-    batches = [pending[start:start + 128] for start in range(0, len(pending), 128)]
-    workers = min(threads, len(batches))
-    if batches:
-        log_message(f'preparing pending_shards={len(pending)} workers={workers} '
-              f'requested_threads={threads} verification={"full" if verify_relations else "structure"}')
-        # Workers only write isolated staging files. Only the parent commits
-        # complete results and updates the inventory, in source order. On any
-        # error/interruption the pool stops before staging cleanup and unlock.
-        with tempfile.TemporaryDirectory(prefix='.verify-', dir=imports) as staging:
-            tasks = [(batch, Path(staging) / f'bundle-{i}.tmp') for i, batch in enumerate(batches)]
-            if workers == 1:
-                primes = set()
-                for batch, tmp in tasks:
-                    commit(_checked_bundle(batch, job, primes, tmp, verify_relations))
+        def commit(result):
+            records, count, tmp = result
+            identity = hashlib.sha256(json.dumps(records, sort_keys=True).encode()).hexdigest()
+            bundle = f'imports/{identity}.rels.gz'
+            _replace_file(tmp, work / bundle)
+            (work / (bundle + '.stats.txt')).write_text(
+                f'# Total {count} reports [0.00s/r, 0.00r/sq]\n', encoding='ascii')
+            inventory.commit_bundle(bundle, records)
+            action = 'validated' if verify_relations else 'imported'
+            log_message(f'{action} raw reports={sum(r["count"] for r in records.values())} '
+                  f'shards={len(records)}')
+
+        # Materialize pending tiles in a single covering-index anti-join pass
+        # against sources(name) so counting and keyset batching never re-scan
+        # already-imported shards or touch the sources table heap.
+        inventory.db.execute(
+            'CREATE TEMP TABLE pending_tiles (tile_index INTEGER PRIMARY KEY, name TEXT NOT NULL)'
+        )
+        with inventory.db:
+            inventory.db.execute(
+                'INSERT INTO temp.pending_tiles(tile_index, name) '
+                'SELECT d.tile_index, d.name FROM temp.scanned d '
+                'LEFT JOIN sources s ON s.name = d.name '
+                'WHERE s.name IS NULL'
+            )
+        inventory.db.execute('DROP TABLE IF EXISTS temp.scanned')
+
+        def next_pending_batch(last_tile_index):
+            if last_tile_index is None:
+                rows = inventory.db.execute(
+                    'SELECT tile_index, name FROM temp.pending_tiles '
+                    'ORDER BY tile_index LIMIT ?',
+                    (SHARD_BATCH_SIZE,),
+                ).fetchall()
             else:
-                with multiprocessing.get_context('spawn').Pool(
-                        processes=workers, initializer=_verification_init,
-                        initargs=(job, verify_relations)) as pool:
-                    for start in range(0, len(tasks), 2 * workers):
-                        for result in pool.imap(_verification_task,
-                                                tasks[start:start + 2 * workers], chunksize=1):
-                            commit(result)
-    # All paths are container paths, independent of Windows host spelling.
-    (work / 'relations.list').write_text(''.join('/work/' + b + '\n' for b in inventory.paths()),
-                                        encoding='utf-8')
-    shard_count, total, qnext = inventory.totals()
-    log_message(f'available raw reports={total} shards={shard_count}')
-    log_message(f'prepare_seconds={time.monotonic() - began:.6f} verification_workers={workers}')
-    return total, qnext
+                rows = inventory.db.execute(
+                    'SELECT tile_index, name FROM temp.pending_tiles '
+                    'WHERE tile_index > ? ORDER BY tile_index LIMIT ?',
+                    (last_tile_index, SHARD_BATCH_SIZE),
+                ).fetchall()
+            if not rows:
+                return [], last_tile_index
+            return [directory / name for _, name in rows], rows[-1][0]
+
+        pending_count = inventory.db.execute(
+            'SELECT COUNT(*) FROM temp.pending_tiles'
+        ).fetchone()[0]
+        batch_count = (pending_count + SHARD_BATCH_SIZE - 1) // SHARD_BATCH_SIZE
+        workers = min(threads, batch_count)
+        if pending_count:
+            prime_cache_limit = _worker_prime_cache_limit(workers)
+            log_message(f'preparing pending_shards={pending_count} workers={workers} '
+                  f'requested_threads={threads} verification={"full" if verify_relations else "structure"}')
+            # Workers only write isolated staging files. Only the parent commits
+            # complete results and updates the inventory, in source order. On any
+            # error/interruption the pool stops before staging cleanup and unlock.
+            with tempfile.TemporaryDirectory(prefix='.verify-', dir=imports) as staging:
+                staging_dir = Path(staging)
+                batch_index = 0
+                last_tile_index = None
+                if workers == 1:
+                    primes = set()
+                    while True:
+                        batch, last_tile_index = next_pending_batch(last_tile_index)
+                        if not batch:
+                            break
+                        tmp = staging_dir / f'bundle-{batch_index}.tmp'
+                        batch_index += 1
+                        commit(_checked_bundle(batch, job, primes, tmp, verify_relations,
+                                               prime_cache_limit=prime_cache_limit))
+                else:
+                    window_size = 2 * workers
+                    with multiprocessing.get_context('spawn').Pool(
+                            processes=workers, initializer=_verification_init,
+                            initargs=(job, verify_relations, prime_cache_limit)) as pool:
+                        while True:
+                            window = []
+                            while len(window) < window_size:
+                                batch, last_tile_index = next_pending_batch(last_tile_index)
+                                if not batch:
+                                    break
+                                window.append((batch, staging_dir / f'bundle-{batch_index}.tmp'))
+                                batch_index += 1
+                            if not window:
+                                break
+                            for result in pool.imap(_verification_task, window, chunksize=1):
+                                commit(result)
+        # All paths are container paths, independent of Windows host spelling.
+        inventory.write_relations_list(work / 'relations.list')
+        shard_count, total, qnext = inventory.totals()
+        log_message(f'available raw reports={total} shards={shard_count}')
+        log_message(f'prepare_seconds={time.monotonic() - began:.6f} verification_workers={workers}')
+        return total, qnext
+    finally:
+        inventory.db.execute('DROP TABLE IF EXISTS temp.pending_tiles')
+        inventory.db.execute('DROP TABLE IF EXISTS temp.scanned')
 
 
 def add_cado_options(parser):

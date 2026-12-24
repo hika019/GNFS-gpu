@@ -845,6 +845,285 @@ class HandoffTest(unittest.TestCase):
             self.assertEqual(stamp.utcoffset(), stamp.astimezone().utcoffset())
         self.assertEqual([line.split('] ', 1)[1] for line in saved], raw.splitlines())
 
+    def test_external_metadata_numeric_order_incremental_resume_and_recheck(self):
+        # Empty directory and empty inventory must still fail with exact error.
+        self.shard.unlink()
+        empty_work = self.root / 'empty_work'
+        empty_work.mkdir()
+        with self.assertRaisesRegex(ValueError, 'no completed relation shards'):
+            prepare(self.rels, empty_work, self.job, threads=1)
+
+        # Populate out-of-order tiles plus unrelated entries that must be ignored.
+        (self.rels / 'notes.txt').write_text('ignore me\n')
+        (self.rels / 'tile-2.rels.tmp').write_text('in-progress temp\n')
+        (self.rels / 'tile-999.rels').mkdir()
+        for tile in (10, 2, 100):
+            (self.rels / f'tile-{tile}.rels').write_text(
+                self.valid.replace('tile 0 ', f'tile {tile} '))
+
+        serial_work = self.root / 'serial_work'
+        parallel_work = self.root / 'parallel_work'
+        serial_work.mkdir()
+        parallel_work.mkdir()
+        with patch.object(finish, 'SCAN_INSERT_CHUNK', 2):
+            self.assertEqual(prepare(self.rels, serial_work, self.job, threads=1), (6, 1))
+            self.assertEqual(prepare(self.rels, parallel_work, self.job, threads=2), (6, 1))
+
+        serial_inv = finish.read_inventory(serial_work)
+        parallel_inv = finish.read_inventory(parallel_work)
+        self.assertEqual(serial_inv, parallel_inv)
+        # Numeric tile_index order (2, 10, 100), not lexicographic (10, 100, 2).
+        self.assertEqual(list(serial_inv['sources'].keys()),
+                         ['tile-2.rels', 'tile-10.rels', 'tile-100.rels'])
+        self.assertEqual((serial_work / 'relations.list').read_bytes(),
+                         (parallel_work / 'relations.list').read_bytes())
+        for bundle in serial_inv['bundles']:
+            self.assertEqual((serial_work / bundle).read_bytes(),
+                             (parallel_work / bundle).read_bytes())
+
+        # Direct _prepare call must clean up temp.scanned in finally.
+        inv = finish.ImportInventory(serial_work, self.job['manifest'])
+        try:
+            finish._prepare(self.rels, serial_work, self.job, 1, False, False,
+                            inv, serial_work / 'imports', 0.0)
+            self.assertIsNone(inv.db.execute(
+                "SELECT name FROM sqlite_temp_master WHERE name='scanned'").fetchone())
+        finally:
+            inv.close()
+
+        # Incremental resume with additional out-of-order tiles.
+        for tile in (20, 1, 3):
+            (self.rels / f'tile-{tile}.rels').write_text(
+                self.valid.replace('tile 0 ', f'tile {tile} '))
+        with patch.object(finish, 'SCAN_INSERT_CHUNK', 2), \
+             patch.object(finish, 'RECHECK_CHUNK_SIZE', 2):
+            self.assertEqual(prepare(self.rels, serial_work, self.job, threads=1,
+                                     recheck_imported=True), (12, 1))
+            self.assertEqual(prepare(self.rels, parallel_work, self.job, threads=2,
+                                     recheck_imported=True), (12, 1))
+
+        serial_inv = finish.read_inventory(serial_work)
+        parallel_inv = finish.read_inventory(parallel_work)
+        self.assertEqual(serial_inv, parallel_inv)
+        self.assertEqual(list(serial_inv['sources'].keys()),
+                         ['tile-2.rels', 'tile-10.rels', 'tile-100.rels',
+                          'tile-1.rels', 'tile-3.rels', 'tile-20.rels'])
+        self.assertEqual((serial_work / 'relations.list').read_bytes(),
+                         (parallel_work / 'relations.list').read_bytes())
+        for bundle in serial_inv['bundles']:
+            self.assertEqual((serial_work / bundle).read_bytes(),
+                             (parallel_work / bundle).read_bytes())
+
+        # recheck_imported detects corrupted shard across chunked hashing.
+        tile10 = self.rels / 'tile-10.rels'
+        original_tile10 = tile10.read_text()
+        tile10.write_text(original_tile10.replace('3,3', '3,5'))
+        with patch.object(finish, 'RECHECK_CHUNK_SIZE', 2):
+            with self.assertRaisesRegex(ValueError, 'previously imported shard changed'):
+                prepare(self.rels, serial_work, self.job, threads=2, recheck_imported=True)
+        # Normal resume (recheck_imported=False) does not reopen previously imported shards.
+        self.assertEqual(prepare(self.rels, serial_work, self.job, threads=1), (12, 1))
+
+        # recheck_imported detects missing previously imported shard.
+        tile10.write_text(original_tile10)
+        (self.rels / 'tile-100.rels').unlink()
+        with self.assertRaisesRegex(ValueError, 'previously imported source shards are missing'):
+            prepare(self.rels, serial_work, self.job, threads=2, recheck_imported=True)
+
+        # Invalid tile-*.rels filename is rejected.
+        bad = self.rels / 'tile-abc.rels'
+        bad.write_text(self.valid)
+        with self.assertRaisesRegex(ValueError, 'invalid relation shard filename'):
+            prepare(self.rels, serial_work, self.job, threads=1)
+
+    def test_keyset_pagination_multi_batch_mixed_imported_and_pending(self):
+        # First import a scattered subset (every 3rd tile in 0..299 -> 100 imported tiles).
+        self.shard.unlink()
+        for tile in range(0, 300, 3):
+            (self.rels / f'tile-{tile}.rels').write_text(
+                self.valid.replace('tile 0 ', f'tile {tile} '))
+        serial_work = self.root / 'mixed_serial'
+        parallel_work = self.root / 'mixed_parallel'
+        serial_work.mkdir()
+        parallel_work.mkdir()
+        self.assertEqual(prepare(self.rels, serial_work, self.job, threads=1), (200, 1))
+        self.assertEqual(prepare(self.rels, parallel_work, self.job, threads=2), (200, 1))
+
+        # Add the remaining 200 interleaved pending tiles (> 128 -> spans 2 pending batches).
+        for tile in range(300):
+            if tile % 3 != 0:
+                (self.rels / f'tile-{tile}.rels').write_text(
+                    self.valid.replace('tile 0 ', f'tile {tile} '))
+        with patch.object(finish, 'SCAN_INSERT_CHUNK', 64), \
+             patch.object(finish, 'RECHECK_CHUNK_SIZE', 32):
+            self.assertEqual(prepare(self.rels, serial_work, self.job, threads=1,
+                                     recheck_imported=True), (600, 1))
+            self.assertEqual(prepare(self.rels, parallel_work, self.job, threads=3,
+                                     recheck_imported=True), (600, 1))
+
+        serial_inv = finish.read_inventory(serial_work)
+        parallel_inv = finish.read_inventory(parallel_work)
+        self.assertEqual(serial_inv, parallel_inv)
+        self.assertEqual(len(serial_inv['sources']), 300)
+        self.assertEqual(len(serial_inv['bundles']), 3)
+        self.assertEqual((serial_work / 'relations.list').read_bytes(),
+                         (parallel_work / 'relations.list').read_bytes())
+        for bundle in serial_inv['bundles']:
+            self.assertEqual((serial_work / bundle).read_bytes(),
+                             (parallel_work / bundle).read_bytes())
+
+        # Late-chunk corruption is caught by streamed recheck_imported.
+        late = self.rels / 'tile-295.rels'
+        orig_late = late.read_text()
+        late.write_text(orig_late.replace('3,3', '3,5'))
+        with patch.object(finish, 'RECHECK_CHUNK_SIZE', 32):
+            with self.assertRaisesRegex(ValueError, 'previously imported shard changed'):
+                prepare(self.rels, parallel_work, self.job, threads=2, recheck_imported=True)
+        late.write_text(orig_late)
+
+        # Also exercise > 2*workers batches (5 batches with threads=2 -> 2 parallel windows).
+        for tile in range(300, 550):
+            (self.rels / f'tile-{tile}.rels').write_text(
+                self.valid.replace('tile 0 ', f'tile {tile} '))
+        full_serial = self.root / 'full_serial'
+        full_parallel = self.root / 'full_parallel'
+        full_serial.mkdir()
+        full_parallel.mkdir()
+        self.assertEqual(prepare(self.rels, full_serial, self.job, threads=1), (1100, 1))
+        self.assertEqual(prepare(self.rels, full_parallel, self.job, threads=2), (1100, 1))
+        inv_s = finish.read_inventory(full_serial)
+        inv_p = finish.read_inventory(full_parallel)
+        self.assertEqual(inv_s, inv_p)
+        self.assertEqual(len(inv_s['bundles']), 5)
+        self.assertEqual((full_serial / 'relations.list').read_bytes(),
+                         (full_parallel / 'relations.list').read_bytes())
+        for bundle in inv_s['bundles']:
+            self.assertEqual((full_serial / bundle).read_bytes(),
+                             (full_parallel / bundle).read_bytes())
+
+    def test_relations_list_streamed_atomically_and_preserves_previous_on_error(self):
+        # Create 3 bundles incrementally and stream relations.list with chunk_size=1.
+        with patch.object(finish, 'RELATIONS_LIST_CHUNK', 1):
+            self.assertEqual(prepare(self.rels, self.work, self.job, threads=1), (2, 1))
+            for tile in (1, 2):
+                (self.rels / f'tile-{tile}.rels').write_text(
+                    self.valid.replace('tile 0 ', f'tile {tile} '))
+                prepare(self.rels, self.work, self.job, threads=1)
+
+        rel_list = self.work / 'relations.list'
+        state = finish.read_inventory(self.work)
+        self.assertEqual(len(state['bundles']), 3)
+        expected = ''.join('/work/' + b + '\n' for b in state['bundles']).encode('utf-8')
+        self.assertEqual(rel_list.read_bytes(), expected)
+        self.assertFalse(list(self.work.glob('.relations.list.*.tmp')))
+
+        inv = finish.ImportInventory(self.work, self.job['manifest'])
+        try:
+            self.assertEqual(inv.paths(), state['bundles'])
+            self.assertEqual(list(inv.iter_paths(chunk_size=1)), state['bundles'])
+        finally:
+            inv.close()
+
+        # Interrupted atomic replacement keeps previous relations.list intact with no leftover tmp.
+        (self.rels / 'tile-3.rels').write_text(self.valid.replace('tile 0 ', 'tile 3 '))
+        original_replace = finish._replace_file
+        def fail_relations_list(source, target, *args, **kwargs):
+            if target == rel_list:
+                raise OSError('simulated crash before relations.list rename')
+            return original_replace(source, target, *args, **kwargs)
+        with patch('tools.finish._replace_file', side_effect=fail_relations_list):
+            with self.assertRaisesRegex(OSError, 'simulated crash'):
+                prepare(self.rels, self.work, self.job, threads=1)
+        self.assertEqual(rel_list.read_bytes(), expected)
+        self.assertFalse(list(self.work.glob('.relations.list.*.tmp')))
+
+        # Retry succeeds and publishes all 4 bundles cleanly.
+        self.assertEqual(prepare(self.rels, self.work, self.job, threads=1), (8, 1))
+        state = finish.read_inventory(self.work)
+        self.assertEqual(len(state['bundles']), 4)
+        self.assertEqual(rel_list.read_bytes(),
+                         ''.join('/work/' + b + '\n' for b in state['bundles']).encode('utf-8'))
+        self.assertFalse(list(self.work.glob('.relations.list.*.tmp')))
+
+    def test_worker_prime_cache_budget_division_and_exact_primality(self):
+        total = finish.TOTAL_PRIME_CACHE_BUDGET
+        for workers in (1, 2, 3, 4, 8, 16):
+            cap = finish._worker_prime_cache_limit(workers)
+            self.assertEqual(cap, total // workers)
+            self.assertLessEqual(cap * workers, total)
+        self.assertEqual(finish._worker_prime_cache_limit(total + 10), 1)
+
+        # checked_shard strictly caps primes set size while keeping exact primality checks.
+        primes = set()
+        checked_shard(self.shard, self.job, io.BytesIO(), primes,
+                      verify_relations=True, prime_cache_limit=2)
+        self.assertEqual(len(primes), 2)
+        self.assertTrue(all(prime32(p) for p in primes))
+        # A composite factor encountered when cache is already full must still be rejected.
+        self.shard.write_text(self.valid.replace('2,5,d', 'a,d'))  # 0xa = 10 (composite)
+        with self.assertRaisesRegex(ValueError, 'nonprime factor 10'):
+            checked_shard(self.shard, self.job, io.BytesIO(), primes,
+                          verify_relations=True, prime_cache_limit=2)
+        self.assertEqual(len(primes), 2)
+
+        # Parallel prepare divides TOTAL_PRIME_CACHE_BUDGET across active workers.
+        self.shard.write_text(self.valid)
+        for tile in range(1, 258):
+            (self.rels / f'tile-{tile}.rels').write_text(
+                self.valid.replace('tile 0 ', f'tile {tile} '))
+        captured_initargs = []
+        spawn_ctx = finish.multiprocessing.get_context('spawn')
+        real_pool = spawn_ctx.Pool
+        def wrapped_pool(*args, **kwargs):
+            captured_initargs.append((kwargs.get('processes'), kwargs.get('initargs')))
+            return real_pool(*args, **kwargs)
+        with patch.object(finish.multiprocessing, 'get_context', return_value=spawn_ctx), \
+             patch.object(spawn_ctx, 'Pool', side_effect=wrapped_pool):
+            self.assertEqual(prepare(self.rels, self.work, self.job, threads=3,
+                                     verify_relations=True), (516, 1))
+        self.assertEqual(len(captured_initargs), 1)
+        procs, initargs = captured_initargs[0]
+        self.assertEqual(procs, 3)
+        self.assertEqual(initargs, (self.job, True, total // 3))
+
+    def test_interrupted_mid_batch_and_corrupted_shard_resume_equivalence(self):
+        for tile in range(1, 260):
+            (self.rels / f'tile-{tile}.rels').write_text(
+                self.valid.replace('tile 0 ', f'tile {tile} '))
+        corrupted = self.rels / 'tile-200.rels'
+        original = corrupted.read_text()
+        corrupted.write_text(original.replace('3,3', '9'))
+
+        # Fails in batch 2 (tiles 128..255), leaving batch 1 (tiles 0..127) committed.
+        with self.assertRaisesRegex(ValueError, 'nonprime factor'):
+            prepare(self.rels, self.work, self.job, threads=2, verify_relations=True)
+        mid_state = finish.read_inventory(self.work)
+        self.assertEqual(len(mid_state['sources']), 128)
+        self.assertEqual(len(mid_state['bundles']), 1)
+        first_bundle = self.work / mid_state['bundles'][0]
+        saved_first = first_bundle.read_bytes()
+        self.assertFalse(list((self.work / 'imports').glob('.verify-*')))
+        self.assertFalse((self.work / 'relations.list').exists())
+
+        # Repair corrupted shard and resume; must match a clean serial run byte-for-byte.
+        corrupted.write_text(original)
+        self.assertEqual(prepare(self.rels, self.work, self.job, threads=2,
+                                 verify_relations=True), (520, 1))
+        self.assertEqual(first_bundle.read_bytes(), saved_first)
+
+        clean_work = self.root / 'clean_work'
+        clean_work.mkdir()
+        self.assertEqual(prepare(self.rels, clean_work, self.job, threads=1,
+                                 verify_relations=True), (520, 1))
+        resumed_state = finish.read_inventory(self.work)
+        clean_state = finish.read_inventory(clean_work)
+        self.assertEqual(resumed_state, clean_state)
+        self.assertEqual((self.work / 'relations.list').read_bytes(),
+                         (clean_work / 'relations.list').read_bytes())
+        for bundle in clean_state['bundles']:
+            self.assertEqual((self.work / bundle).read_bytes(),
+                             (clean_work / bundle).read_bytes())
+
 
 class MsieveTest(unittest.TestCase):
     def setUp(self):
