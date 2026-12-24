@@ -1,7 +1,11 @@
 #include "src/core.hpp"
+#include "src/fb_cache.hpp"
 #include "src/filter.hpp"
 #include <boost/multiprecision/cpp_int.hpp>
 #include <array>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <random>
 #include <cassert>
 #include <iostream>
@@ -28,6 +32,89 @@ struct TrackedVal{
  ~TrackedVal(){--live;}
 };
 template<class T,class Mul>static T ref_balanced_product(std::vector<T> a,T identity,Mul mul){if(a.empty())return identity;while(a.size()>1){size_t j=0;for(size_t i=0;i+1<a.size();i+=2,j++){T x=mul(a[i],a[i+1]);a[j]=std::move(x);}if(a.size()&1){if(j!=a.size()-1)a[j]=std::move(a.back());j++;}a.resize(j);}return std::move(a.front());}
+static void test_fb_cache(){
+ // RFC 6234 SHA-256 test vectors.
+ assert(hex_digest(sha256_bytes("",0))=="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+ assert(hex_digest(sha256_bytes("abc",3))=="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+ const std::string vec56="abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+ assert(hex_digest(sha256_bytes(vec56.data(),vec56.size()))=="248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+
+ namespace fs=std::filesystem;
+ auto ns=std::chrono::steady_clock::now().time_since_epoch().count();
+ fs::path dir=fs::temp_directory_path()/("gnfs_fb_cache_unit_"+std::to_string(ns));
+ struct Cleanup{fs::path p;~Cleanup(){std::error_code ec;fs::remove_all(p,ec);}} cleanup{dir};
+
+ std::array<std::vector<FBRoot>,2> expected;
+ for(V i=0;i<100;i++)expected[0].push_back(FBRoot{2+i*2+1,2+i*2+1,(i*7)%(2+i*2+1),i%11==0?1u:0u});
+ for(V i=0;i<150;i++){V p=3+i*2;V m=(i%5==0)?p*p:p;expected[1].push_back(FBRoot{p,m,(i*13+1)%m,i%17==0?1u:0u});}
+
+ const V B=1000,powerlimit=4096;
+ const std::vector<std::string> coeffs{"-5","3","-1","5"};
+ const auto key=fb_cache_key(3,"-13","2",coeffs,B,powerlimit);
+
+ // Missing cache returns Miss and empty output.
+ std::array<std::vector<FBRoot>,2> loaded;
+ assert(load_fb_cache(dir,key,B,powerlimit,loaded)==FbCacheStatus::Miss);
+ assert(loaded[0].empty()&&loaded[1].empty());
+
+ // Roundtrip save + load produces bit-identical roots and exact FNV-1a hashes.
+ assert(save_fb_cache(dir,key,B,powerlimit,expected));
+ assert(load_fb_cache(dir,key,B,powerlimit,loaded)==FbCacheStatus::Hit);
+ assert(loaded[0].size()==expected[0].size()&&loaded[1].size()==expected[1].size());
+ for(int s=0;s<2;s++){
+  assert(fb_roots_hash(loaded[s])==fb_roots_hash(expected[s]));
+  for(size_t i=0;i<expected[s].size();i++){
+   assert(loaded[s][i].p==expected[s][i].p&&loaded[s][i].mod==expected[s][i].mod&&
+          loaded[s][i].r==expected[s][i].r&&loaded[s][i].projective==expected[s][i].projective);
+  }
+ }
+
+ const fs::path cache_file=fb_cache_path(dir,key);
+ std::string orig_bytes;
+ {std::ifstream in(cache_file,std::ios::binary);orig_bytes.assign(std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>());}
+ assert(orig_bytes.size()==fb_cache_detail::kHeaderBytes+(expected[0].size()+expected[1].size())*16);
+
+ auto expect_corrupt=[&](const std::string& bad){
+  {std::ofstream out(cache_file,std::ios::binary|std::ios::trunc);out.write(bad.data(),static_cast<std::streamsize>(bad.size()));}
+  loaded[0]={FBRoot{2,2,0,0}};loaded[1]={FBRoot{3,3,1,0}};
+  assert(load_fb_cache(dir,key,B,powerlimit,loaded)==FbCacheStatus::Corrupt);
+  assert(loaded[0].empty()&&loaded[1].empty());
+ };
+
+ // (a) flipped byte in payload
+ {std::string bad=orig_bytes;bad.back()^=char(0x01);expect_corrupt(bad);}
+ // (b) flipped byte in header (hash field and key field)
+ {std::string bad=orig_bytes;bad[72]^=char(0x01);expect_corrupt(bad);}
+ {std::string bad=orig_bytes;bad[20]^=char(0x80);expect_corrupt(bad);}
+ // (c) truncated file (payload truncated & header truncated)
+ {expect_corrupt(orig_bytes.substr(0,orig_bytes.size()-1));}
+ {expect_corrupt(orig_bytes.substr(0,64));}
+ // (d) trailing garbage byte
+ {expect_corrupt(orig_bytes+std::string(1,'\x42'));}
+ // (e) wrong magic
+ {std::string bad=orig_bytes;bad[0]='X';expect_corrupt(bad);}
+ // (f) wrong format version
+ {std::string bad=orig_bytes;bad[8]=char(2);expect_corrupt(bad);}
+
+ // Re-saving over corrupt cache restores clean Hit.
+ assert(save_fb_cache(dir,key,B,powerlimit,expected));
+ assert(load_fb_cache(dir,key,B,powerlimit,loaded)==FbCacheStatus::Hit);
+
+ // Config mismatch detection: B, powerlimit, polynomial coefficient, g0/g1, degree.
+ const auto key_b=fb_cache_key(3,"-13","2",coeffs,B+1,powerlimit);
+ const auto key_pw=fb_cache_key(3,"-13","2",coeffs,B,powerlimit*2);
+ const auto key_poly=fb_cache_key(3,"-13","2",{"-5","3","-1","7"},B,powerlimit);
+ const auto key_g0=fb_cache_key(3,"-14","2",coeffs,B,powerlimit);
+ const auto key_deg=fb_cache_key(4,"-13","2",{"-5","3","-1","5","1"},B,powerlimit);
+ assert(key_b!=key&&key_pw!=key&&key_poly!=key&&key_g0!=key&&key_deg!=key);
+ assert(load_fb_cache(dir,key_b,B+1,powerlimit,loaded)==FbCacheStatus::Miss);
+ assert(load_fb_cache(dir,key_pw,B,powerlimit*2,loaded)==FbCacheStatus::Miss);
+ assert(load_fb_cache(dir,key_poly,B,powerlimit,loaded)==FbCacheStatus::Miss);
+ // Even if queried with the old key file, mismatched B or powerlimit fails header validation.
+ assert(load_fb_cache(dir,key,B+1,powerlimit,loaded)==FbCacheStatus::Corrupt);
+ assert(load_fb_cache(dir,key,B,powerlimit*2,loaded)==FbCacheStatus::Corrupt);
+ std::cout<<"Factor-base cache roundtrip, corruption, and config mismatch tests OK\n";
+}
 int main(){std::mt19937_64 rng(29);
  // Device compression preserves the congruence, not the unused original r.
  // Exercise both charts, prime powers, exceptional determinants and translations
@@ -227,4 +314,5 @@ int main(){std::mt19937_64 rng(29);
   }
   std::cout<<"CarryProduct equivalence (Big/Mat2/Poly3) + O(log r) peak-live tests OK\n";
  }
+ test_fb_cache();
 }

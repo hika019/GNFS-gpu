@@ -236,6 +236,16 @@ extern "C" __global__ void exact_side_list(V amount,const V* positions,const V* 
  V n[WMAX],neg[WMAX],tmp[WMAX];if(!wnorm(n,neg,tmp,co,signs,degree,sp.limbs,c.a,c.b)){atomicExch(error,1);return;}
  if(!wzero(n,sp.limbs)&&U(V(scores[k]+bias))+margin>=44*wfloorbits(n,sp.limbs))atomicOr(bits+(i>>5),1u<<(i&31));
 }
+extern "C" __global__ void exact_side_list_dev(const V* state,const V* prev_state,V capacity,const V* positions,const V* scores,Tile t,WideSpec sp,const V* co,const V* signs,V degree,V bias,U margin,bool final,V* bits,V* error){
+ if((prev_state&&(prev_state[0]||prev_state[2]>capacity))||state[0]||state[2]>capacity)return;
+ V amount=state[2];
+ for(V k=blockIdx.x*blockDim.x+threadIdx.x;k<amount;k+=gridDim.x*blockDim.x){
+  V pos=positions[k],i=pos&0x7fffffffu;Candidate c=point(t,i);if(final&&gcd(mag(c.a),mag(c.b))!=1)continue;
+  if(pos>>31){atomicOr(bits+(i>>5),1u<<(i&31));continue;}
+  V n[WMAX],neg[WMAX],tmp[WMAX];if(!wnorm(n,neg,tmp,co,signs,degree,sp.limbs,c.a,c.b)){atomicExch(error,1);continue;}
+  if(!wzero(n,sp.limbs)&&U(V(scores[k]+bias))+margin>=44*wfloorbits(n,sp.limbs))atomicOr(bits+(i>>5),1u<<(i&31));
+ }
+}
 extern "C" __global__ void wide_mark(Tile t,WideSpec sp,const V* co,const V* signs,const double* dco,const V* s0,const V* s1,V bias0,V bias1,Options o,U margin,V* bits,V* error){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=t.w*t.h)return;Candidate c=point(t,i);if(c.b==0)return;
  if(!o.all&&mag(c.a)<(U(1)<<53)&&mag(c.b)<(U(1)<<53)){double fa=double(c.a),fb=double(c.b);if(surely_above(dco,1,fa,fb,s0[i]+bias0+margin)||surely_above(dco+2,sp.degree,fa,fb,s1[i]+bias1+margin))return;}
  exact_mark(i,t,sp,co,signs,s0,s1,bias0,bias1,o,margin,bits,error);}
@@ -359,8 +369,21 @@ extern "C" __global__ void slots_inplace(V nc,V stride,const void* off,int wide,
  for(V k=lane;k<n*stride;k+=T)sh[k]=buf[src+k];__syncthreads();
  if(!lane){while(*(volatile V*)(sync+1)!=ticket){}__threadfence();atomicExch(sync+1,ticket+1);}__syncthreads();
  if(lane<n){U o=off_at(off,wide,base+lane),c=off_at(off,wide,base+lane+1)-o;if(c>stride)c=stride;for(U k=0;k<c;k++)buf[o+k]=sh[lane*stride+k];}}
+extern "C" __global__ void slots_inplace_guarded(V nc,V stride,const void* off,int wide,V* buf,V* sync,const V* state,V qcap){
+ if(state[1]||state[0]>qcap||state[2]||off_at(off,wide,nc)==0)return;
+ extern __shared__ V sh[];__shared__ V ticket;V T=blockDim.x,lane=threadIdx.x;
+ if(!lane)ticket=atomicAdd(sync,1u);__syncthreads();V base=ticket*T;if(base>=nc)return;V n=nc-base<T?nc-base:T;U src=U(base)*stride;
+ for(V k=lane;k<n*stride;k+=T)sh[k]=buf[src+k];__syncthreads();
+ if(!lane){while(*(volatile V*)(sync+1)!=ticket){}__threadfence();atomicExch(sync+1,ticket+1);}__syncthreads();
+ if(lane<n){U o=off_at(off,wide,base+lane),c=off_at(off,wide,base+lane+1)-o;if(c>stride)c=stride;for(U k=0;k<c;k++)buf[o+k]=sh[lane*stride+k];}
+}
 // Queued pairs fill the rest of their candidate's range (fill is zeroed).
 extern "C" __global__ void queue_csr(V nq,V stride,const V* queue,V* fill,const void* off,int wide,V* primes){V s=blockIdx.x*blockDim.x+threadIdx.x;if(s>=nq)return;V j=queue[2*U(s)];V z=atomicAdd(fill+j,1u);primes[off_at(off,wide,j)+stride+z]=queue[2*U(s)+1];}
+extern "C" __global__ void queue_csr_guarded(V stride,const V* queue,V* fill,const void* off,int wide,V* primes,const V* state,V qcap){
+ if(state[1]||state[0]>qcap||state[2])return;
+ V nq=state[0];
+ for(V s=blockIdx.x*blockDim.x+threadIdx.x;s<nq;s+=gridDim.x*blockDim.x){V j=queue[2*U(s)];V z=atomicAdd(fill+j,1u);primes[off_at(off,wide,j)+stride+z]=queue[2*U(s)+1];}
+}
 // Profile only: lattice points a walk of es[0,ne) enumerates (its hits in the tile).
 extern "C" __global__ void entry_hits(const DeviceEntry* es,V ne,Tile t,U* total){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=ne)return;Entry e=es[i].get(t);U n=0;
  if(e.divisor==1&&e.step==e.mod&&e.mod>=t.w)n=sparse_prefix(sparse_rows(e,t),t.h);else for(V y=0;y<t.h;y++)n+=row(e,t,y).count;atomicAdd((unsigned long long*)total,(unsigned long long)n);}
@@ -374,8 +397,17 @@ extern "C" __global__ void bucket_hits(V keys,V nseg,V shift,Tile t,const V* buc
  V m=bstate[1]<scap?bstate[1]:scap;for(U k=id;k<m;k+=U(gridDim.x)*blockDim.x){V sk=spill[2*k],y=sk/nseg,x0=(sk-y*nseg)<<shift;hit_at(h,y*t.w+x0+(spill[2*k+1]>>11),hs[k]);}}
 extern "C" __global__ void wide_strip_csr(V L,V nc,V* residuals,int side,const void* off,int wide,const V* primes){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc)return;V* n=residuals+(U(i)*2+side)*L;
  for(U j=off_at(off,wide,i),e=off_at(off,wide,i+1);j<e;j++){V p=primes[j];U m=~U(0)/p;V len=wlen(n,L);while(!brem(n,p,m,len)){bdiv(n,p,m,len);len=wlen(n,len);}}}
+extern "C" __global__ void wide_strip_csr_guarded(V L,V nc,V* residuals,int side,const void* off,int wide,const V* primes,const V* state,V qcap){
+ if(state[1]||state[0]>qcap||state[2]||off_at(off,wide,nc)==0)return;
+ V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc)return;V* n=residuals+(U(i)*2+side)*L;
+ for(U j=off_at(off,wide,i),e=off_at(off,wide,i+1);j<e;j++){V p=primes[j];U m=~U(0)/p;V len=wlen(n,L);while(!brem(n,p,m,len)){bdiv(n,p,m,len);len=wlen(n,len);}}
+}
 extern "C" __global__ void wide_filter(V nc,V L,const V* res,const V* bound,V* mark){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<nc)mark[i]=wcmp(res+U(i)*2*L,bound,L)<=0&&wcmp(res+(U(i)*2+1)*L,bound+L,L)<=0;}
 extern "C" __global__ void wide_strip_special(V nc,V L,V* res,U q){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc)return;V* n=res+(U(i)*2+1)*L;if(wzero(n,L))return;while(!wrem64(n,q,L))wdiv64(n,q,L);}
+extern "C" __global__ void wide_strip_special_guarded(V nc,V L,V* res,U q,const V* st0,V qcap0,const V* st1,V qcap1){
+ if(st0[1]||st0[0]>qcap0||st0[2]||st1[1]||st1[0]>qcap1||st1[2])return;
+ V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc)return;V* n=res+(U(i)*2+1)*L;if(wzero(n,L))return;while(!wrem64(n,q,L))wdiv64(n,q,L);
+}
 extern "C" __global__ void wide_output(V nc,V L,V L0,V L1,const V* mark,const V* off,const Candidate* cs,const V* res,V* out_pos,V* outres,V* error){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc||!mark[i])return;V k=off[i];out_pos[k]=cs[i].pos;const V* src0=res+U(i)*2*L;const V* src1=src0+L;V* dst0=outres+U(k)*(L0+L1);V* dst1=dst0+L0;for(V j=0;j<L0;j++)dst0[j]=src0[j];for(V j=L0;j<L;j++)if(src0[j])atomicExch(error,1u);for(V j=0;j<L1;j++)dst1[j]=src1[j];for(V j=L1;j<L;j++)if(src1[j])atomicExch(error,1u);}
 
 // Keep only the resieve certificates of surviving candidates (mark; null keeps all) at

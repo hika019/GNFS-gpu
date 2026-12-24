@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import gzip
 import hashlib
+import io
 import json
 import math
 import multiprocessing
@@ -32,6 +33,51 @@ SHARD_BATCH_SIZE = 128
 SCAN_INSERT_CHUNK = 4096
 RECHECK_CHUNK_SIZE = 128
 RELATIONS_LIST_CHUNK = 4096
+INCREMENTAL_SCAN_MAX_SPAN = 65536
+_FB_LOG_RE = re.compile(
+    r'factor base:.*\bfb_cache=(\S+)\s+fb_setup_seconds=([0-9.eE+-]+)'
+)
+_FB_LOG_LEGACY_RE = re.compile(
+    r'factor base:.*\bseconds=([0-9.eE+-]+)'
+)
+
+
+def parse_fb_log_line(line):
+    match = _FB_LOG_RE.search(line)
+    if match:
+        try:
+            return {'fb_cache': match.group(1), 'fb_setup_seconds': float(match.group(2))}
+        except ValueError:
+            return None
+    match = _FB_LOG_LEGACY_RE.search(line)
+    if match:
+        try:
+            return {'fb_cache': 'disabled', 'fb_setup_seconds': float(match.group(1))}
+        except ValueError:
+            return None
+    return None
+
+
+def _tee_collector_stderr(stream):
+    fb_info = {}
+    if stream is None or not hasattr(stream, '__iter__'):
+        return fb_info
+    for line in stream:
+        if not isinstance(line, str):
+            break
+        sys.stderr.write(line)
+        sys.stderr.flush()
+        parsed = parse_fb_log_line(line)
+        if parsed is not None:
+            fb_info = parsed
+    return fb_info
+
+
+def _sum_phase_seconds(phases, name):
+    if not isinstance(phases, dict):
+        return 0.0
+    records = phases.get(name) or []
+    return sum(float(r.get('seconds', 0.0) or 0.0) for r in records if isinstance(r, dict))
 
 
 def log_message(message, *, file=None):
@@ -495,15 +541,58 @@ class ImportInventory:
     def paths(self):
         return list(self.iter_paths())
 
+    def _relations_list_signature(self):
+        count, last_id = self.db.execute(
+            'SELECT COUNT(*), COALESCE(MAX(id), 0) FROM bundles'
+        ).fetchone()
+        return int(count), int(last_id)
+
+    def relations_list_matches(self, dest):
+        dest = Path(dest)
+        if not dest.is_file():
+            return False
+        row = self.db.execute(
+            "SELECT value FROM metadata WHERE key='relations_list_state'"
+        ).fetchone()
+        if row is None:
+            return False
+        try:
+            state = json.loads(row[0])
+        except ValueError:
+            return False
+        if not isinstance(state, dict):
+            return False
+        bundle_count, last_bundle_id = self._relations_list_signature()
+        if (state.get('bundle_count') != bundle_count or
+                state.get('last_bundle_id') != last_bundle_id):
+            return False
+        expected_size = state.get('size')
+        expected_sha = state.get('sha256')
+        if not isinstance(expected_size, int) or not isinstance(expected_sha, str):
+            return False
+        try:
+            if dest.stat().st_size != expected_size:
+                return False
+            with dest.open('rb') as source:
+                digest = hashlib.file_digest(source, 'sha256').hexdigest()
+        except OSError:
+            return False
+        return digest == expected_sha
+
     def write_relations_list(self, dest, chunk_size=None):
         # Stream bundle paths in bounded chunks and replace atomically so large
         # jobs keep O(1) memory and interrupted writes never corrupt the list.
         fd, name = tempfile.mkstemp(prefix=f'.{dest.name}.', suffix='.tmp', dir=dest.parent)
         tmp = Path(name)
+        hasher = hashlib.sha256()
+        size = 0
         try:
-            with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as out:
+            with os.fdopen(fd, 'wb') as out:
                 for path in self.iter_paths(chunk_size=chunk_size):
-                    out.write('/work/' + path + '\n')
+                    chunk = ('/work/' + path + '\n').encode('utf-8')
+                    out.write(chunk)
+                    hasher.update(chunk)
+                    size += len(chunk)
                 out.flush()
             _replace_file(tmp, dest)
         finally:
@@ -511,6 +600,18 @@ class ImportInventory:
                 tmp.unlink(missing_ok=True)
             except OSError:
                 pass
+        bundle_count, last_bundle_id = self._relations_list_signature()
+        state = {
+            'bundle_count': bundle_count,
+            'last_bundle_id': last_bundle_id,
+            'sha256': hasher.hexdigest(),
+            'size': size,
+        }
+        with self.db:
+            self.db.execute(
+                'INSERT OR REPLACE INTO metadata(key, value) VALUES (?, ?)',
+                ('relations_list_state', json.dumps(state, sort_keys=True)),
+            )
 
     def totals(self):
         count, reports, q = self.db.execute(
@@ -581,6 +682,35 @@ def _scan_shards_into_temp(db, directory, chunk_size=None):
         raise ValueError('duplicate tile index in relation directory') from error
 
 
+def _scan_shards_incremental_into_temp(db, directory, min_tile_index, max_tile_index,
+                                       chunk_size=None):
+    if chunk_size is None:
+        chunk_size = SCAN_INSERT_CHUNK
+    if not directory.exists():
+        return 0
+    chunk = []
+    found = 0
+    with db:
+        for idx in range(min_tile_index, max_tile_index):
+            name = f'tile-{idx}.rels'
+            if (directory / name).is_file():
+                chunk.append((idx, name))
+                found += 1
+                if len(chunk) >= chunk_size:
+                    db.executemany(
+                        'INSERT INTO temp.scanned(tile_index, name) VALUES (?, ?)',
+                        chunk,
+                    )
+                    chunk.clear()
+        if chunk:
+            db.executemany(
+                'INSERT INTO temp.scanned(tile_index, name) VALUES (?, ?)',
+                chunk,
+            )
+            chunk.clear()
+    return found
+
+
 def _build_scanned_index(db):
     try:
         db.execute('CREATE UNIQUE INDEX temp.scanned_tile ON scanned(tile_index)')
@@ -588,7 +718,8 @@ def _build_scanned_index(db):
         raise ValueError('duplicate tile index in relation directory') from error
 
 
-def prepare(directory, work, job, threads=None, recheck_imported=False, verify_relations=False):
+def prepare(directory, work, job, threads=None, recheck_imported=False, verify_relations=False,
+            *, min_tile_index=None, max_tile_index=None, timings=None):
     threads = (os.cpu_count() or 1) if threads is None else threads
     if threads < 1:
         raise ValueError('threads must be positive')
@@ -598,13 +729,16 @@ def prepare(directory, work, job, threads=None, recheck_imported=False, verify_r
     inventory = ImportInventory(work, job['manifest'])
     try:
         return _prepare(directory, work, job, threads, recheck_imported,
-                        verify_relations, inventory, imports, began)
+                        verify_relations, inventory, imports, began,
+                        min_tile_index=min_tile_index, max_tile_index=max_tile_index,
+                        timings=timings)
     finally:
         inventory.close()
 
 
 def _prepare(directory, work, job, threads, recheck_imported, verify_relations,
-             inventory, imports, began):
+             inventory, imports, began, *, min_tile_index=None, max_tile_index=None,
+             timings=None):
     directory = Path(directory)
     # Keep all shard discovery, diffing, ordering, and recheck metadata in a
     # disk-backed SQLite temp table so Python memory stays O(1) in shard count.
@@ -618,17 +752,56 @@ def _prepare(directory, work, job, threads, recheck_imported, verify_relations,
         'CREATE TEMP TABLE scanned (tile_index INTEGER NOT NULL, name TEXT NOT NULL)'
     )
     try:
-        _scan_shards_into_temp(inventory.db, directory)
+        scan_began = time.perf_counter()
+        has_sources = bool(
+            inventory.db.execute('SELECT EXISTS(SELECT 1 FROM sources)').fetchone()[0]
+        )
+        can_incremental = (
+            min_tile_index is not None and
+            not recheck_imported and
+            max_tile_index is not None and
+            max_tile_index > min_tile_index and
+            (max_tile_index - min_tile_index) <= INCREMENTAL_SCAN_MAX_SPAN
+        )
+        scan_mode = 'full'
+        if can_incremental:
+            found = _scan_shards_incremental_into_temp(
+                inventory.db, directory, min_tile_index, max_tile_index
+            )
+            if found > 0:
+                scan_mode = 'incremental'
+            else:
+                # Safety fallback for zero-padded or non-contiguous shard names.
+                _scan_shards_into_temp(inventory.db, directory)
+                scan_mode = 'full'
+        else:
+            _scan_shards_into_temp(inventory.db, directory)
         _build_scanned_index(inventory.db)
         has_scanned = bool(
             inventory.db.execute('SELECT EXISTS(SELECT 1 FROM temp.scanned)').fetchone()[0]
         )
-        has_sources = bool(
-            inventory.db.execute('SELECT EXISTS(SELECT 1 FROM sources)').fetchone()[0]
-        )
         if not has_scanned and not has_sources:
             raise ValueError('no completed relation shards')
 
+        # Materialize pending tiles in a single covering-index anti-join pass
+        # against sources(name) so counting and keyset batching never re-scan
+        # already-imported shards or touch the sources table heap.
+        inventory.db.execute(
+            'CREATE TEMP TABLE pending_tiles (tile_index INTEGER PRIMARY KEY, name TEXT NOT NULL)'
+        )
+        with inventory.db:
+            inventory.db.execute(
+                'INSERT INTO temp.pending_tiles(tile_index, name) '
+                'SELECT d.tile_index, d.name FROM temp.scanned d '
+                'LEFT JOIN sources s ON s.name = d.name '
+                'WHERE s.name IS NULL'
+            )
+        pending_count = inventory.db.execute(
+            'SELECT COUNT(*) FROM temp.pending_tiles'
+        ).fetchone()[0]
+        shard_scan_seconds = time.perf_counter() - scan_began
+
+        import_began = time.perf_counter()
         if recheck_imported:
             missing = inventory.db.execute(
                 'SELECT 1 FROM sources s LEFT JOIN temp.scanned d '
@@ -653,6 +826,7 @@ def _prepare(directory, work, job, threads, recheck_imported, verify_relations,
                             chunk = cursor.fetchmany(RECHECK_CHUNK_SIZE)
             finally:
                 cursor.close()
+        inventory.db.execute('DROP TABLE IF EXISTS temp.scanned')
 
         def commit(result):
             records, count, tmp = result
@@ -665,21 +839,6 @@ def _prepare(directory, work, job, threads, recheck_imported, verify_relations,
             action = 'validated' if verify_relations else 'imported'
             log_message(f'{action} raw reports={sum(r["count"] for r in records.values())} '
                   f'shards={len(records)}')
-
-        # Materialize pending tiles in a single covering-index anti-join pass
-        # against sources(name) so counting and keyset batching never re-scan
-        # already-imported shards or touch the sources table heap.
-        inventory.db.execute(
-            'CREATE TEMP TABLE pending_tiles (tile_index INTEGER PRIMARY KEY, name TEXT NOT NULL)'
-        )
-        with inventory.db:
-            inventory.db.execute(
-                'INSERT INTO temp.pending_tiles(tile_index, name) '
-                'SELECT d.tile_index, d.name FROM temp.scanned d '
-                'LEFT JOIN sources s ON s.name = d.name '
-                'WHERE s.name IS NULL'
-            )
-        inventory.db.execute('DROP TABLE IF EXISTS temp.scanned')
 
         def next_pending_batch(last_tile_index):
             if last_tile_index is None:
@@ -698,9 +857,6 @@ def _prepare(directory, work, job, threads, recheck_imported, verify_relations,
                 return [], last_tile_index
             return [directory / name for _, name in rows], rows[-1][0]
 
-        pending_count = inventory.db.execute(
-            'SELECT COUNT(*) FROM temp.pending_tiles'
-        ).fetchone()[0]
         batch_count = (pending_count + SHARD_BATCH_SIZE - 1) // SHARD_BATCH_SIZE
         workers = min(threads, batch_count)
         if pending_count:
@@ -742,10 +898,33 @@ def _prepare(directory, work, job, threads, recheck_imported, verify_relations,
                             for result in pool.imap(_verification_task, window, chunksize=1):
                                 commit(result)
         # All paths are container paths, independent of Windows host spelling.
-        inventory.write_relations_list(work / 'relations.list')
+        relations_list = work / 'relations.list'
+        if pending_count == 0 and inventory.relations_list_matches(relations_list):
+            relations_list_rewritten = False
+        else:
+            inventory.write_relations_list(relations_list)
+            relations_list_rewritten = True
+        import_seconds = time.perf_counter() - import_began
+        prepare_seconds = time.monotonic() - began
+        if timings is not None:
+            timings.update(
+                shard_scan_seconds=shard_scan_seconds,
+                import_seconds=import_seconds,
+                prepare_seconds=prepare_seconds,
+                pending_shards=pending_count,
+                relations_list_rewritten=relations_list_rewritten,
+                scan_mode=scan_mode,
+            )
         shard_count, total, qnext = inventory.totals()
         log_message(f'available raw reports={total} shards={shard_count}')
-        log_message(f'prepare_seconds={time.monotonic() - began:.6f} verification_workers={workers}')
+        log_message(
+            f'prepare_seconds={prepare_seconds:.6f} '
+            f'shard_scan_seconds={shard_scan_seconds:.6f} '
+            f'import_seconds={import_seconds:.6f} '
+            f'scan_mode={scan_mode} '
+            f'relations_list_rewritten={int(relations_list_rewritten)} '
+            f'verification_workers={workers}'
+        )
         return total, qnext
     finally:
         inventory.db.execute('DROP TABLE IF EXISTS temp.pending_tiles')
@@ -970,23 +1149,29 @@ def tile_count(work):
 def estimate_round_tiles(default_tiles, requested_additional=None, *,
                          distinct_delta=0, tiles_delta=0,
                          distinct_total=0, tiles_total=0,
-                         safety_factor=1.15, max_scale=100):
+                         safety_factor=1.15, max_scale=100,
+                         early_max_scale=None):
     """Estimate additional tiles for an incremental round from Msieve's request.
 
     Uses recent observed unique yield (distinct relations per tile) when
     available, falling back to cumulative yield, and bounds the estimate to
-    [default_tiles, default_tiles * max_scale].
+    [default_tiles, default_tiles * effective_max_scale]. When early_max_scale
+    is set and no incremental delta yield has been observed yet, caps scaling
+    so unstable early samples do not over-collect.
     """
     if not requested_additional or requested_additional <= 0:
         return default_tiles
     if tiles_delta > 0 and distinct_delta > 0:
         yield_per_tile = distinct_delta / tiles_delta
+        effective_max_scale = max_scale
     elif tiles_total > 0 and distinct_total > 0:
         yield_per_tile = distinct_total / tiles_total
+        effective_max_scale = (min(max_scale, early_max_scale)
+                               if early_max_scale is not None else max_scale)
     else:
         return default_tiles
     needed = math.ceil((requested_additional * safety_factor) / yield_per_tile)
-    return max(default_tiles, min(needed, default_tiles * max_scale))
+    return max(default_tiles, min(needed, default_tiles * effective_max_scale))
 
 
 def collect(args, job, target, relation_count=0):
@@ -1009,28 +1194,67 @@ def collect(args, job, target, relation_count=0):
             cmd += ['--' + key.replace('_', '-'), str(value)]
     cmd += list(getattr(args, 'native_options', ()))
     lock = getattr(args, 'work_lock', None)
+    popen_opts = dict(stderr=subprocess.PIPE, text=True, encoding='utf-8', errors='replace')
     if lock is None:
-        subprocess.run(cmd, check=True)
-        return
-    proc = lock.popen(cmd)
+        proc = subprocess.Popen(cmd, **popen_opts)
+        try:
+            fb_info = _tee_collector_stderr(getattr(proc, 'stderr', None))
+            rc = proc.wait()
+            if rc:
+                raise subprocess.CalledProcessError(rc, cmd)
+            return fb_info
+        except BaseException:
+            if proc.poll() is None:
+                proc.terminate()
+            proc.wait()
+            raise
+        finally:
+            stderr_stream = getattr(proc, 'stderr', None)
+            if isinstance(stderr_stream, io.IOBase):
+                stderr_stream.close()
+    proc = lock.popen(cmd, **popen_opts)
     try:
+        fb_info = _tee_collector_stderr(getattr(proc, 'stderr', None))
         rc = proc.wait()
         if rc:
             raise subprocess.CalledProcessError(rc, cmd)
+        return fb_info
     except BaseException:
         if proc.poll() is None:
             proc.terminate()
         proc.wait()
         raise
     finally:
+        stderr_stream = getattr(proc, 'stderr', None)
+        if isinstance(stderr_stream, io.IOBase):
+            stderr_stream.close()
         if proc.poll() is not None:
             args.collection_peak_rss_bytes = max(getattr(args, 'collection_peak_rss_bytes', 0),
                                                 peak_rss(proc) or 0)
             lock.child_done()
 
 
+def _invoke_prepare(directory, work, job, threads, recheck_imported, verify_relations,
+                    *, min_tile_index=None, max_tile_index=None, timings=None):
+    kwargs = {}
+    if min_tile_index is not None:
+        kwargs['min_tile_index'] = min_tile_index
+    if max_tile_index is not None:
+        kwargs['max_tile_index'] = max_tile_index
+    if timings is not None:
+        kwargs['timings'] = timings
+    if kwargs:
+        try:
+            return prepare(directory, work, job, threads, recheck_imported,
+                           verify_relations, **kwargs)
+        except TypeError as error:
+            if 'unexpected keyword argument' not in str(error):
+                raise
+    return prepare(directory, work, job, threads, recheck_imported, verify_relations)
+
+
 def main(argv=None, native_options=(), msieve_executable=None, collection_seconds=0,
-         collection_peak_rss_bytes=0, auto_tiles=None):
+         collection_peak_rss_bytes=0, auto_tiles=None, fb_stats=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--poly-file', type=Path, required=True)
     p.add_argument('--relation-dir', type=Path, required=True)
@@ -1069,10 +1293,84 @@ def main(argv=None, native_options=(), msieve_executable=None, collection_second
     started = time.monotonic()
     try:
         metrics_path = args.work_dir / 'filtering.json'
+        is_restart = (
+            (args.work_dir / 'imports.sqlite3').exists()
+            or (args.work_dir / 'imports.json').exists()
+            or metrics_path.exists()
+        )
         previous_metrics = json.loads(metrics_path.read_text()) if metrics_path.exists() else {}
         collection_seconds += previous_metrics.get('collection_seconds', 0)
         args.collection_peak_rss_bytes = max(collection_peak_rss_bytes,
                                             previous_metrics.get('collection_peak_rss_bytes') or 0)
+        fb_setup_seconds = float(previous_metrics.get('fb_setup_seconds', 0.0) or 0.0)
+        shard_scan_seconds = float(previous_metrics.get('shard_scan_seconds', 0.0) or 0.0)
+        import_seconds = float(previous_metrics.get('import_seconds', 0.0) or 0.0)
+        prev_fb_cache = previous_metrics.get('fb_cache') if isinstance(previous_metrics.get('fb_cache'), dict) else {}
+        fb_cache_counts = {
+            'hits': int(prev_fb_cache.get('hits', 0) or 0),
+            'misses': int(prev_fb_cache.get('misses', 0) or 0),
+            'corrupt': int(prev_fb_cache.get('corrupt', 0) or 0),
+            'last': prev_fb_cache.get('last'),
+        }
+        round_timings = list(previous_metrics.get('round_timings') or [])
+
+        def record_fb_stats(stats):
+            nonlocal fb_setup_seconds
+            if not isinstance(stats, dict) or not stats:
+                return None, 0.0
+            sec = float(stats.get('fb_setup_seconds', 0.0) or 0.0)
+            status = stats.get('fb_cache')
+            fb_setup_seconds += sec
+            if status == 'hit':
+                fb_cache_counts['hits'] += 1
+            elif status == 'miss':
+                fb_cache_counts['misses'] += 1
+            elif status == 'corrupt':
+                fb_cache_counts['corrupt'] += 1
+            if status is not None:
+                fb_cache_counts['last'] = status
+            return status, sec
+
+        initial_fb_cache, initial_fb_sec = record_fb_stats(fb_stats)
+
+        def resolve_run_mode():
+            if is_restart:
+                return 'restart'
+            if initial_fb_cache == 'hit' or (
+                fb_cache_counts['hits'] > 0 and
+                fb_cache_counts['misses'] == 0 and
+                fb_cache_counts['corrupt'] == 0
+            ):
+                return 'warm'
+            return 'cold'
+
+        def apply_metrics(summary):
+            phases = summary.get('phases') or {}
+            dedup_seconds = float(summary.get('dedup_seconds', 0.0) or 0.0)
+            filter_seconds = _sum_phase_seconds(phases, 'filter')
+            la_seconds = _sum_phase_seconds(phases, 'la')
+            sqrt_seconds = _sum_phase_seconds(phases, 'sqrt')
+            summary.update(
+                run_mode=resolve_run_mode(),
+                collection_seconds=collection_seconds,
+                fb_setup_seconds=fb_setup_seconds,
+                shard_scan_seconds=shard_scan_seconds,
+                import_seconds=import_seconds,
+                fb_cache=dict(fb_cache_counts),
+                phase_timings={
+                    'fb_setup_seconds': fb_setup_seconds,
+                    'shard_scan_seconds': shard_scan_seconds,
+                    'import_seconds': import_seconds,
+                    'dedup_seconds': dedup_seconds,
+                    'filter_seconds': filter_seconds,
+                    'la_seconds': la_seconds,
+                    'sqrt_seconds': sqrt_seconds,
+                },
+                round_timings=list(round_timings),
+                collection_peak_rss_bytes=args.collection_peak_rss_bytes or None,
+            )
+            return summary
+
         job = read_job(args.relation_dir, args.poly_file)
         dest = args.work_dir / 'job.poly'
         if dest.exists() and dest.read_bytes() != args.poly_file.read_bytes():
@@ -1085,10 +1383,41 @@ def main(argv=None, native_options=(), msieve_executable=None, collection_second
                 ['docker', 'image', 'inspect', '--format', '{{.Id}}', args.image], text=True).strip()
             if args.cado_backend == 'cognition':
                 probe_cado_gpu(args)
-        import_started = time.perf_counter()
-        total, qnext = prepare(args.relation_dir, args.work_dir, job, args.threads,
-                               args.recheck_imported, args.verify_relations)
-        import_seconds = previous_metrics.get('import_seconds', 0) + time.perf_counter() - import_started
+
+        def run_prepare_round(*, round_mode, min_tile_index=None, max_tile_index=None,
+                              round_fb_cache=None, round_fb_seconds=0.0):
+            nonlocal shard_scan_seconds, import_seconds
+            prep_timings = {}
+            prep_started = time.perf_counter()
+            res_total, res_qnext = _invoke_prepare(
+                args.relation_dir, args.work_dir, job, args.threads,
+                args.recheck_imported, args.verify_relations,
+                min_tile_index=min_tile_index, max_tile_index=max_tile_index,
+                timings=prep_timings,
+            )
+            elapsed = time.perf_counter() - prep_started
+            r_scan = float(prep_timings.get('shard_scan_seconds', 0.0))
+            r_imp = float(prep_timings.get('import_seconds', elapsed))
+            shard_scan_seconds += r_scan
+            import_seconds += r_imp
+            round_timings.append({
+                'round': len(round_timings) + 1,
+                'mode': round_mode,
+                'scan_mode': prep_timings.get('scan_mode', 'full'),
+                'pending_shards': int(prep_timings.get('pending_shards', 0)),
+                'relations_list_rewritten': bool(prep_timings.get('relations_list_rewritten', False)),
+                'fb_cache': round_fb_cache,
+                'fb_setup_seconds': round_fb_seconds,
+                'shard_scan_seconds': r_scan,
+                'import_seconds': r_imp,
+            })
+            return res_total, res_qnext
+
+        total, qnext = run_prepare_round(
+            round_mode=resolve_run_mode(),
+            round_fb_cache=initial_fb_cache,
+            round_fb_seconds=initial_fb_sec,
+        )
         if args.postprocessor == 'msieve':
             from . import msieve
             if msieve_executable is None:
@@ -1099,8 +1428,7 @@ def main(argv=None, native_options=(), msieve_executable=None, collection_second
                 msieve.postprocess(args.work_dir, job, msieve_executable, args.threads,
                                    lock, prepare_only=True)
                 summary = json.loads(metrics_path.read_text())
-                summary.update(collection_seconds=collection_seconds, import_seconds=import_seconds,
-                               collection_peak_rss_bytes=args.collection_peak_rss_bytes or None)
+                apply_metrics(summary)
                 atomic_json(metrics_path, summary)
         if args.prepare_only:
             return 0
@@ -1118,13 +1446,15 @@ def main(argv=None, native_options=(), msieve_executable=None, collection_second
                 break
             # Native collection stops on actual accepted reports, not an extrapolated yield.
             collect_started = time.perf_counter()
-            collect(args, job, args.max_tiles, relation_count=wanted - total)
+            fb_info = collect(args, job, args.max_tiles, relation_count=wanted - total)
             collection_seconds += time.perf_counter() - collect_started
+            c_fb_cache, c_fb_sec = record_fb_stats(fb_info)
             previous = total
-            import_started = time.perf_counter()
-            total, qnext = prepare(args.relation_dir, args.work_dir, job, args.threads,
-                                   args.recheck_imported, args.verify_relations)
-            import_seconds += time.perf_counter() - import_started
+            total, qnext = run_prepare_round(
+                round_mode='warm' if c_fb_cache == 'hit' else resolve_run_mode(),
+                round_fb_cache=c_fb_cache,
+                round_fb_seconds=c_fb_sec,
+            )
             if total <= previous:
                 raise RuntimeError('GPU collection produced no new reports; q range may be exhausted')
         prev_distinct = None
@@ -1136,12 +1466,15 @@ def main(argv=None, native_options=(), msieve_executable=None, collection_second
                                                         args.threads, lock)
                 summary_path = args.work_dir / 'filtering.json'
                 summary = json.loads(summary_path.read_text())
-                summary.update(collection_seconds=collection_seconds, import_seconds=import_seconds)
-                summary['collection_peak_rss_bytes'] = args.collection_peak_rss_bytes or None
+                apply_metrics(summary)
                 atomic_json(summary_path, summary)
             else:
                 factors, needs_more = run_cado(cado_command(args, job, qnext),
                                                args.work_dir / 'finish.log', job['n'], lock)
+                if metrics_path.exists():
+                    summary = json.loads(metrics_path.read_text())
+                    apply_metrics(summary)
+                    atomic_json(metrics_path, summary)
             if factors:
                 if not all(1 < f < job['n'] for f in factors) or math.prod(factors) != job['n']:
                     raise RuntimeError('postprocessor factor verification failed')
@@ -1175,7 +1508,8 @@ def main(argv=None, native_options=(), msieve_executable=None, collection_second
                 round_tiles = estimate_round_tiles(
                     args.tiles_per_round, requested,
                     distinct_delta=distinct_delta, tiles_delta=tiles_delta,
-                    distinct_total=current_distinct, tiles_total=current_tiles)
+                    distinct_total=current_distinct, tiles_total=current_tiles,
+                    early_max_scale=4 if prev_distinct is None else None)
                 prev_distinct, prev_tiles = current_distinct, current_tiles
                 log_message(f'incremental sizing: requested_additional={requested} '
                             f'distinct={current_distinct} tiles={current_tiles} '
@@ -1187,13 +1521,17 @@ def main(argv=None, native_options=(), msieve_executable=None, collection_second
                 log_message('GPU tile budget exhausted; no factors found')
                 return 1
             collect_started = time.perf_counter()
-            collect(args, job, target)
+            fb_info = collect(args, job, target)
             collection_seconds += time.perf_counter() - collect_started
+            c_fb_cache, c_fb_sec = record_fb_stats(fb_info)
             previous = total
-            import_started = time.perf_counter()
-            total, qnext = prepare(args.relation_dir, args.work_dir, job, args.threads,
-                                   args.recheck_imported, args.verify_relations)
-            import_seconds += time.perf_counter() - import_started
+            total, qnext = run_prepare_round(
+                round_mode='warm' if c_fb_cache == 'hit' else resolve_run_mode(),
+                min_tile_index=next_tile,
+                max_tile_index=target,
+                round_fb_cache=c_fb_cache,
+                round_fb_seconds=c_fb_sec,
+            )
             if total <= previous:
                 raise RuntimeError('GPU collection produced no new reports; q range may be exhausted')
     finally:

@@ -47,14 +47,16 @@ def require_polyselect_docker():
 
 
 def collect_initial(command):
-    with subprocess.Popen(command) as process:
+    with subprocess.Popen(command, stderr=subprocess.PIPE, text=True,
+                          encoding='utf-8', errors='replace') as process:
         try:
+            fb_info = finish._tee_collector_stderr(getattr(process, 'stderr', None))
             rc = process.wait()
         except BaseException:
             process.terminate()
             process.wait()
             raise
-        return rc, peak_rss(process) or 0
+        return rc, peak_rss(process) or 0, fb_info
 
 
 def save_job_polynomial(source, snapshot):
@@ -217,6 +219,7 @@ def main(argv=None):
     snapshot = args.work_dir / 'job.poly'
     collection_seconds = 0
     collection_peak = 0
+    initial_fb = None
     batch = args.tiles or (256 if len(str(n)) > 150 else 10000)
     finish.log_message(f'factorization: relations={args.relation_dir} work={args.work_dir}')
     if not manifest.exists():
@@ -260,8 +263,12 @@ def main(argv=None):
         else:
             finish.log_message(f'initial raw relation target={wanted}; filtering determines sufficiency')
         collection_started = time.perf_counter()
-        rc, collection_peak = collect_initial(cmd + ['--sieve-only', '--relation-dir', str(args.relation_dir),
-                                                   '--tiles', str(initial_tiles), '--relations-target', str(wanted)])
+        collected = collect_initial(cmd + ['--sieve-only', '--relation-dir', str(args.relation_dir),
+                                           '--tiles', str(initial_tiles), '--relations-target', str(wanted)])
+        if len(collected) == 2:
+            rc, collection_peak = collected
+        else:
+            rc, collection_peak, initial_fb = collected
         collection_seconds += time.perf_counter() - collection_started
         if rc or not manifest.exists():
             # Native pre-processing may already have printed verified factors.
@@ -303,7 +310,8 @@ def main(argv=None):
         opts += ['--gpu-binary', str(args.gpu_binary or backend)]
     return finish.main(opts, native_options=native_options,
                        collection_seconds=collection_seconds, collection_peak_rss_bytes=collection_peak,
-                       auto_tiles=(args.postprocessor == 'msieve' and args.tiles is None))
+                       auto_tiles=(args.postprocessor == 'msieve' and args.tiles is None),
+                       fb_stats=initial_fb)
 
 
 if __name__ == '__main__':
