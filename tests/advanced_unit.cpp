@@ -1,13 +1,33 @@
 #include "src/core.hpp"
 #include "src/filter.hpp"
 #include <boost/multiprecision/cpp_int.hpp>
+#include <array>
 #include <random>
 #include <cassert>
 #include <iostream>
+#include <sstream>
+#include <unordered_set>
 using namespace gnfs;
 using Big=boost::multiprecision::cpp_int;
 struct R {std::vector<std::string> odd;};
+struct RKey {std::vector<FactorKey> odd;};
 static unsigned rank64(const std::vector<U>& a){U p[64]{};unsigned r=0;for(U x:a){for(unsigned j=0;j<64&&x;j++)if(x&(U(1)<<j)){if(!p[j]){p[j]=x;++r;break;}x^=p[j];}}return r;}
+static size_t floor_log2_sz(size_t n){size_t k=0;while(n>1){n>>=1;++k;}return k;}
+struct TrackedVal{
+ static inline size_t live=0;
+ static inline size_t peak=0;
+ U val=1;
+ static void reset(){live=0;peak=0;}
+ static void bump(){++live;if(live>peak)peak=live;}
+ TrackedVal():val(1){bump();}
+ explicit TrackedVal(U v):val(v){bump();}
+ TrackedVal(const TrackedVal& o):val(o.val){bump();}
+ TrackedVal(TrackedVal&& o)noexcept:val(o.val){o.val=0;bump();}
+ TrackedVal& operator=(const TrackedVal& o)=default;
+ TrackedVal& operator=(TrackedVal&& o)noexcept{val=o.val;o.val=0;return *this;}
+ ~TrackedVal(){--live;}
+};
+template<class T,class Mul>static T ref_balanced_product(std::vector<T> a,T identity,Mul mul){if(a.empty())return identity;while(a.size()>1){size_t j=0;for(size_t i=0;i+1<a.size();i+=2,j++){T x=mul(a[i],a[i+1]);a[j]=std::move(x);}if(a.size()&1){if(j!=a.size()-1)a[j]=std::move(a.back());j++;}a.resize(j);}return std::move(a.front());}
 int main(){std::mt19937_64 rng(29);
  // Device compression preserves the congruence, not the unused original r.
  // Exercise both charts, prime powers, exceptional determinants and translations
@@ -52,4 +72,159 @@ int main(){std::mt19937_64 rng(29);
   std::cout<<"ECM precomputed-schedule equivalence test OK\n";}
  for(int t=0;t<1000;t++){unsigned n=1+rng()%64,c=1+rng()%64;std::vector<R> rs(n);std::vector<U> mat(n);for(unsigned i=0;i<n;i++)for(unsigned j=0;j<c;j++)if(rng()%7==0){rs[i].odd.push_back(std::to_string(j));mat[i]|=U(1)<<j;}auto deps=dependencies(rs,0,false);assert(deps.size()==n-rank64(mat));std::vector<U> dv;for(auto& ids:deps){U x=0,v=0;for(auto i:ids){assert(i<n);x^=mat[i];v^=U(1)<<i;}assert(x==0&&v);dv.push_back(v);}assert(rank64(dv)==deps.size());}
  std::cout<<"1000 sparse filtering / dependency rank and reconstruction tests OK\n";
+ // Issue #22 (MEM-10): FactorKey uniqueness, ordering, hashing, checkpoint round-trip, and typed dependencies().
+ {
+  std::vector<FactorKey> keys{
+   FactorKey{2,0,0},FactorKey{3,0,0},FactorKey{UINT64_MAX,0,0},
+   FactorKey{2,0,1},FactorKey{2,1,1},FactorKey{1000000007ULL,123456789ULL,1},FactorKey{UINT64_MAX,UINT64_MAX-1,1},
+   FactorKey{0,0,2},FactorKey{1,0,2},
+   FactorKey{0,0,3},FactorKey{15,0,3},
+   FactorKey{0,0,4}
+  };
+  std::unordered_set<FactorKey,FactorKeyHash> kset;
+  for(const auto& k:keys){
+   assert(kset.insert(k).second);
+   std::ostringstream os;os<<k;
+   FactorKey parsed{};
+   assert(parse_factor_key(os.str(),parsed)&&parsed==k);
+  }
+  assert(kset.size()==keys.size());
+  for(size_t i=0;i<keys.size();i++)for(size_t j=i+1;j<keys.size();j++){
+   assert(keys[i]!=keys[j]);
+   assert(keys[i]<keys[j]&&!(keys[j]<keys[i]));
+  }
+  FactorKey bad{};
+  for(const char* s:{"","1:2","1:2:3:4","256:1:0","1:abc:0","1:18446744073709551616:0",":1:0","0::0","0:1:"}){
+   assert(!parse_factor_key(s,bad));
+  }
+  for(int t=0;t<1000;t++){
+   unsigned n=1+rng()%64,c=1+rng()%64;
+   std::vector<FactorKey> col_keys(c);
+   for(unsigned j=0;j<c;j++){
+    uint8_t kind=uint8_t(j%5);
+    U p=kind==0?(U(j)+2):kind==1?((U(1)<<33)+j*2+1):U(j);
+    U root=kind==1?(U(j)*1315423911ULL):0;
+    col_keys[j]=FactorKey{p,root,kind};
+   }
+   std::vector<RKey> rs(n);std::vector<U> mat(n);
+   for(unsigned i=0;i<n;i++)for(unsigned j=0;j<c;j++)if(rng()%7==0){rs[i].odd.push_back(col_keys[j]);mat[i]|=U(1)<<j;}
+   auto deps=dependencies(rs,0,false);
+   assert(deps.size()==n-rank64(mat));
+   std::vector<U> dv;
+   for(auto& ids:deps){
+    assert(std::is_sorted(ids.begin(),ids.end())&&std::adjacent_find(ids.begin(),ids.end())==ids.end());
+    U x=0,v=0;
+    for(auto i:ids){assert(i<n);x^=mat[i];v^=U(1)<<i;}
+    assert(x==0&&v);
+    dv.push_back(v);
+   }
+   assert(rank64(dv)==deps.size());
+  }
+  // Larger sparse matrix exercising dense columns (>64), singleton cascades, degree-2 chains, and multi-dependency DAG expansion.
+  {
+   const size_t nrows=360,ncols=260;
+   std::vector<RKey> rs(nrows);
+   // Dense columns (kind=3, 0..7): ~50% density (~180 rows each > kSmallDeg=64).
+   for(size_t i=0;i<nrows;i++){
+    for(size_t c=0;c<8;c++)if(rng()%2==0)rs[i].odd.push_back(FactorKey{U(c),0,3});
+    // Sparse random columns (kind=1, 8..180)
+    for(size_t k=0;k<4;k++){size_t c=8+rng()%172;rs[i].odd.push_back(FactorKey{U(c),U(c)*7+3,1});}
+   }
+   // Singleton cascade rows (rows 0..19 get unique singleton columns 200..219)
+   for(size_t i=0;i<20;i++)rs[i].odd.push_back(FactorKey{U(200+i),0,0});
+   // Degree-2 merge chain across rows 20..59 using columns 220..258
+   for(size_t k=0;k<39;k++){
+    FactorKey ck{U(220+k),U(k),1};
+    rs[20+k].odd.push_back(ck);
+    rs[21+k].odd.push_back(ck);
+   }
+   // Canonicalize each row (sorted unique mod 2)
+   for(auto& r:rs){
+    std::sort(r.odd.begin(),r.odd.end());
+    size_t out=0;for(size_t a=0;a<r.odd.size();){size_t b=a+1;while(b<r.odd.size()&&r.odd[b]==r.odd[a])++b;if((b-a)&1)r.odd[out++]=r.odd[a];a=b;}
+    r.odd.resize(out);
+   }
+   auto deps=dependencies(rs,0,false);
+   assert(deps.size()>=nrows-ncols);
+   for(const auto& ids:deps){
+    assert(!ids.empty()&&std::is_sorted(ids.begin(),ids.end())&&std::adjacent_find(ids.begin(),ids.end())==ids.end());
+    std::unordered_set<FactorKey,FactorKeyHash> parity;
+    for(size_t idx:ids){
+     assert(idx<nrows);
+     for(const auto& k:rs[idx].odd){auto [it,ins]=parity.insert(k);if(!ins)parity.erase(it);}
+    }
+    assert(parity.empty());
+   }
+   // Verify dependencies are linearly independent over GF(2) (full nullspace dimension).
+   std::vector<std::vector<size_t>> piv(nrows);
+   size_t dep_rank=0;
+   for(auto d:deps){
+    while(!d.empty()){
+     auto& p=piv[d.front()];
+     if(p.empty()){p=std::move(d);++dep_rank;break;}
+     d=sx(d,p);
+    }
+   }
+   assert(dep_rank==deps.size());
+  }
+  std::cout<<"1000 FactorKey sparse filtering + large matrix DAG expansion tests OK\n";
+ }
+ // Issue #22 (MEM-10): CarryProduct exact equivalence (Big, non-commutative 2x2 matrix, polynomial) and O(log r) peak live objects.
+ {
+  using Mat2=std::array<Big,4>;
+  auto mat_mul=[](const Mat2& a,const Mat2& b)->Mat2{
+   return {a[0]*b[0]+a[1]*b[2],a[0]*b[1]+a[1]*b[3],a[2]*b[0]+a[3]*b[2],a[2]*b[1]+a[3]*b[3]};
+  };
+  const Mat2 mat_id{1,0,0,1};
+  using Poly3=std::array<Big,3>; // mod x^3 - 2
+  auto poly_mul=[](const Poly3& a,const Poly3& b)->Poly3{
+   Big c0=a[0]*b[0],c1=a[0]*b[1]+a[1]*b[0],c2=a[0]*b[2]+a[1]*b[1]+a[2]*b[0],c3=a[1]*b[2]+a[2]*b[1],c4=a[2]*b[2];
+   return {c0+2*c3,c1+2*c4,c2};
+  };
+  const Poly3 poly_id{1,0,0};
+  auto big_mul=[](const Big& a,const Big& b)->Big{return a*b;};
+  for(size_t r:{size_t(0),size_t(1),size_t(2),size_t(3),size_t(7),size_t(8),size_t(9),size_t(15),size_t(16),size_t(17),size_t(100)}){
+   std::vector<Big> bs;std::vector<Mat2> ms;std::vector<Poly3> ps;
+   Big naive_big=1;Mat2 naive_mat=mat_id;Poly3 naive_poly=poly_id;
+   CarryProduct<Big,decltype(big_mul)> cp_big(big_mul);
+   CarryProduct<Mat2,decltype(mat_mul)> cp_mat(mat_mul);
+   CarryProduct<Poly3,decltype(poly_mul)> cp_poly(poly_mul);
+   for(size_t i=0;i<r;i++){
+    Big bv=Big(int64_t(rng()%200001)-100000);if(bv==0)bv=7;
+    bs.push_back(bv);naive_big*=bv;cp_big.push(bv);
+    Mat2 mv{Big(int(rng()%11)-5),Big(int(rng()%11)-5),Big(int(rng()%11)-5),Big(int(rng()%11)-5)};
+    ms.push_back(mv);naive_mat=mat_mul(naive_mat,mv);cp_mat.push(mv);
+    Poly3 pv{Big(int(rng()%19)-9),Big(int(rng()%19)-9),Big(int(rng()%19)-9)};
+    ps.push_back(pv);naive_poly=poly_mul(naive_poly,pv);cp_poly.push(pv);
+    assert(cp_big.live_slots()<=floor_log2_sz(i+1)+1);
+    assert(cp_mat.live_slots()<=floor_log2_sz(i+1)+1);
+    assert(cp_poly.live_slots()<=floor_log2_sz(i+1)+1);
+   }
+   Big got_big=cp_big.finish_or([](){return Big(1);});
+   Mat2 got_mat=cp_mat.finish_or([&](){return mat_id;});
+   Poly3 got_poly=cp_poly.finish_or([&](){return poly_id;});
+   assert(got_big==naive_big&&got_big==ref_balanced_product(bs,Big(1),big_mul));
+   assert(got_mat==naive_mat&&got_mat==ref_balanced_product(ms,mat_id,mat_mul));
+   assert(got_poly==naive_poly&&got_poly==ref_balanced_product(ps,poly_id,poly_mul));
+   // Peak live object bound test: <= floor(log2(r)) + 2 for r >= 1.
+   TrackedVal::reset();
+   U expected_mod=1;
+   {
+    auto tv_mul=[](const TrackedVal& a,const TrackedVal& b){return TrackedVal((a.val*b.val)%1000000007ULL);};
+    CarryProduct<TrackedVal,decltype(tv_mul)> cp_tv(tv_mul);
+    for(size_t i=0;i<r;i++){
+     U v=1+rng()%1000000006ULL;
+     expected_mod=(expected_mod*v)%1000000007ULL;
+     cp_tv.push(TrackedVal(v));
+     assert(cp_tv.live_slots()<=floor_log2_sz(i+1)+1);
+    }
+    TrackedVal res=cp_tv.finish_or([](){return TrackedVal(1);});
+    assert(res.val==expected_mod);
+   }
+   assert(TrackedVal::live==0);
+   size_t max_peak=r==0?1:(floor_log2_sz(r)+2);
+   assert(TrackedVal::peak<=max_peak);
+  }
+  std::cout<<"CarryProduct equivalence (Big/Mat2/Poly3) + O(log r) peak-live tests OK\n";
+ }
 }
