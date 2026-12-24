@@ -1,8 +1,10 @@
 #include "src/driver.hpp"
+#include "src/wide.hpp"
 #include "src/word128.hpp"
 #include <boost/multiprecision/cpp_int.hpp>
 #include <cassert>
 #include <algorithm>
+#include <cstdlib>
 #include <iostream>
 #include <random>
 using namespace gnfs;
@@ -10,6 +12,18 @@ using Big=boost::multiprecision::cpp_int;
 static Big big(W128 a){return (Big(a.hi)<<64)+a.lo;}
 static W128 word(Big a){return {U((a&((Big(1)<<64)-1)).convert_to<U>()),U((a>>64).convert_to<U>())};}
 static Big bgcd(Big a,Big b){while(b!=0){Big t=a%b;a=b;b=t;}return a;}
+static void set_test_env(const char* name,const char* value){
+#ifdef _WIN32
+ _putenv_s(name,value?value:"");
+#else
+ if(value&&*value)setenv(name,value,1);else unsetenv(name);
+#endif
+}
+struct ScopedEnv{
+ std::string name,prev;bool had=false;
+ ScopedEnv(const char* n,const char* val):name(n){if(const char* old=std::getenv(n)){had=true;prev=old;}set_test_env(n,val);}
+ ~ScopedEnv(){set_test_env(name.c_str(),had?prev.c_str():nullptr);}
+};
 int main(){
  try{
   std::mt19937_64 rng(582431);std::vector<W128> in;
@@ -333,7 +347,251 @@ int main(){
     std::sort(got.begin(),got.end());assert(got==exp);
    }
   }
+  // Issue #3 (PERF-03): device-guarded fused/resieve kernels (normal & skip paths).
+  {
+   // 1) exact_side_list_dev matches exact_side_list and skips on state/prev_state overflow.
+   Tile t{1,0,0,1,-16,1,32,4};
+   WideSpec sp{2,1};
+   std::vector<V> co{5u,0u,1u,0u},sg{1u,0u}; // g(a,b) = a - 5b
+   // pos 17 -> (a=1,b=1) coprime, norm=-4; pos 50 -> (a=2,b=2) non-coprime;
+   // pos 19 -> (a=3,b=1) coprime, norm=-2; pos 21 -> (a=5,b=1) zero norm;
+   // pos 25 -> (a=9,b=1) coprime, norm=4.
+   std::vector<V> pos_list{17u|(1u<<31),50u|(1u<<31),19u,21u,25u};
+   std::vector<V> sc_list{0u,0u,500u,500u,0u};
+   V amt=V(pos_list.size()),nw=4;
+   CUdeviceptr d_co=allocate(co.size()*sizeof(V),co.data());
+   CUdeviceptr d_sg=allocate(sg.size()*sizeof(V),sg.data());
+   CUdeviceptr d_pos=allocate(pos_list.size()*sizeof(V),pos_list.data());
+   CUdeviceptr d_sc=allocate(sc_list.size()*sizeof(V),sc_list.data());
+   CUdeviceptr d_bref=allocate(nw*sizeof(V),nullptr),d_bdev=allocate(nw*sizeof(V),nullptr);
+   CUdeviceptr d_err=allocate(sizeof(V),nullptr),d_st=allocate(3*sizeof(V),nullptr),d_pst=allocate(3*sizeof(V),nullptr);
+   for(bool fin:{false,true}){
+    d.check(d.cuMemsetD8_v2(d_bref,0,nw*sizeof(V)),"zero bref");
+    d.check(d.cuMemsetD8_v2(d_bdev,0,nw*sizeof(V)),"zero bdev");
+    d.check(d.cuMemsetD8_v2(d_err,0,sizeof(V)),"zero err");
+    std::vector<V> st_ok{0u,0u,amt},pst_ok{0u,0u,0u};
+    d.check(d.cuMemcpyHtoD_v2(d_st,st_ok.data(),3*sizeof(V)),"upload st_ok");
+    d.check(d.cuMemcpyHtoD_v2(d_pst,pst_ok.data(),3*sizeof(V)),"upload pst_ok");
+    d.launch("exact_side_list",1,32,amt,d_pos,d_sc,t,sp,d_co,d_sg,V(1),V(0),U(0),fin,d_bref,d_err);
+    // Launch with only 2 threads to exercise grid-stride looping across all 5 items.
+    d.launch("exact_side_list_dev",1,2,d_st,d_pst,amt,d_pos,d_sc,t,sp,d_co,d_sg,V(1),V(0),U(0),fin,d_bdev,d_err);
+    std::vector<V> bref(nw),bdev(nw);V errv=99;
+    d.check(d.cuMemcpyDtoH_v2(bref.data(),d_bref,nw*sizeof(V)),"read bref");
+    d.check(d.cuMemcpyDtoH_v2(bdev.data(),d_bdev,nw*sizeof(V)),"read bdev");
+    d.check(d.cuMemcpyDtoH_v2(&errv,d_err,sizeof(V)),"read exact err");
+    assert(errv==0&&bref==bdev);
+    // Guarded skip cases: state[0]!=0, state[2]>cap, prev_state[0]!=0, prev_state[2]>cap.
+    std::vector<std::pair<std::vector<V>,std::vector<V>>> bad_cases{
+     {{1u,0u,amt},{0u,0u,0u}},
+     {{0u,0u,amt+1},{0u,0u,0u}},
+     {{0u,0u,amt},{1u,0u,0u}},
+     {{0u,0u,amt},{0u,0u,amt+1}},
+    };
+    for(const auto& bc:bad_cases){
+     d.check(d.cuMemsetD8_v2(d_bdev,0,nw*sizeof(V)),"zero bdev skip");
+     d.check(d.cuMemcpyHtoD_v2(d_st,bc.first.data(),3*sizeof(V)),"upload bad st");
+     d.check(d.cuMemcpyHtoD_v2(d_pst,bc.second.data(),3*sizeof(V)),"upload bad pst");
+     d.launch("exact_side_list_dev",1,32,d_st,d_pst,amt,d_pos,d_sc,t,sp,d_co,d_sg,V(1),V(0),U(0),fin,d_bdev,d_err);
+     d.check(d.cuMemcpyDtoH_v2(bdev.data(),d_bdev,nw*sizeof(V)),"read skipped bdev");
+     assert(bdev==std::vector<V>(nw,0u));
+    }
+   }
+   // 2) slots_inplace_guarded, queue_csr_guarded, wide_strip_csr_guarded, wide_strip_special_guarded.
+   U q_big=(U(1)<<32)+15;while(!prime(q_big))q_big+=2;
+   const V rnc=4,rS=2,rL=3,rqcap=2;
+   std::vector<V> roff{0u,1u,2u,5u,7u};
+   std::vector<V> rbuf_init{3u,999u, 5u,999u, 7u,11u, 17u,19u};
+   std::vector<V> rqueue{2u,13u};
+   std::vector<V> rres_init(size_t(rnc)*2*rL,0u);
+   auto put_big=[&](V cand,int side,Big x){for(V j=0;j<rL;j++){rres_init[(U(cand)*2+side)*rL+j]=(x&0xffffffff).convert_to<V>();x>>=32;}};
+   put_big(0,0,Big(3)*3*29);put_big(0,1,Big(q_big)*23);
+   put_big(1,0,Big(5)*31);put_big(1,1,Big(q_big)*q_big*37);
+   put_big(2,0,Big(7)*11*13*41);put_big(2,1,Big(43));
+   put_big(3,0,Big(17)*19*47);put_big(3,1,Big(q_big)*53);
+   CUdeviceptr d_roff=allocate(roff.size()*sizeof(V),roff.data());
+   CUdeviceptr d_rbuf=allocate(rbuf_init.size()*sizeof(V),rbuf_init.data());
+   CUdeviceptr d_rq=allocate(rqueue.size()*sizeof(V),rqueue.data());
+   CUdeviceptr d_rfill=allocate(rnc*sizeof(V),nullptr),d_rsync=allocate(2*sizeof(V),nullptr);
+   CUdeviceptr d_rres=allocate(rres_init.size()*sizeof(V),rres_init.data());
+   CUdeviceptr d_rst0=allocate(3*sizeof(V),nullptr),d_rst1=allocate(3*sizeof(V),nullptr);
+   // Normal path: state0 = {1, 0, 0}, state1 = {0, 0, 0}.
+   std::vector<V> st0_ok{1u,0u,0u},st1_ok{0u,0u,0u};
+   d.check(d.cuMemcpyHtoD_v2(d_rst0,st0_ok.data(),3*sizeof(V)),"upload rst0_ok");
+   d.check(d.cuMemcpyHtoD_v2(d_rst1,st1_ok.data(),3*sizeof(V)),"upload rst1_ok");
+   d.check(d.cuMemsetD8_v2(d_rsync,0,2*sizeof(V)),"zero rsync");
+   d.check(d.cuMemsetD8_v2(d_rfill,0,rnc*sizeof(V)),"zero rfill");
+   d.launch_shared("slots_inplace_guarded",1,32,32*rS*4,rnc,rS,d_roff,int(0),d_rbuf,d_rsync,d_rst0,rqcap);
+   d.launch("queue_csr_guarded",1,1,rS,d_rq,d_rfill,d_roff,int(0),d_rbuf,d_rst0,rqcap);
+   d.launch("wide_strip_csr_guarded",1,32,rL,rnc,d_rres,int(0),d_roff,int(0),d_rbuf,d_rst0,rqcap);
+   d.launch("wide_strip_special_guarded",1,32,rnc,rL,d_rres,q_big,d_rst0,rqcap,d_rst1,rqcap);
+   std::vector<V> rbuf_out(rbuf_init.size()),rres_out(rres_init.size());
+   d.check(d.cuMemcpyDtoH_v2(rbuf_out.data(),d_rbuf,rbuf_out.size()*sizeof(V)),"read guarded csr");
+   d.check(d.cuMemcpyDtoH_v2(rres_out.data(),d_rres,rres_out.size()*sizeof(V)),"read guarded res");
+   assert(std::vector<V>(rbuf_out.begin(),rbuf_out.begin()+7)==std::vector<V>({3u,5u,7u,11u,13u,17u,19u}));
+   std::vector<V> exp0{29u,31u,41u,47u},exp1{23u,37u,43u,53u};
+   for(V i=0;i<rnc;i++){
+    assert(rres_out[U(i)*2*rL]==exp0[i]&&rres_out[U(i)*2*rL+1]==0&&rres_out[U(i)*2*rL+2]==0);
+    assert(rres_out[(U(i)*2+1)*rL]==exp1[i]&&rres_out[(U(i)*2+1)*rL+1]==0&&rres_out[(U(i)*2+1)*rL+2]==0);
+   }
+   // Guarded skip paths: queue overflow (state[0]>qcap), hcap overflow (state[1]!=0), csr_fits failure (state[2]!=0).
+   for(std::vector<V> bad:{std::vector<V>{rqcap+1,0u,0u},std::vector<V>{1u,1u,0u},std::vector<V>{1u,0u,1u}}){
+    d.check(d.cuMemcpyHtoD_v2(d_rbuf,rbuf_init.data(),rbuf_init.size()*sizeof(V)),"reset rbuf");
+    d.check(d.cuMemcpyHtoD_v2(d_rres,rres_init.data(),rres_init.size()*sizeof(V)),"reset rres");
+    d.check(d.cuMemsetD8_v2(d_rsync,0,2*sizeof(V)),"reset rsync");
+    d.check(d.cuMemsetD8_v2(d_rfill,0,rnc*sizeof(V)),"reset rfill");
+    d.check(d.cuMemcpyHtoD_v2(d_rst0,bad.data(),3*sizeof(V)),"upload bad rst0");
+    d.check(d.cuMemcpyHtoD_v2(d_rst1,st1_ok.data(),3*sizeof(V)),"upload ok rst1");
+    d.launch_shared("slots_inplace_guarded",1,32,32*rS*4,rnc,rS,d_roff,int(0),d_rbuf,d_rsync,d_rst0,rqcap);
+    d.launch("queue_csr_guarded",1,32,rS,d_rq,d_rfill,d_roff,int(0),d_rbuf,d_rst0,rqcap);
+    d.launch("wide_strip_csr_guarded",1,32,rL,rnc,d_rres,int(0),d_roff,int(0),d_rbuf,d_rst0,rqcap);
+    d.launch("wide_strip_special_guarded",1,32,rnc,rL,d_rres,q_big,d_rst0,rqcap,d_rst1,rqcap);
+    // Also verify wide_strip_special_guarded skips when st0 is ok and st1 is bad.
+    d.check(d.cuMemcpyHtoD_v2(d_rst0,st0_ok.data(),3*sizeof(V)),"upload ok rst0");
+    d.check(d.cuMemcpyHtoD_v2(d_rst1,bad.data(),3*sizeof(V)),"upload bad rst1");
+    d.launch("wide_strip_special_guarded",1,32,rnc,rL,d_rres,q_big,d_rst0,rqcap,d_rst1,rqcap);
+    std::vector<V> sync_out(2),fill_out(rnc);
+    d.check(d.cuMemcpyDtoH_v2(rbuf_out.data(),d_rbuf,rbuf_out.size()*sizeof(V)),"read skipped rbuf");
+    d.check(d.cuMemcpyDtoH_v2(rres_out.data(),d_rres,rres_out.size()*sizeof(V)),"read skipped rres");
+    d.check(d.cuMemcpyDtoH_v2(sync_out.data(),d_rsync,sync_out.size()*sizeof(V)),"read skipped rsync");
+    d.check(d.cuMemcpyDtoH_v2(fill_out.data(),d_rfill,fill_out.size()*sizeof(V)),"read skipped rfill");
+    assert(rbuf_out==rbuf_init&&rres_out==rres_init&&sync_out==std::vector<V>(2,0u)&&fill_out==std::vector<V>(rnc,0u));
+   }
+  }
   for(auto ptr:allocations)d.cuMemFree_v2(ptr);
-  std::cout<<"GPU 65..128-bit ECM/Brent factorizations, WideCarry carry-over, budget-vs-reject, coop_ecm budget, asymmetric (L0,L1) checked conversion, fac32 overflow check, and survivor/error compaction OK\n";
+  // Issue #3 (PERF-03): End-to-end gpu_wide_batch equivalence across fused/resieve
+  // forced fallbacks, keep_rejected=false vs true, and GNFS_SYNC_EVENT=0 vs 1.
+  {
+   auto batch_equal=[](const WideBatch& a,const WideBatch& b){
+    assert(a.points==b.points&&a.rejected==b.rejected&&a.filtered_candidates==b.filtered_candidates);
+    assert(a.gpu_cofactor_sides==b.gpu_cofactor_sides&&a.gpu_rejected_sides==b.gpu_rejected_sides);
+    assert(a.res_limbs==b.res_limbs&&a.factor_stride==b.factor_stride&&a.factors_are_32==b.factors_are_32);
+    assert(a.candidates.size()==b.candidates.size()&&a.residuals==b.residuals&&a.factor_status==b.factor_status);
+    for(size_t i=0;i<a.candidates.size();i++)
+     assert(a.candidates[i].pos==b.candidates[i].pos&&a.candidates[i].a==b.candidates[i].a&&a.candidates[i].b==b.candidates[i].b);
+    for(size_t i=0;i<a.candidates.size()*2;i++){
+     V st=a.factor_status[i];
+     if(st<COF_STATUS_ARITH_ERROR){
+      std::vector<U> fa,fb;
+      for(V j=0;j<st;j++){fa.push_back(a.factor_at(i*a.factor_stride+j));fb.push_back(b.factor_at(i*b.factor_stride+j));}
+      std::sort(fa.begin(),fa.end());std::sort(fb.begin(),fb.end());
+      assert(fa==fb);
+     }
+    }
+    for(int side=0;side<2;side++){
+     assert(a.hit_offsets[side]==b.hit_offsets[side]);
+     for(size_t i=0;i<a.candidates.size();i++){
+      std::vector<V> ha(a.hit_primes[side].begin()+size_t(a.hit_offsets[side][i]),a.hit_primes[side].begin()+size_t(a.hit_offsets[side][i+1]));
+      std::vector<V> hb(b.hit_primes[side].begin()+size_t(b.hit_offsets[side][i]),b.hit_primes[side].begin()+size_t(b.hit_offsets[side][i+1]));
+      std::sort(ha.begin(),ha.end());std::sort(hb.begin(),hb.end());
+      assert(ha==hb);
+     }
+    }
+   };
+   auto build_limbs=[](Big x,V L){std::vector<V> v(L,0);if(x<0)x=-x;for(V j=0;j<L;j++){v[j]=(x&0xffffffff).convert_to<V>();x>>=32;}assert(x==0);return v;};
+   auto build_alg_fb=[](V B){
+    // Roots of f(x) = (x-2)(x-3)(x+5) = x^3 - 19x + 30.
+    std::vector<FBRoot> r;
+    for(V p=2;p<=B;p++){
+     if(!prime(p))continue;
+     if(p==2){r.push_back({2,2,0,0});r.push_back({2,2,1,0});}
+     else if(p==3){r.push_back({3,3,0,0});r.push_back({3,3,1,0});r.push_back({3,3,2,0});}
+     else if(p==5){r.push_back({5,5,0,0});r.push_back({5,5,2,0});r.push_back({5,5,3,0});}
+     else if(p==7){r.push_back({7,7,2,0});r.push_back({7,7,3,0});}
+     else{r.push_back({p,p,2,0});r.push_back({p,p,3,0});r.push_back({p,p,p-5,0});}
+    }
+    return r;
+   };
+   Tile ft{1,0,0,1,-2048,1,4096,32};
+   const V fbB=10000;
+   std::vector<FBRoot> base1=build_alg_fb(fbB);
+   // Case 1: Mixed accepted/rejected/fallback tile (g(a,b) = a - 1000003b, f(a,b) = a^3 - 19ab^2 + 30b^3).
+   {
+    std::vector<FBRoot> base0;
+    for(V p=2;p<=fbB;p++)if(prime(p))base0.push_back({p,p,V(1000003u%p),0});
+    std::array<const std::vector<FBRoot>*,2> base{&base0,&base1};
+    std::array<std::vector<FBRoot>,2> extra;
+    WideSpec fsp{2,3};
+    std::vector<Big> cs{Big(-1000003),Big(1),Big(30),Big(-19),Big(0),Big(1)};
+    std::vector<V> coeff,signs;
+    for(const auto& x:cs){auto l=build_limbs(x,fsp.limbs);coeff.insert(coeff.end(),l.begin(),l.end());signs.push_back(x<0?1u:0u);}
+    Options fo;fo.lp=50000;fo.k=2;fo.slack=400;fo.rho=1000;fo.curves=4;fo.ecm_b1=100;fo.mfb0=64;fo.mfb1=64;
+    Big bnd=Big(fo.lp)*fo.lp;
+    std::vector<V> bound=build_limbs(bnd,fsp.limbs);
+    auto bnd1=build_limbs(bnd,fsp.limbs);bound.insert(bound.end(),bnd1.begin(),bnd1.end());
+    auto id=std::make_shared<FactorBaseIdentity>();
+    WideBatch b_ev1,b_ev0,b_fused_fb,b_keep_all;
+    {ScopedEnv e1("GNFS_SYNC_EVENT","1");b_ev1=gpu_wide_batch(ft,base,extra,fo,fsp,coeff,signs,bound,id,false,false);}
+    {ScopedEnv e0("GNFS_SYNC_EVENT","0");b_ev0=gpu_wide_batch(ft,base,extra,fo,fsp,coeff,signs,bound,id,false,false);}
+    {ScopedEnv ef("GNFS_FUSED_LIST_CAP","1");ScopedEnv e1("GNFS_SYNC_EVENT","1");b_fused_fb=gpu_wide_batch(ft,base,extra,fo,fsp,coeff,signs,bound,id,false,false);}
+    {ScopedEnv e1("GNFS_SYNC_EVENT","1");b_keep_all=gpu_wide_batch(ft,base,extra,fo,fsp,coeff,signs,bound,id,false,true);}
+    assert(!b_ev1.candidates.empty()&&b_ev1.filtered_candidates>b_ev1.candidates.size());
+    assert(b_ev1.gpu_cofactor_sides>0&&b_ev1.gpu_rejected_sides>0);
+    batch_equal(b_ev1,b_ev0);
+    batch_equal(b_ev1,b_fused_fb);
+    // Verify keep_rejected=true filtered by cof_keep predicate matches keep_rejected=false exactly.
+    assert(b_keep_all.points==b_ev1.points&&b_keep_all.rejected==b_ev1.rejected&&b_keep_all.filtered_candidates==b_ev1.filtered_candidates);
+    assert(b_keep_all.gpu_cofactor_sides==b_ev1.gpu_cofactor_sides&&b_keep_all.gpu_rejected_sides==b_ev1.gpu_rejected_sides);
+    assert(b_keep_all.candidates.size()==b_keep_all.filtered_candidates);
+    V R=b_keep_all.res_limbs[0]+b_keep_all.res_limbs[1];
+    size_t kept_idx=0,fb_keep=0,fb_comp=0,acc_keep=0,acc_comp=0;
+    for(size_t i=0;i<b_keep_all.candidates.size();i++){
+     V s0=b_keep_all.factor_status[2*i],s1=b_keep_all.factor_status[2*i+1];
+     bool r0=s0==COF_STATUS_REJECT,r1=s1==COF_STATUS_REJECT;
+     bool e0=s0==COF_STATUS_ARITH_ERROR,e1=s1==COF_STATUS_ARITH_ERROR;
+     bool keep=(e0||e1)||!(r0||r1);
+     if(!keep)continue;
+     assert(kept_idx<b_ev1.candidates.size());
+     assert(b_keep_all.candidates[i].pos==b_ev1.candidates[kept_idx].pos);
+     assert(b_keep_all.factor_status[2*i]==b_ev1.factor_status[2*kept_idx]);
+     assert(b_keep_all.factor_status[2*i+1]==b_ev1.factor_status[2*kept_idx+1]);
+     fb_keep+=(s0==COF_STATUS_FALLBACK)+(s1==COF_STATUS_FALLBACK);
+     fb_comp+=(b_ev1.factor_status[2*kept_idx]==COF_STATUS_FALLBACK)+(b_ev1.factor_status[2*kept_idx+1]==COF_STATUS_FALLBACK);
+     acc_keep+=(s0<COF_STATUS_ARITH_ERROR&&s1<COF_STATUS_ARITH_ERROR);
+     acc_comp+=(b_ev1.factor_status[2*kept_idx]<COF_STATUS_ARITH_ERROR&&b_ev1.factor_status[2*kept_idx+1]<COF_STATUS_ARITH_ERROR);
+     for(V w=0;w<R;w++)assert(b_keep_all.residuals[i*R+w]==b_ev1.residuals[kept_idx*R+w]);
+     for(int side=0;side<2;side++){
+      std::vector<V> ha(b_keep_all.hit_primes[side].begin()+size_t(b_keep_all.hit_offsets[side][i]),b_keep_all.hit_primes[side].begin()+size_t(b_keep_all.hit_offsets[side][i+1]));
+      std::vector<V> hb(b_ev1.hit_primes[side].begin()+size_t(b_ev1.hit_offsets[side][kept_idx]),b_ev1.hit_primes[side].begin()+size_t(b_ev1.hit_offsets[side][kept_idx+1]));
+      std::sort(ha.begin(),ha.end());std::sort(hb.begin(),hb.end());
+      assert(ha==hb);
+     }
+     ++kept_idx;
+    }
+    assert(kept_idx==b_ev1.candidates.size()&&fb_keep==fb_comp&&acc_keep==acc_comp&&acc_comp>0);
+   }
+   // Case 2: Forced resieve queue fallback (GNFS_RESIEVE_QUEUE_CAP=1) on a candidate with 18 distinct hits (> 16 inline slots).
+   {
+    Big P18=1;
+    for(V p:{2u,3u,5u,7u,11u,13u,17u,19u,23u,29u,31u,37u,41u,43u,47u,53u,59u,61u})P18*=p;
+    Big m_val=P18+1;
+    std::vector<FBRoot> base0;
+    for(V p=2;p<=fbB;p++)if(prime(p))base0.push_back({p,p,V((m_val%p).convert_to<V>()),0});
+    std::array<const std::vector<FBRoot>*,2> base{&base0,&base1};
+    std::array<std::vector<FBRoot>,2> extra;
+    WideSpec fsp{3,3};
+    std::vector<Big> cs{-m_val,Big(1),Big(30),Big(-19),Big(0),Big(1)};
+    std::vector<V> coeff,signs;
+    for(const auto& x:cs){auto l=build_limbs(x,fsp.limbs);coeff.insert(coeff.end(),l.begin(),l.end());signs.push_back(x<0?1u:0u);}
+    Options fo;fo.lp=50000;fo.k=2;fo.slack=400;fo.rho=1000;fo.curves=4;fo.ecm_b1=100;fo.mfb0=64;fo.mfb1=64;
+    Big bnd=Big(fo.lp)*fo.lp;
+    std::vector<V> bound=build_limbs(bnd,fsp.limbs);
+    auto bnd1=build_limbs(bnd,fsp.limbs);bound.insert(bound.end(),bnd1.begin(),bnd1.end());
+    auto id=std::make_shared<FactorBaseIdentity>();
+    WideBatch b_norm,b_qfb;
+    {ScopedEnv e1("GNFS_SYNC_EVENT","1");b_norm=gpu_wide_batch(ft,base,extra,fo,fsp,coeff,signs,bound,id,false,false);}
+    {ScopedEnv eq("GNFS_RESIEVE_QUEUE_CAP","1");ScopedEnv e1("GNFS_SYNC_EVENT","1");b_qfb=gpu_wide_batch(ft,base,extra,fo,fsp,coeff,signs,bound,id,false,false);}
+    // Confirm (a=1, b=1) survived with >= 18 side-0 hits (exceeding 16 inline slots + qcap=1).
+    bool saw_18_hits=false;
+    for(size_t i=0;i<b_norm.candidates.size();i++){
+     if(b_norm.candidates[i].a==1&&b_norm.candidates[i].b==1){
+      U nh=b_norm.hit_offsets[0][i+1]-b_norm.hit_offsets[0][i];
+      assert(nh>=18);saw_18_hits=true;
+     }
+    }
+    assert(saw_18_hits);
+    batch_equal(b_norm,b_qfb);
+   }
+  }
+  std::cout<<"GPU 65..128-bit ECM/Brent factorizations, WideCarry carry-over, budget-vs-reject, coop_ecm budget, asymmetric (L0,L1) checked conversion, fac32 overflow check, survivor/error compaction, and PERF-03 sync/guard equivalence OK\n";
  }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }
