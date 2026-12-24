@@ -10,8 +10,8 @@ struct DispatchPolicy {
  // Bounded-mode GPU cofactoring caps (Issue #76): keep individual launches
  // small for WDDM TDR safety and bound per-tile wall-clock spend; any
  // remaining unresolved candidates are handed off to CPU (never dropped).
- uint64_t cof_max_jobs=128;
- uint64_t wide_cof_max_jobs=64;
+ uint64_t cof_max_jobs=4096;
+ uint64_t wide_cof_max_jobs=256;
  double cof_time_budget_ms=250.0;
  uint64_t cof_max_chunks=64;
  static DispatchPolicy select(const std::string& profile,bool watchdog){

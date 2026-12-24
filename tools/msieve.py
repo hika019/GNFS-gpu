@@ -1,4 +1,6 @@
 """Disk-backed exact relation input and native Msieve postprocessing."""
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 import gzip
 import hashlib
 import json
@@ -18,13 +20,22 @@ from .bench import peak_rss
 
 MAX_LINE_BYTES = 8191
 MAX_RELATIONS = (1 << 32) - (1 << 28) - 1  # leave room for free relations
-INGEST_BATCH_SIZE = 16384
+INGEST_BATCH_SIZE = 65536
+COMMIT_BUNDLE_BATCH = 64
+COMMIT_ROW_LIMIT = 500000
+MAX_PARSE_WORKERS = 8
+GZIP_READ_CHUNK_BYTES = 262144
+EXPORT_FETCH_ROWS = 16384
 CACHE_SIZE_KIB = 262144  # 256 MiB bounded SQLite page cache
 MMAP_SIZE_BYTES = 268435456  # 256 MiB memory-mapped I/O window
 HASH_CHUNK_BYTES = 1024 * 1024
-_LOWER_HEX = frozenset(b'0123456789abcdef')
-_NONZERO_HEX = frozenset(b'123456789abcdef')
-_SINGLE_PRIME_HEX = frozenset(b'23456789abcdef')
+_MAX_A = 1 << 63
+_MAX_B = 1 << 64
+_CANONICAL_PRIME = rb'(?:1[0-9a-f]{1,11}|[2-9a-f][0-9a-f]{0,11})'
+_CANONICAL_SIDE = rb'(?:' + _CANONICAL_PRIME + rb'(?:,' + _CANONICAL_PRIME + rb')*)?'
+_CANONICAL_RELATION = re.compile(
+    rb'(0|-?[1-9][0-9]{0,18}),([1-9][0-9]{0,19}):(' + _CANONICAL_SIDE + rb'):(' + _CANONICAL_SIDE + rb')\n'
+)
 RELATION = re.compile(rb'(-?\d+),([1-9]\d*):([0-9a-f,]*):([0-9a-f,]*)\n')
 
 
@@ -49,67 +60,39 @@ def write_polynomial(path, job):
         tmp.unlink(missing_ok=True)
 
 
-def _is_canonical_sorted_primes(side):
-    """Return True iff side is empty or comma-separated sorted canonical hex primes in [2, 2^48)."""
-    if not side:
+def _is_sorted_hex_tokens(side):
+    """Return True iff canonical hex prime tokens in side are in non-decreasing order."""
+    if b',' not in side:
         return True
     prev_len = 0
     prev_tok = b''
     for tok in side.split(b','):
         n = len(tok)
-        if n == 1:
-            if tok[0] not in _SINGLE_PRIME_HEX:
-                return False
-        elif 2 <= n <= 12:
-            if tok[0] not in _NONZERO_HEX:
-                return False
-            for ch in tok[1:]:
-                if ch not in _LOWER_HEX:
-                    return False
-        else:
-            return False
         if n < prev_len or (n == prev_len and tok < prev_tok):
             return False
-        prev_len, prev_tok = n, tok
+        prev_len = n
+        prev_tok = tok
     return True
-
-
-def _is_canonical_signed(raw):
-    if not raw:
-        return False
-    if raw[0] == 45:  # '-'
-        return len(raw) >= 2 and raw[1] != 48 and raw[1:].isdigit() and raw[1:].isascii()
-    if raw == b'0':
-        return True
-    return raw[0] != 48 and raw.isdigit() and raw.isascii()
-
-
-def _is_canonical_positive(raw):
-    return bool(raw) and raw[0] != 48 and raw.isdigit() and raw.isascii()
 
 
 def checked_relation(raw):
     # Limit includes the newline consumed by fgets(LINE_BUF_SIZE).
     if len(raw) > MAX_LINE_BYTES or not raw.endswith(b'\n'):
         raise ValueError(f'Msieve relation exceeds {MAX_LINE_BYTES} bytes or is incomplete')
-    body = raw[:-1]
-    ab, sep1, rest = body.partition(b':')
-    if sep1:
-        s0, sep2, s1 = rest.partition(b':')
-        if sep2 and b':' not in s1:
-            a_raw, asep, b_raw = ab.partition(b',')
-            if asep and b',' not in b_raw and _is_canonical_signed(a_raw) and _is_canonical_positive(b_raw):
-                a = int(a_raw)
-                b = int(b_raw)
-                if abs(a) >= 1 << 63 or b >= 1 << 64:
-                    raise ValueError('Msieve requires |a| < 2^63 and 0 < b < 2^64')
-                if _is_canonical_sorted_primes(s0) and _is_canonical_sorted_primes(s1):
-                    return a, b.to_bytes(8, 'big'), raw.decode('ascii')
+    match = _CANONICAL_RELATION.fullmatch(raw)
+    if match is not None:
+        a_raw, b_raw, s0, s1 = match.groups()
+        a = int(a_raw)
+        b = int(b_raw)
+        if a >= _MAX_A or a <= -_MAX_A or b >= _MAX_B:
+            raise ValueError('Msieve requires |a| < 2^63 and 0 < b < 2^64')
+        if _is_sorted_hex_tokens(s0) and _is_sorted_hex_tokens(s1):
+            return a, b.to_bytes(8, 'big'), raw.decode('ascii')
     match = RELATION.fullmatch(raw)
     if match is None:
         raise ValueError('invalid canonical Msieve relation (requires b > 0)')
     a, b = map(int, match.groups()[:2])
-    if abs(a) >= 1 << 63 or b >= 1 << 64:
+    if a >= _MAX_A or a <= -_MAX_A or b >= _MAX_B:
         raise ValueError('Msieve requires |a| < 2^63 and 0 < b < 2^64')
     sides = []
     for side in match.groups()[2:]:
@@ -122,6 +105,45 @@ def checked_relation(raw):
         sides.append(','.join(f'{p:x}' for p in primes))
     line = f'{a},{b}:{sides[0]}:{sides[1]}\n'
     return a, b.to_bytes(8, 'big'), line
+
+
+def _iter_bundle_lines(full_path):
+    """Stream raw lines from a gzip bundle with bounded memory and line-length checks."""
+    pending = b''
+    with gzip.open(full_path, 'rb') as source:
+        while True:
+            chunk = source.read(GZIP_READ_CHUNK_BYTES)
+            if not chunk:
+                if pending:
+                    yield pending
+                break
+            data = pending + chunk if pending else chunk
+            parts = data.split(b'\n')
+            pending = parts.pop()
+            for part in parts:
+                yield part + b'\n'
+            if len(pending) > MAX_LINE_BYTES:
+                yield pending
+                pending = b''
+
+
+def _parse_bundle(work, path):
+    """Decompress and validate all relations in a single import bundle."""
+    full_path = work / path
+    rows = []
+    count = 0
+    for raw in _iter_bundle_lines(full_path):
+        if raw.startswith(b'#'):
+            if len(raw) > MAX_LINE_BYTES:
+                raise ValueError('oversized import bundle comment')
+            continue
+        try:
+            parsed = checked_relation(raw)
+        except ValueError as error:
+            raise ValueError(f'{full_path}: relation {count+1}: {error}') from error
+        rows.append(parsed)
+        count += 1
+    return path, count, rows
 
 
 class ExactRelationStore:
@@ -149,6 +171,11 @@ class ExactRelationStore:
                     path TEXT PRIMARY KEY, reports INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS pending_export (
                     seq INTEGER PRIMARY KEY AUTOINCREMENT, line TEXT NOT NULL);
+                CREATE TEMP TRIGGER IF NOT EXISTS _record_pending_export
+                AFTER INSERT ON relations
+                BEGIN
+                    INSERT INTO pending_export(line) VALUES (NEW.line);
+                END;
             ''')
             saved = self.db.execute("SELECT value FROM metadata WHERE key='manifest'").fetchone()
             if saved is not None and saved[0] != manifest:
@@ -163,53 +190,134 @@ class ExactRelationStore:
     def _flush_batch(self, batch):
         if not batch:
             return
-        # Sorting each bounded batch improves B-tree leaf locality on insert.
-        batch.sort(key=lambda item: (item[0], item[1]))
-        inserted = []
-        prev_key = None
-        for a, b, line in batch:
-            key = (a, b)
-            if key == prev_key:
+        # Sorting each bounded batch improves B-tree leaf locality on insert
+        # and eliminates in-batch duplicates before touching SQLite.
+        batch.sort()
+        deduped = []
+        prev_a = None
+        prev_b = None
+        for item in batch:
+            a, b, _ = item
+            if a == prev_a and b == prev_b:
                 continue
-            prev_key = key
-            before = self.db.total_changes
-            self.db.execute('INSERT OR IGNORE INTO relations VALUES (?,?,?)', (a, b, line))
-            if self.db.total_changes > before:
-                inserted.append((line,))
-        if inserted:
-            self.db.executemany('INSERT INTO pending_export(line) VALUES (?)', inserted)
+            prev_a = a
+            prev_b = b
+            deduped.append(item)
+        # TEMP TRIGGER _record_pending_export records newly inserted rows into
+        # pending_export inside SQLite C code (skipped rows do not fire AFTER INSERT).
+        self.db.executemany('INSERT OR IGNORE INTO relations VALUES (?,?,?)', deduped)
         batch.clear()
+
+    def _import_bundle_in_tx(self, path, batch):
+        if self.db.execute('SELECT 1 FROM imported WHERE path=?', (path,)).fetchone():
+            return 0
+        count = 0
+        full_path = self.work / path
+        for raw in _iter_bundle_lines(full_path):
+            if raw.startswith(b'#'):
+                if len(raw) > MAX_LINE_BYTES:
+                    raise ValueError('oversized import bundle comment')
+                continue
+            try:
+                parsed = checked_relation(raw)
+            except ValueError as error:
+                raise ValueError(f'{full_path}: relation {count+1}: {error}') from error
+            batch.append(parsed)
+            count += 1
+            if len(batch) >= INGEST_BATCH_SIZE:
+                self._flush_batch(batch)
+        self.db.execute('INSERT INTO imported VALUES (?,?)', (path, count))
+        return count
 
     def import_bundle(self, path):
         # The readiness record and all keys commit together, including an empty
         # bundle. A killed writer leaves neither a partial bundle nor its count.
         with self.db:
-            if self.db.execute('SELECT 1 FROM imported WHERE path=?', (path,)).fetchone():
-                return
-            count = 0
             batch = []
-            with gzip.open(self.work / path, 'rb') as source:
-                while raw := source.readline(MAX_LINE_BYTES + 1):
-                    if raw.startswith(b'#'):
-                        if len(raw) > MAX_LINE_BYTES:
-                            raise ValueError('oversized import bundle comment')
-                        continue
-                    try:
-                        parsed = checked_relation(raw)
-                    except ValueError as error:
-                        raise ValueError(f'{self.work / path}: relation {count+1}: {error}') from error
-                    batch.append(parsed)
-                    count += 1
-                    if len(batch) >= INGEST_BATCH_SIZE:
-                        self._flush_batch(batch)
+            self._import_bundle_in_tx(path, batch)
             self._flush_batch(batch)
-            self.db.execute('INSERT INTO imported VALUES (?,?)', (path, count))
 
-    def update(self):
-        # Cursor iteration avoids materializing inventory or relation lists.
-        for path, in self.db.execute('''SELECT b.path FROM inventory.bundles b
-                LEFT JOIN imported i ON i.path=b.path WHERE i.path IS NULL ORDER BY b.id'''):
-            self.import_bundle(path)
+    def _ingest_chunk_serial(self, pending):
+        with self.db:
+            batch = []
+            rows_in_tx = 0
+            for path in pending:
+                rows_in_tx += self._import_bundle_in_tx(path, batch)
+                if rows_in_tx >= COMMIT_ROW_LIMIT:
+                    self._flush_batch(batch)
+                    self.db.commit()
+                    rows_in_tx = 0
+            self._flush_batch(batch)
+
+    def _ingest_chunk_parallel(self, pending, pool, max_in_flight):
+        inflight = deque()
+        pending_iter = iter(pending)
+        for _ in range(max_in_flight):
+            path = next(pending_iter, None)
+            if path is None:
+                break
+            inflight.append(pool.submit(_parse_bundle, self.work, path))
+        with self.db:
+            batch = []
+            rows_in_tx = 0
+            try:
+                while inflight:
+                    future = inflight.popleft()
+                    next_path = next(pending_iter, None)
+                    if next_path is not None:
+                        inflight.append(pool.submit(_parse_bundle, self.work, next_path))
+                    path, count, rows = future.result()
+                    if self.db.execute('SELECT 1 FROM imported WHERE path=?', (path,)).fetchone():
+                        continue
+                    batch_limit = INGEST_BATCH_SIZE
+                    for start in range(0, len(rows), batch_limit):
+                        batch.extend(rows[start:start + batch_limit])
+                        if len(batch) >= batch_limit:
+                            self._flush_batch(batch)
+                    del rows
+                    self.db.execute('INSERT INTO imported VALUES (?,?)', (path, count))
+                    rows_in_tx += count
+                    if rows_in_tx >= COMMIT_ROW_LIMIT:
+                        self._flush_batch(batch)
+                        self.db.commit()
+                        rows_in_tx = 0
+                self._flush_batch(batch)
+            except BaseException:
+                for future in inflight:
+                    future.cancel()
+                raise
+
+    def update(self, threads=None):
+        if threads is None:
+            workers = min(os.cpu_count() or 1, MAX_PARSE_WORKERS)
+        elif threads < 1:
+            raise ValueError('threads must be positive')
+        else:
+            workers = min(threads, MAX_PARSE_WORKERS)
+        # Fetch bounded slices of pending bundle paths so no read cursor remains
+        # open across write transactions and memory stays bounded.
+        pool = None
+        try:
+            while True:
+                pending = [
+                    row[0] for row in self.db.execute(
+                        '''SELECT b.path FROM inventory.bundles b
+                           LEFT JOIN imported i ON i.path=b.path
+                           WHERE i.path IS NULL ORDER BY b.id LIMIT ?''',
+                        (COMMIT_BUNDLE_BATCH,),
+                    )
+                ]
+                if not pending:
+                    break
+                if workers <= 1 or len(pending) <= 1:
+                    self._ingest_chunk_serial(pending)
+                else:
+                    if pool is None:
+                        pool = ThreadPoolExecutor(max_workers=workers)
+                    self._ingest_chunk_parallel(pending, pool, min(workers * 2, len(pending)))
+        finally:
+            if pool is not None:
+                pool.shutdown(wait=True)
         raw = self.db.execute('SELECT COALESCE(SUM(reports),0) FROM imported').fetchone()[0]
         distinct = self.db.execute('SELECT COUNT(*) FROM relations').fetchone()[0]
         if distinct > MAX_RELATIONS:
@@ -269,8 +377,9 @@ class ExactRelationStore:
                 out.write(header)
                 hasher.update(header)
                 byte_len += len(header)
-                for line, in self.db.execute('SELECT line FROM relations ORDER BY a,b'):
-                    data = line.encode('ascii')
+                cursor = self.db.execute('SELECT line FROM relations ORDER BY a,b')
+                while rows := cursor.fetchmany(EXPORT_FETCH_ROWS):
+                    data = ''.join(r[0] for r in rows).encode('ascii')
                     out.write(data)
                     hasher.update(data)
                     byte_len += len(data)
@@ -331,9 +440,10 @@ class ExactRelationStore:
                 out.truncate(expected_bytes)
             if max_seq > 0:
                 out.seek(expected_bytes)
-                for line, in self.db.execute(
-                        'SELECT line FROM pending_export WHERE seq <= ? ORDER BY seq', (max_seq,)):
-                    data = line.encode('ascii')
+                cursor = self.db.execute(
+                    'SELECT line FROM pending_export WHERE seq <= ? ORDER BY seq', (max_seq,))
+                while rows := cursor.fetchmany(EXPORT_FETCH_ROWS):
+                    data = ''.join(r[0] for r in rows).encode('ascii')
                     out.write(data)
                     hasher.update(data)
                     byte_len += len(data)
@@ -447,7 +557,7 @@ def postprocess(work, job, executable, threads, lock=None, prepare_only=False):
     began = time.perf_counter()
     store = ExactRelationStore(work, job['manifest'])
     try:
-        counts = store.update()
+        counts = store.update(threads=threads)
         state_path = directory / 'state.json'
         state = json.loads(state_path.read_text()) if state_path.exists() else {}
         identity = dict(manifest=job['manifest'], distinct_relations=counts['distinct_relations'],

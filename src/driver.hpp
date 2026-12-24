@@ -14,6 +14,8 @@
 #include <mutex>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
+#include <algorithm>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -75,6 +77,7 @@ struct Driver {
 #define API(name,signature) using name##_t=int(CUDA_CALL*)signature; name##_t name=lib.sym<name##_t>(#name)
  API(cuInit,(unsigned)); API(cuDeviceGet,(int*,int)); API(cuDeviceGetAttribute,(int*,int,int)); API(cuDevicePrimaryCtxRetain,(Handle*,int)); API(cuDevicePrimaryCtxRelease_v2,(int)); API(cuCtxSetCurrent,(Handle)); API(cuModuleLoadData,(Handle*,const void*)); API(cuModuleUnload,(Handle)); API(cuModuleGetFunction,(Handle*,Handle,const char*)); API(cuMemAlloc_v2,(CUdeviceptr*,size_t)); API(cuMemFree_v2,(CUdeviceptr)); API(cuMemcpyHtoD_v2,(CUdeviceptr,const void*,size_t)); API(cuMemcpyDtoH_v2,(void*,CUdeviceptr,size_t)); API(cuMemcpyDtoD_v2,(CUdeviceptr,CUdeviceptr,size_t)); API(cuMemsetD8_v2,(CUdeviceptr,unsigned char,size_t)); API(cuLaunchKernel,(Handle,unsigned,unsigned,unsigned,unsigned,unsigned,unsigned,unsigned,Handle,void**,void**)); API(cuCtxSynchronize,()); API(cuGetErrorString,(int,const char**)); API(cuFuncGetAttribute,(int*,int,Handle));
  API(cuStreamCreate,(Handle*,unsigned)); API(cuStreamSynchronize,(Handle)); API(cuMemcpyHtoDAsync_v2,(CUdeviceptr,const void*,size_t,Handle)); API(cuMemcpyDtoHAsync_v2,(void*,CUdeviceptr,size_t,Handle)); API(cuMemsetD8Async,(CUdeviceptr,unsigned char,size_t,Handle));
+ API(cuMemHostAlloc,(void**,size_t,unsigned)); API(cuMemFreeHost,(void*));
  API(cuEventCreate,(Handle*,unsigned)); API(cuEventDestroy_v2,(Handle)); API(cuEventRecord,(Handle,Handle)); API(cuEventElapsedTime,(float*,Handle,Handle));
  API(cuMemGetInfo_v2,(size_t*,size_t*)); API(cuEventQuery,(Handle));
  API(cuStreamWaitEvent,(Handle,Handle,unsigned));
@@ -82,17 +85,101 @@ struct Driver {
  void check(int r,const char* n){if(r){const char* s=nullptr;cuGetErrorString(r,&s);throw CudaError(r,std::string(n)+": "+(s?s:std::to_string(r)));}}
  DispatchPolicy dispatch;std::atomic<bool> dispatch_failed{false};std::atomic<unsigned long long> dispatch_syncs{0};
  int dev=0;Handle ctx=nullptr,module=nullptr;std::unordered_map<std::string,Handle> kernels;
- Driver(); ~Driver(){if(ctx)cuCtxSetCurrent(ctx);report();timers.clear();if(module)cuModuleUnload(module);if(ctx){cuCtxSetCurrent(nullptr);cuDevicePrimaryCtxRelease_v2(dev);}}
+ Driver(); ~Driver(){if(ctx)cuCtxSetCurrent(ctx);report();timers.clear();pinned.clear();if(module)cuModuleUnload(module);if(ctx){cuCtxSetCurrent(nullptr);cuDevicePrimaryCtxRelease_v2(dev);}}
  bool timing=std::getenv("GNFS_KERNEL_TIMING")&&std::string(std::getenv("GNFS_KERNEL_TIMING"))=="1";unsigned sample_every=1;
  using Timer=KernelTiming<Driver>;std::map<Handle,std::unique_ptr<Timer>> timers;
  static Timer*& active_timer(){thread_local Timer* p=nullptr;return p;}
+ // Per-stream reusable pinned host buffers (Issue #3 / #25): a 4 KiB scalar
+ // buffer for Dev::get / batched scalar D2H reads and a bounded (up to 8 MiB)
+ // staging buffer for vector D2H transfers, freed in ~Driver() before ctx release.
+ struct PinnedBuffer {
+  static constexpr size_t SCALAR_CAP=4096;
+  static constexpr size_t STAGING_CAP=8u*1024*1024;
+  struct Pending{void* dst;const void* src;size_t bytes;};
+  Driver* drv=nullptr;
+  unsigned char* scalar=nullptr;
+  unsigned char* staging=nullptr;
+  size_t staging_cap=0,scalar_used=0,staging_used=0;
+  std::vector<Pending> pending;
+  explicit PinnedBuffer(Driver* d):drv(d){}
+  PinnedBuffer(const PinnedBuffer&)=delete;
+  PinnedBuffer& operator=(const PinnedBuffer&)=delete;
+  ~PinnedBuffer(){
+   if(scalar&&drv)drv->cuMemFreeHost(scalar);
+   if(staging&&drv)drv->cuMemFreeHost(staging);
+  }
+  static size_t align16(size_t n){return (n+15u)&~size_t(15u);}
+  void reserve(size_t want){
+   if(staging_used||!want||want<=staging_cap)return;
+   size_t target=std::min(want,STAGING_CAP);
+   if(target<=staging_cap)return;
+   size_t cap=65536;
+   while(cap<target&&cap<STAGING_CAP)cap<<=1;
+   cap=std::min(cap,STAGING_CAP);
+   void* p=nullptr;
+   if(drv->cuMemHostAlloc(&p,cap,0)!=0)return;
+   if(staging)drv->cuMemFreeHost(staging);
+   staging=static_cast<unsigned char*>(p);
+   staging_cap=cap;
+  }
+  void* stage(void* dst,size_t bytes){
+   if(!bytes)return nullptr;
+   size_t a=align16(bytes);
+   if(bytes<=256){
+    if(!scalar){
+     void* p=nullptr;
+     if(drv->cuMemHostAlloc(&p,SCALAR_CAP,0)==0)scalar=static_cast<unsigned char*>(p);
+    }
+    if(scalar&&scalar_used+a<=SCALAR_CAP){
+     void* p=scalar+scalar_used;scalar_used+=a;
+     pending.push_back({dst,p,bytes});
+     return p;
+    }
+   }
+   if(bytes<=STAGING_CAP){
+    if(!staging_used&&a>staging_cap)reserve(a);
+    if(staging&&staging_used+a<=staging_cap){
+     void* p=staging+staging_used;staging_used+=a;
+     pending.push_back({dst,p,bytes});
+     return p;
+    }
+   }
+   return nullptr;
+  }
+  void complete(){
+   for(const auto& e:pending)std::memcpy(e.dst,e.src,e.bytes);
+   pending.clear();scalar_used=0;staging_used=0;
+  }
+  void discard() noexcept {pending.clear();scalar_used=0;staging_used=0;}
+ };
+ std::map<Handle,std::unique_ptr<PinnedBuffer>> pinned;
+ static PinnedBuffer*& active_pinned(){thread_local PinnedBuffer* p=nullptr;return p;}
+ PinnedBuffer* current_pinned(){
+  if(auto* p=active_pinned())return p;
+  Handle s=current_stream();
+  std::lock_guard<std::mutex> l(mutex);
+  auto& p=pinned[s];
+  if(!p)p=std::make_unique<PinnedBuffer>(this);
+  return p.get();
+ }
+ void discard_staged() noexcept {
+  if(auto* p=active_pinned()){p->discard();return;}
+  std::lock_guard<std::mutex> l(mutex);
+  auto it=pinned.find(current_stream());
+  if(it!=pinned.end())it->second->discard();
+ }
  Handle event_create(){Handle e=nullptr;check(cuEventCreate(&e,0),"cuEventCreate");return e;}
  void event_destroy(Handle e){if(e)cuEventDestroy_v2(e);}
  void event_record(Handle e){check(cuEventRecord(e,current_stream()),"cuEventRecord");}
  double event_elapsed(Handle a,Handle b){float ms=0;check(cuEventElapsedTime(&ms,a,b),"cuEventElapsedTime");return ms;}
- void attach_timer(Handle stream){current_kernel_stage()="setup";if(!timing)return;std::lock_guard<std::mutex> l(mutex);auto& t=timers[stream];if(!t)t=std::make_unique<Timer>(*this,sample_every);active_timer()=t.get();}
- void synchronize_stream(){try{check(cuStreamSynchronize(current_stream()),"cuStreamSynchronize");if(active_timer())active_timer()->drain(dispatch.observed_limit_ms());}catch(...){if(dispatch.bounded)dispatch_failed=true;throw;}}
- void detach_timer(){active_timer()=nullptr;}
+ void attach_timer(Handle stream){current_kernel_stage()="setup";std::lock_guard<std::mutex> l(mutex);auto& p=pinned[stream];if(!p)p=std::make_unique<PinnedBuffer>(this);active_pinned()=p.get();if(!timing)return;auto& t=timers[stream];if(!t)t=std::make_unique<Timer>(*this,sample_every);active_timer()=t.get();}
+ void synchronize_stream(){
+  auto* pb=active_pinned();
+  if(!pb){std::lock_guard<std::mutex> l(mutex);auto it=pinned.find(current_stream());if(it!=pinned.end())pb=it->second.get();}
+  try{check(cuStreamSynchronize(current_stream()),"cuStreamSynchronize");if(pb)pb->complete();if(active_timer())active_timer()->drain(dispatch.observed_limit_ms());}
+  catch(...){if(pb)pb->discard();if(dispatch.bounded)dispatch_failed=true;throw;}
+ }
+ void detach_timer(){active_timer()=nullptr;active_pinned()=nullptr;}
  void report_timing(){if(!timing)return;std::map<std::string,KernelStats> all;size_t pairs=0,pending=0;for(auto& kv:timers){pairs+=kv.second->event_pairs();pending+=kv.second->pending_count();for(auto& s:kv.second->stats)all[s.first].merge(s.second);}
   fprintf(stderr,"%skernel_timing sample_every=%u streams=%zu event_pairs=%zu pending=%zu extra_syncs=%llu\n",log_stamp().c_str(),sample_every,timers.size(),pairs,pending,dispatch_syncs.load());
   for(auto& kv:all){auto at=kv.first.find('/');auto& s=kv.second;fprintf(stderr,"%skernel_time stage=%s kernel=%s launches=%llu samples=%llu dropped=%llu sample_ms=%.9g estimated_ms=%.9g min_ms=%.9g max_ms=%.9g p50_upper_ms=%.9g p95_upper_ms=%.9g p99_upper_ms=%.9g\n",log_stamp().c_str(),kv.first.substr(0,at).c_str(),kv.first.substr(at+1).c_str(),(unsigned long long)s.launches,(unsigned long long)s.samples,(unsigned long long)s.dropped,s.total_ms,s.samples?s.total_ms*s.launches/s.samples:0,s.samples?s.min_ms:0,s.max_ms,s.quantile(.5),s.quantile(.95),s.quantile(.99));}}

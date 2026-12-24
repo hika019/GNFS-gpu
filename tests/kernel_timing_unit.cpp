@@ -50,11 +50,11 @@ int main(){
  {
   auto p=gnfs::DispatchPolicy::select("bounded",false);
   assert(p.gpu_cofactor_enabled());
-  assert(p.cof_max_jobs==128&&p.wide_cof_max_jobs==64);
+  assert(p.cof_max_jobs==4096&&p.wide_cof_max_jobs==256);
   assert(p.cof_time_budget_ms==250.0&&p.cof_max_chunks==64);
-  assert(p.cof_chunk_size(500,false)==128);
+  assert(p.cof_chunk_size(5000,false)==4096);
   assert(p.cof_chunk_size(50,false)==50);
-  assert(p.cof_chunk_size(500,true)==64);
+  assert(p.cof_chunk_size(500,true)==256);
   assert(p.cof_chunk_size(20,true)==20);
   assert(p.can_launch_cof_chunk(0.0,0));
   assert(p.can_launch_cof_chunk(249.9,63));
