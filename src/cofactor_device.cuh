@@ -10,13 +10,24 @@ template<int Stack>struct CofState {
  W128 stack[Stack],value;U output[Stack],small_value;WMont128 modulus;
  V pick,curve_skip;int top,nf,state,kind;
 };
-__device__ inline bool cof_load128(const V* res,V L0,V L1,V i,W128& n){
- V len;const V* r=res_ptr(res,L0,L1,i,len);for(V j=4;j<len;j++)if(r[j])return false;
+__device__ inline bool cof_load128(const V* res,V no,V L0,V L1,V i,W128& n,int soa){
+ V k=i>>1,s=i&1,len=s?L1:L0;
+ if(soa){
+  V base=s?L0:0;
+  for(V j=4;j<len;j++)if(res[U(base+j)*no+k])return false;
+  U lo=res[U(base)*no+k];if(len>1)lo|=U(res[U(base+1)*no+k])<<32;
+  U hi=len>2?U(res[U(base+2)*no+k]):0;if(len>3)hi|=U(res[U(base+3)*no+k])<<32;
+  n={lo,hi};return true;
+ }
+ const V* r=res+U(k)*(L0+L1)+(s?L0:0);
+ for(V j=4;j<len;j++)if(r[j])return false;
  n={U(r[0])|(len>1?U(r[1])<<32:0),(len>2?U(r[2]):0)|(len>3?U(r[3])<<32:0)};return true;
 }
-extern "C" __global__ void cof_wide_quick(V nc,V L0,V L1,const V* res,V* status){
- V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=2*nc||status[i]!=COF_WIDE_PENDING)return;
- W128 n;if(!cof_load128(res,L0,L1,i,n)){status[i]=UINT32_MAX;return;}
+extern "C" __global__ void cof_wide_quick(V nc,V L0,V L1,const V* res,V* status,int soa){
+ V tid=blockIdx.x*blockDim.x+threadIdx.x;if(tid>=2*nc)return;
+ V i=soa?(tid>=nc?(tid-nc)*2+1:tid*2):tid;
+ if(status[i]!=COF_WIDE_PENDING)return;
+ W128 n;if(!cof_load128(res,nc,L0,L1,i,n,soa)){status[i]=UINT32_MAX;return;}
  if(!n.hi)return;
  if((n.lo&1)&&wprime128(WMont128(n)))status[i]=UINT32_MAX-1;
 }
@@ -25,8 +36,8 @@ extern "C" __global__ void cof_wide_select(V n,V side,const V* status,V* list,V*
 extern "C" __global__ void cof_wide_skip(V n,V* status){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n&&status[i]==COF_WIDE_PENDING&&status[i^1]==UINT32_MAX-1)status[i]=UINT32_MAX-1;}
 // Pack similar-sized residuals into each warp. This changes scheduling only;
 // coordinates still determine every candidate's search seeds.
-extern "C" __global__ void cof_wide_hist(V n,V L0,V L1,const V* res,const V* list,V* hist){V j=blockIdx.x*blockDim.x+threadIdx.x;if(j>=n)return;W128 x;cof_load128(res,L0,L1,list[j],x);atomicAdd(hist+wbits128(x),1u);}
-extern "C" __global__ void cof_wide_order(V n,V L0,V L1,const V* res,const V* list,V* offsets,V* ordered){V j=blockIdx.x*blockDim.x+threadIdx.x;if(j>=n)return;W128 x;cof_load128(res,L0,L1,list[j],x);ordered[atomicAdd(offsets+wbits128(x),1u)]=list[j];}
+extern "C" __global__ void cof_wide_hist(V n,V no,V L0,V L1,const V* res,int soa,const V* list,V* hist){V j=blockIdx.x*blockDim.x+threadIdx.x;if(j>=n)return;W128 x;cof_load128(res,no,L0,L1,list[j],x,soa);atomicAdd(hist+wbits128(x),1u);}
+extern "C" __global__ void cof_wide_order(V n,V no,V L0,V L1,const V* res,int soa,const V* list,V* offsets,V* ordered){V j=blockIdx.x*blockDim.x+threadIdx.x;if(j>=n)return;W128 x;cof_load128(res,no,L0,L1,list[j],x,soa);ordered[atomicAdd(offsets+wbits128(x),1u)]=list[j];}
 __device__ U group_brent64(U n,U seed,U budget,V* pick,U* value,const CofGroup& cg){
  V lane=cg.lane;if(!(n&1))return 2;if(!budget||n<4)return 0;Mont64 m(n);U sd=seed+2*U(lane),c=m.enc(sd%(n-1)+1),y=m.enc(sd%(n-3)+2),x=y,ys=y,q=m.one,g=1,r=1,used=0;bool dead=false;
  while(true){x=y;for(U i=0;i<r;i++)y=add(m.prod(y,y),c,n);used+=r;bool any=false;
@@ -88,8 +99,8 @@ __device__ W128 coop_brent128(const WMont128& m,U seed,U budget,V* pick,W128* va
   if(cg.all(dead)||used>budget)return {};
  }
 }
-template<int Width>__device__ void wide_split_group(const V* list,const V* count,V L0,V L1,const V* res,const V* pos,Options o,V stride,V* status,void* factors,int fac32,const U* powers,V npowers,const U* primes2,V nprimes2,V partial,WideCarry* carry,V carry_skip_eligible){
- constexpr int Jobs=32/Width,Stack=Width==32?MAXF:4;V job=blockIdx.x*Jobs+threadIdx.x/Width;if(job>=*count)return;CofGroup cg(Width);V i=list[job],lane=cg.lane;W128 original;cof_load128(res,L0,L1,i,original);o=side_options(o,i%2);
+template<int Width>__device__ void wide_split_group(const V* list,const V* count,V no,V L0,V L1,const V* res,int soa,const V* pos,Options o,V stride,V* status,void* factors,int fac32,const U* powers,V npowers,const U* primes2,V nprimes2,V partial,WideCarry* carry,V carry_skip_eligible){
+ constexpr int Jobs=32/Width,Stack=Width==32?MAXF:4;V job=blockIdx.x*Jobs+threadIdx.x/Width;if(job>=*count)return;CofGroup cg(Width);V i=list[job],lane=cg.lane;W128 original;cof_load128(res,no,L0,L1,i,original,soa);o=side_options(o,i%2);
  U seed=U(pos[i/2])+31*(i%2)+1;
  __shared__ CofState<Stack> shared[Jobs];auto& st=shared[threadIdx.x/Width];
  auto& stack=st.stack;auto& value=st.value;auto& output=st.output;auto& small_value=st.small_value;
@@ -136,9 +147,9 @@ template<int Width>__device__ void wide_split_group(const V* list,const V* count
  else{for(int j=0;j<nf;j++)((U*)factors)[U(i)*stride+j]=output[j];}
  status[i]=V(nf);
 }
-extern "C" __global__ void cof_wide_split(const V* list,const V* count,V L0,V L1,const V* res,const V* pos,Options o,V stride,V* status,void* factors,int fac32,const U* powers,V npowers,const U* primes2,V nprimes2,V partial,WideCarry* carry,V carry_skip_eligible){wide_split_group<32>(list,count,L0,L1,res,pos,o,stride,status,factors,fac32,powers,npowers,primes2,nprimes2,partial,carry,carry_skip_eligible);}
-extern "C" __global__ void cof_wide_split8(const V* list,const V* count,V L0,V L1,const V* res,const V* pos,Options o,V stride,V* status,void* factors,int fac32,const U* powers,V npowers,const U* primes2,V nprimes2,V partial,WideCarry* carry,V carry_skip_eligible){wide_split_group<8>(list,count,L0,L1,res,pos,o,stride,status,factors,fac32,powers,npowers,primes2,nprimes2,partial,carry,carry_skip_eligible);}
-extern "C" __global__ void cof_wide_split4(const V* list,const V* count,V L0,V L1,const V* res,const V* pos,Options o,V stride,V* status,void* factors,int fac32,const U* powers,V npowers,const U* primes2,V nprimes2,V partial,WideCarry* carry,V carry_skip_eligible){wide_split_group<4>(list,count,L0,L1,res,pos,o,stride,status,factors,fac32,powers,npowers,primes2,nprimes2,partial,carry,carry_skip_eligible);}
+extern "C" __global__ void cof_wide_split(const V* list,const V* count,V no,V L0,V L1,const V* res,int soa,const V* pos,Options o,V stride,V* status,void* factors,int fac32,const U* powers,V npowers,const U* primes2,V nprimes2,V partial,WideCarry* carry,V carry_skip_eligible){wide_split_group<32>(list,count,no,L0,L1,res,soa,pos,o,stride,status,factors,fac32,powers,npowers,primes2,nprimes2,partial,carry,carry_skip_eligible);}
+extern "C" __global__ void cof_wide_split8(const V* list,const V* count,V no,V L0,V L1,const V* res,int soa,const V* pos,Options o,V stride,V* status,void* factors,int fac32,const U* powers,V npowers,const U* primes2,V nprimes2,V partial,WideCarry* carry,V carry_skip_eligible){wide_split_group<8>(list,count,no,L0,L1,res,soa,pos,o,stride,status,factors,fac32,powers,npowers,primes2,nprimes2,partial,carry,carry_skip_eligible);}
+extern "C" __global__ void cof_wide_split4(const V* list,const V* count,V no,V L0,V L1,const V* res,int soa,const V* pos,Options o,V stride,V* status,void* factors,int fac32,const U* powers,V npowers,const U* primes2,V nprimes2,V partial,WideCarry* carry,V carry_skip_eligible){wide_split_group<4>(list,count,no,L0,L1,res,soa,pos,o,stride,status,factors,fac32,powers,npowers,primes2,nprimes2,partial,carry,carry_skip_eligible);}
 // Independent GPU/Boost tests exercise arithmetic at the full 128-bit boundary.
 extern "C" __global__ void w128_arithmetic_probe(V n,const W128* in,W128* out){
  V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=n)return;

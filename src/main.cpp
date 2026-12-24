@@ -114,7 +114,7 @@ static std::vector<V> limbs(Big x,V L){x=ab(x);std::vector<V> a(L);for(auto& v:a
 static Big fromlimbs(const V* a,V L){Big x=0;for(V i=L;i--;){x<<=32;x+=a[i];}return x;}
 static Big side_bound(Options,int);
 struct Layout{WideSpec spec;std::vector<V> co,sg,bound;};
-static Layout layout(const Polynomial& f,Tile t,Options o){Big b0=side_bound(o,0),b1=side_bound(o,1),bound=std::max(b0,b1);Big M=1;for(V pos:{V(0),t.w-1,(t.h-1)*t.w,t.w*t.h-1}){auto c=point(t,pos);M=std::max(M,Big(mag(c.a)));M=std::max(M,Big(mag(c.b)));}Big sum=0;for(auto& x:f.c)sum+=ab(x);Big normbound=std::max(Big(sum*power(M,f.degree())),Big((ab(f.g1)+ab(f.g0))*M));U L=(std::max(bits(normbound),bits(bound))+31)/32;if(L>UINT32_MAX/2)throw std::runtime_error("limb index representation exhausted");Layout l{{V(L),f.degree()},{},{},{}};P co{f.g0,f.g1};co.insert(co.end(),f.c.begin(),f.c.end());for(auto& x:co){auto a=limbs(x,V(L));l.co.insert(l.co.end(),a.begin(),a.end());l.sg.push_back(x<0);}l.bound=limbs(b0,V(L));auto b=limbs(b1,V(L));l.bound.insert(l.bound.end(),b.begin(),b.end());return l;}
+static Layout layout(const Polynomial& f,Tile t,Options o){Big b0=side_bound(o,0),b1=side_bound(o,1);Big M=1;for(V pos:{V(0),t.w-1,(t.h-1)*t.w,t.w*t.h-1}){auto c=point(t,pos);M=std::max(M,Big(mag(c.a)));M=std::max(M,Big(mag(c.b)));}Big sum=0;for(auto& x:f.c)sum+=ab(x);Big normbound0=(ab(f.g1)+ab(f.g0))*M;Big normbound1=sum*power(M,f.degree());U L0=std::max<U>(1,(std::max(bits(normbound0),bits(b0))+31)/32);U L1=std::max<U>(1,(std::max(bits(normbound1),bits(b1))+31)/32);if(L0>UINT32_MAX/2||L1>UINT32_MAX/2)throw std::runtime_error("limb index representation exhausted");Layout l{{V(L1),f.degree(),V(L0)},{},{},{}};for(const Big* x:{&f.g0,&f.g1}){auto a=limbs(*x,V(L0));l.co.insert(l.co.end(),a.begin(),a.end());l.sg.push_back(*x<0);}for(const auto& x:f.c){auto a=limbs(x,V(L1));l.co.insert(l.co.end(),a.begin(),a.end());l.sg.push_back(x<0);}l.bound=limbs(b0,V(L0));auto b=limbs(b1,V(L1));l.bound.insert(l.bound.end(),b.begin(),b.end());return l;}
 // Independently enumerate the congruence rows; selected candidates are in pos order.
 using HitLists=std::array<std::vector<std::vector<V>>,2>;
 static constexpr V cpu_reference_points=1u<<18;
@@ -134,27 +134,29 @@ static HitLists collect_hits(Tile t,const std::array<std::vector<Entry>,2>& es,c
  }return hits;
 }
 static WideBatch cpu_wide_chunk(Tile t,const std::array<std::vector<Entry>,2>& es,Options o,const Layout& l){
- WideBatch out;out.points=U(t.w)*t.h;V L=l.spec.limbs;
+ WideBatch out;out.points=U(t.w)*t.h;V L0=spec_limbs(l.spec,0),L1=spec_limbs(l.spec,1),R=L0+L1,Lm=std::max(L0,L1);
  std::array<std::vector<U>,2> score{std::vector<U>(out.points),std::vector<U>(out.points)};
  for(int s=0;s<2;s++)for(auto e:es[s])for(V y=0;y<t.h;y++){auto r=row(e,t,y);for(V k=0;k<r.count;k++)score[s][y*t.w+r.first+k*r.step]+=e.weight;}
- std::vector<Candidate> cs;std::vector<V> norms,n(2*L),neg(L),tmp(L);U margin=cofactor_margin(o);
+ std::vector<Candidate> cs;std::vector<V> norms,n(R),neg(Lm),tmp(Lm);U margin=cofactor_margin(o);
  for(V i=0;i<out.points;i++){auto c=point(t,i);if(c.b==0||gcd(mag(c.a),mag(c.b))!=1)continue;
- if(!wnorm(n.data(),neg.data(),tmp.data(),l.co.data(),l.sg.data(),1,L,c.a,c.b))throw std::logic_error("CPU limb overflow");
- if(wzero(n.data(),L)||(!o.all&&score[0][i]+margin<44*wfloorbits(n.data(),L)))continue;
- if(!wnorm(n.data()+L,neg.data(),tmp.data(),l.co.data()+2*L,l.sg.data()+2,l.spec.degree,L,c.a,c.b))throw std::logic_error("CPU limb overflow");
- if(wzero(n.data()+L,L)||(!o.all&&U(score[1][i])+margin+(tile_q(t)>UINT32_MAX?weight(tile_q(t)):0)<44*wfloorbits(n.data()+L,L)))continue;
+ if(!wnorm(n.data(),neg.data(),tmp.data(),l.co.data(),l.sg.data(),1,L0,c.a,c.b))throw std::logic_error("CPU limb overflow");
+ if(wzero(n.data(),L0)||(!o.all&&score[0][i]+margin<44*wfloorbits(n.data(),L0)))continue;
+ if(!wnorm(n.data()+L0,neg.data(),tmp.data(),l.co.data()+U(2)*L0,l.sg.data()+2,l.spec.degree,L1,c.a,c.b))throw std::logic_error("CPU limb overflow");
+ if(wzero(n.data()+L0,L1)||(!o.all&&U(score[1][i])+margin+(tile_q(t)>UINT32_MAX?weight(tile_q(t)):0)<44*wfloorbits(n.data()+L0,L1)))continue;
  cs.push_back(c);norms.insert(norms.end(),n.begin(),n.end());}
  auto hits=collect_hits(t,es,cs);
- for(size_t i=0;i<cs.size();i++){V* r=norms.data()+i*2*L;for(int s=0;s<2;s++)for(V p:hits[s][i])while(!wrem(r+s*L,p,L))wdiv(r+s*L,p,L);
- if(tile_q(t)>UINT32_MAX)while(!wrem64(r+L,tile_q(t),L))wdiv64(r+L,tile_q(t),L);
- if(wcmp(r,l.bound.data(),L)>0||wcmp(r+L,l.bound.data()+L,L)>0){out.rejected++;continue;}out.candidates.push_back(cs[i]);out.residuals.insert(out.residuals.end(),r,r+2*L);}
- out.res_limbs={L,L};out.filtered_candidates=out.candidates.size();return out;
+ for(size_t i=0;i<cs.size();i++){V* r=norms.data()+i*size_t(R);
+ for(V p:hits[0][i])while(!wrem(r,p,L0))wdiv(r,p,L0);
+ for(V p:hits[1][i])while(!wrem(r+L0,p,L1))wdiv(r+L0,p,L1);
+ if(tile_q(t)>UINT32_MAX)while(!wrem64(r+L0,tile_q(t),L1))wdiv64(r+L0,tile_q(t),L1);
+ if(wcmp(r,l.bound.data(),L0)>0||wcmp(r+L0,l.bound.data()+L0,L1)>0){out.rejected++;continue;}out.candidates.push_back(cs[i]);out.residuals.insert(out.residuals.end(),r,r+R);}
+ out.res_limbs={L0,L1};out.filtered_candidates=out.candidates.size();return out;
 }
 // Bound temporary scores, norms and hit lists independently of logical tile size.
 // Only the returned candidates/residuals grow with the selected output. Preserve
 // original positions, so downstream finite-budget seeds and shard order are unchanged.
 static WideBatch cpu_wide(Tile t,const std::array<std::vector<Entry>,2>& es,Options o,const Layout& l){
- WideBatch out;out.points=U(t.w)*t.h;out.res_limbs={l.spec.limbs,l.spec.limbs};
+ WideBatch out;out.points=U(t.w)*t.h;out.res_limbs={spec_limbs(l.spec,0),spec_limbs(l.spec,1)};
  if(out.points<=cpu_reference_points)return cpu_wide_chunk(t,es,o,l);
  auto visit=[&](auto&& self,Tile part,V offset)->void{
   if(U(part.w)*part.h>cpu_reference_points){Tile left=part,right=part;V delta;
@@ -189,10 +191,10 @@ static void audit_wide(Tile t,const std::array<std::vector<Entry>,2>& es,Options
    if(next>=b.candidates.size())throw std::logic_error("wide GPU audit candidate mismatch");
    const auto& a=ref.candidates[i];const auto& c=b.candidates[next];
    if(c.pos!=a.pos+offset||c.a!=a.a||c.b!=a.b)throw std::logic_error("wide GPU audit position mismatch");
-   const V L=l.spec.limbs,L0=b.res_limbs[0],L1=b.res_limbs[1],R=L0+L1;
-   const V* ref_r=ref.residuals.data()+i*size_t(2)*L;const V* gpu_r=b.residuals.data()+next*size_t(R);
-   auto side_match=[&](const V* rref,const V* rgpu,V Ls){if(!std::equal(rref,rref+Ls,rgpu))return false;for(V j=Ls;j<L;j++)if(rref[j])return false;return true;};
-   if(!side_match(ref_r,gpu_r,L0)||!side_match(ref_r+L,gpu_r+L0,L1))throw std::logic_error("wide GPU audit residual mismatch");
+   const V R0=spec_limbs(l.spec,0),R1=spec_limbs(l.spec,1),L0=b.res_limbs[0],L1=b.res_limbs[1],R=L0+L1;
+   const V* ref_r=ref.residuals.data()+i*size_t(R0+R1);const V* gpu_r=b.residuals.data()+next*size_t(R);
+   auto side_match=[&](const V* rref,V Rs,const V* rgpu,V Ls){if(Ls>Rs||!std::equal(rref,rref+Ls,rgpu))return false;for(V j=Ls;j<Rs;j++)if(rref[j])return false;return true;};
+   if(!side_match(ref_r,R0,gpu_r,L0)||!side_match(ref_r+R0,R1,gpu_r+L0,L1))throw std::logic_error("wide GPU audit residual mismatch");
    if(b.has_hits)for(int side=0;side<2;side++){
     auto& off=b.hit_offsets[side];auto& ps=b.hit_primes[side];
     std::vector<V> actual(ps.begin()+size_t(off[next]),ps.begin()+size_t(off[next+1]));auto& expected=hits[side][i];
@@ -446,7 +448,7 @@ int main(int argc,char** argv){try{auto setup_start=std::chrono::steady_clock::n
  auto verify_work=[&](Work& wk)->VerifiedTile{
   auto host_start=std::chrono::steady_clock::now();
   auto& b=wk.b;const Tile& t=wk.t;const Layout& l=wk.l;U qq=wk.q;gpu_seconds+=wk.backend;
-  if(b.res_limbs[0]<1||b.res_limbs[1]<1||b.res_limbs[0]>l.spec.limbs||b.res_limbs[1]>l.spec.limbs)throw std::logic_error("GPU/CPU residual width mismatch");
+  if(b.res_limbs[0]<1||b.res_limbs[1]<1||b.res_limbs[0]>spec_limbs(l.spec,0)||b.res_limbs[1]>spec_limbs(l.spec,1))throw std::logic_error("GPU/CPU residual width mismatch");
   const size_t res_stride=size_t(b.res_limbs[0])+b.res_limbs[1];
   if(b.residuals.size()!=b.candidates.size()*res_stride||(!b.factor_status.empty()&&(b.factor_status.size()!=b.candidates.size()*2||b.factor_count()!=b.factor_status.size()*b.factor_stride)))throw std::logic_error("GPU/CPU result layout mismatch");if(b.has_hits)check_hit_layout(b);
   for(V status:b.factor_status){if(status==COF_STATUS_ARITH_ERROR)throw std::logic_error("GPU cofactor arithmetic error");if(status==COF_STATUS_PENDING||status==COF_STATUS_WIDE_PENDING)throw std::logic_error("unresolved GPU cofactor status");}
@@ -516,7 +518,7 @@ int main(int argc,char** argv){try{auto setup_start=std::chrono::steady_clock::n
  // GPU work first (no head-of-line blocking), immediately launch this tile to keep
  // the GPU busy, then verify the completed tile and drain ready commits in order.
  std::unique_ptr<Work> done;if(active_gpu>=depth){done=wait_one();}
- const V stripes=recommended_stripe_count(wk->t,fb[0].size()+fb[1].size()+wk->extra[1].size(),wk->l.spec.limbs,gpu_budget_bytes,depth);
+ const V stripes=recommended_stripe_count(wk->t,fb[0].size()+fb[1].size()+wk->extra[1].size(),std::max(spec_limbs(wk->l.spec,0),spec_limbs(wk->l.spec,1)),gpu_budget_bytes,depth);
  if(stripes>1)++proactive_splits;
  Work* p=wk.get();wk.release();const bool keep_rejected=o.audit||exact_audit;
  ++active_gpu;

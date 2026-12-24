@@ -15,7 +15,7 @@
 #include <iostream>
 #include <iterator>
 namespace gnfs {
-static_assert(sizeof(Poly)==40 && sizeof(Tile)==56 && sizeof(Entry)==32 && sizeof(Candidate)==24 && sizeof(Side)==544 && sizeof(Result)==1112 && sizeof(Options)==64, "host ABI mismatch");
+static_assert(sizeof(Poly)==40 && sizeof(Tile)==56 && sizeof(Entry)==32 && sizeof(Candidate)==24 && sizeof(Side)==544 && sizeof(Result)==1112 && sizeof(Options)==64 && sizeof(WideSpec)==12, "host ABI mismatch");
 static U cache_hash(const char* data,size_t n){U h=14695981039346656037ULL;for(size_t i=0;i<n;i++){h^=static_cast<unsigned char>(data[i]);h*=1099511628211ULL;}return h;}
 static fs::path cubin_path(int major,int minor){auto dir=std::getenv("GNFS_NVRTC_CACHE");if(!dir||!*dir||std::getenv("GNFS_NVRTC"))return {};std::string key=std::string("cuda13.0.2;std=c++17;fmad=false;ftz=false;")+std::to_string(major)+"."+std::to_string(minor)+";"+std::to_string(cache_hash(device_source,std::strlen(device_source)));return fs::path(dir)/(key+".cubin-cache");}
 static std::vector<char> read_cubin(const fs::path& p){if(p.empty())return {};std::ifstream in(p,std::ios::binary);U n=0,h=0;if(!in.read(reinterpret_cast<char*>(&n),sizeof n)||!in.read(reinterpret_cast<char*>(&h),sizeof h)||!n||n>64*1024*1024)return {};std::vector<char> data(static_cast<size_t>(n));if(!in.read(data.data(),data.size())||in.peek()!=EOF||cache_hash(data.data(),data.size())!=h)return {};return data;}
@@ -320,12 +320,25 @@ static void score_side(const SideEntries& s,Tile t,CUdeviceptr score){
 struct Captured{Dev<V> buckets,bcount,spill,state,hp,hs;V keys,nseg,shift,cap,scap;
  Captured(V keys_,V nseg_,V shift_,V cap_,V scap_,V nstate,bool primes):buckets(size_t(keys_)*cap_),bcount(keys_),spill(2*size_t(scap_)),state(nstate),hp(primes?size_t(keys_)*cap_:0),hs(primes?scap_:0),keys(keys_),nseg(nseg_),shift(shift_),cap(cap_),scap(scap_){}};
 static bool resieve_buckets(){static bool b=env_v("GNFS_RESIEVE_BUCKETS",1)!=0;return b;}
+static const char* exact_side_list_dev_kernel(V L){
+ if(L<=4)return "exact_side_list_dev_4";
+ if(L<=8)return "exact_side_list_dev_8";
+ if(L<=16)return "exact_side_list_dev_16";
+ return "exact_side_list_dev";
+}
+static const char* wide_pack_kernel(V R0,V R1){
+ if(R0<=4&&R1<=8)return "wide_pack_4_8";
+ if(R0<=4&&R1<=16)return "wide_pack_4_16";
+ if(R0<=8&&R1<=16)return "wide_pack_8_16";
+ return "wide_pack";
+}
 // All sparse hits are bucketed, so a row segment can finish both scoring and the
 // conservative norm test without a global per-point score array. Proven side 1
 // marks gate side 0's bucket writes and norm work. Full buckets spill into a bounded
 // pool; only an exhausted pool, rare list or candidate list reruns the old path.
 static bool fused_mark(Tile t,WideSpec sp,const std::array<SideEntries,2>& ent,CUdeviceptr co,CUdeviceptr signs,CUdeviceptr dc,CUdeviceptr fc,U margin,int shift0,int shift1,int coeff_shift0,int coeff_shift1,CUdeviceptr bits,CUdeviceptr error,std::unique_ptr<Captured>& captured,std::unique_ptr<Dev<V>>& rank,V& nc,V& err,bool& ranked){
  if(!fused_enabled(t))return false;
+ const V R0=spec_limbs(sp,0),R1=spec_limbs(sp,1);
  V n=t.w*t.h,nw=V((U(n)+31)/32),capacity=env_v("GNFS_FUSED_LIST_CAP",std::max<V>(n/16,1024));
  capacity=std::max<V>(1,std::min(capacity,n));
  V shift=segment_shift(t),seg=V(std::min<U>(t.w,U(1)<<shift)),nseg=V((U(t.w)+seg-1)/seg),keys=t.h*nseg,nch=(t.h+63)/64;
@@ -356,7 +369,7 @@ static bool fused_mark(Tile t,WideSpec sp,const std::array<SideEntries,2>& ent,C
    if(st[0]){driver().count("fused_bucket_fallback",1);return false;}
    V amount=st[2];driver().count(side?"fused_side1_uncertain":"fused_side0_kept",amount);
    if(amount>capacity){driver().count("fused_list_fallback",1);return false;}
-   K(exact_side_list,amount,amount,positions.p,scores.p,t,sp,co+U(first)*sp.limbs*sizeof(V),signs+U(first)*sizeof(V),degree,e.bias,margin,side==0,side?gate.p:bits,error);
+   K(exact_side_list,amount,amount,positions.p,scores.p,t,sp,co+(side?U(2)*R0*sizeof(V):0),signs+U(first)*sizeof(V),degree,e.bias,margin,side==0,side?gate.p:bits,error);
    if(!side&&bk->hp.p)captured=std::move(bk);
   }
   driver().count("fused_tiles",1);return true;
@@ -383,7 +396,7 @@ static bool fused_mark(Tile t,WideSpec sp,const std::array<SideEntries,2>& ent,C
     CUdeviceptr list=rare.p+U(fkg)*rcap*sizeof(V),nlist=state1.p+U(3+fkg)*sizeof(V);fkg++;walk(es,ne,1,ne,list,nlist);walk(es,ne,2,U(rcap)*nch,list,nlist);}
    Dev<V> rg(ranges.size());rg.upload(ranges.data());
    driver().launch_shared("row_pre_mark",keys,threads,seg*4,e.es->p,rg.p,V(ranges.size()/3),t,nseg,shift,buckets.p,bcount.p,cap,spill.p,scap,CUdeviceptr(0),state1.p,dc+U(2)*sizeof(double),fc+U(2)*sizeof(float),sp.degree,e.bias,margin,shift1,coeff_shift1,positions.p,scores.p,capacity,gate.p);
-   driver().launch("exact_side_list_dev",blocks,BLOCK,state1.p,CUdeviceptr(0),capacity,positions.p,scores.p,t,sp,co+U(2)*sp.limbs*sizeof(V),signs+U(2)*sizeof(V),sp.degree,e.bias,margin,false,gate.p,error);
+   driver().launch(exact_side_list_dev_kernel(R1),blocks,BLOCK,state1.p,CUdeviceptr(0),capacity,positions.p,scores.p,t,sp,co+U(2)*R0*sizeof(V),signs+U(2)*sizeof(V),sp.degree,e.bias,margin,false,gate.p,error);
   }
   {
    const auto& e=ent[0];
@@ -404,7 +417,7 @@ static bool fused_mark(Tile t,WideSpec sp,const std::array<SideEntries,2>& ent,C
     CUdeviceptr list=rare.p+U(fkg)*rcap*sizeof(V),nlist=state0.p+U(3+fkg)*sizeof(V);fkg++;walk(es,ne,1,ne,list,nlist);walk(es,ne,2,U(rcap)*nch,list,nlist);}
    Dev<V> rg(ranges.size());rg.upload(ranges.data());
    driver().launch_shared("row_pre_mark",keys,threads,seg*4,e.es->p,rg.p,V(ranges.size()/3),t,nseg,shift,buckets.p,bcount.p,cap,spill.p,scap,gate.p,state0.p,dc,fc,V(1),e.bias,margin,shift0,coeff_shift0,positions.p,scores.p,capacity,CUdeviceptr(0));
-   driver().launch("exact_side_list_dev",blocks,BLOCK,state0.p,state1.p,capacity,positions.p,scores.p,t,sp,co,signs,V(1),e.bias,margin,true,bits,error);
+   driver().launch(exact_side_list_dev_kernel(R0),blocks,BLOCK,state0.p,state1.p,capacity,positions.p,scores.p,t,sp,co,signs,V(1),e.bias,margin,true,bits,error);
   }
  }
  rank=std::make_unique<Dev<V>>(nw);
@@ -454,10 +467,10 @@ static void resieve_stats(int side,const SideEntries& e,const Captured* cap,Tile
  U roots=0,visits=0,records=0;if(!cap){Dev<U> tot(1);tot.zero();for(auto g:e.groups)if(g.lo!=g.hi&&!g.dense){roots+=g.hi-g.lo;K(entry_hits,g.hi-g.lo,e.es->p+U(g.lo)*sizeof(DeviceEntry),g.hi-g.lo,t,tot.p);}visits=tot.get(0);}
  else{std::vector<V> bc(cap->keys);dtoh(bc.data(),cap->bcount.p,bc.size()*4);for(V x:bc)records+=x;}
  fprintf(stderr,"%sprofile resieve_tile side=%d candidates=%u sparse_roots_walked=%llu lattice_points_enumerated=%llu bucket_records_scanned=%llu trial_primes=%u coordinate_roots=%u hits=%llu\n",log_stamp().c_str(),side,nc,(unsigned long long)roots,(unsigned long long)visits,(unsigned long long)records,e.ntrial,e.nroots,(unsigned long long)off[nc]);}
-static U resieve_side(int side,const SideEntries& e,const Captured* cap,Tile t,V nc,V L,CUdeviceptr cs,CUdeviceptr res,CUdeviceptr bits,CUdeviceptr rank,CUdeviceptr coarse,Csr& out,U prev,U prev_master,bool try_slots=true,bool force_wide=false){
- V S=try_slots?resieve_slots():0,hcap=resieve_hcap(L),qcap=S?std::max<V>(1,env_v("GNFS_RESIEVE_QUEUE_CAP",std::max<V>(nc,1024))):0,queued=0;bool wide=force_wide||resieve_wide()||U(nc)*hcap>UINT32_MAX,exact=false;U live=0;
+static U resieve_side(int side,const SideEntries& e,const Captured* cap,Tile t,V nc,V R0,V R1,CUdeviceptr cs,CUdeviceptr res,CUdeviceptr bits,CUdeviceptr rank,CUdeviceptr coarse,Csr& out,U prev,U prev_master,bool try_slots=true,bool force_wide=false){
+ V L=side?R1:R0;V S=try_slots?resieve_slots():0,hcap=resieve_hcap(L),qcap=S?std::max<V>(1,env_v("GNFS_RESIEVE_QUEUE_CAP",std::max<V>(nc,1024))):0,queued=0;bool wide=force_wide||resieve_wide()||U(nc)*hcap>UINT32_MAX,exact=false;U live=0;
  auto emit=[&](HitOut h){if(cap)K(bucket_hits,U(cap->keys)*32,cap->keys,cap->nseg,cap->shift,t,cap->buckets.p,cap->bcount.p,cap->hp.p,cap->cap,cap->spill.p,cap->hs.p,cap->state.p,cap->scap,h);else walk_all(e,t,0,h);
-  if(e.nroots){if(e.rrecip)K(dense_hits,U(nc)*32,nc,cs,e.roots->p,e.rrecip->p,e.nroots,h);else K(dense_rows,U(nc)*32,nc,cs,t.w,e.roots->p,e.nroots,L,res,side,h);}if(e.ntrial)K(trial_hits,U(nc)*32,nc,L,res,side,e.trial->p,e.recip->p,e.ntrial,h);};
+  if(e.nroots){if(e.rrecip)K(dense_hits,U(nc)*32,nc,cs,e.roots->p,e.rrecip->p,e.nroots,h);else K(dense_rows,U(nc)*32,nc,cs,t.w,e.roots->p,e.nroots,R0,R1,res,side,h);}if(e.ntrial)K(trial_hits,U(nc)*32,nc,R0,R1,res,side,e.trial->p,e.recip->p,e.ntrial,h);};
  // offsets [0,nc] then state[3]; total and state come back in one copy
  auto start=[&](Dev<V>& cnt){out.off=std::make_unique<Dev<V>>(size_t(nc+1)*(wide?2:1)+3);out.off->zero();cnt.zero();return out.off->p+(U(nc)+1)*(wide?8:4);};
  auto finish=[&](Dev<V>& cnt,V* st,bool fits){if(wide)scan<U>(cnt.p,out.off->p,nc+1);else scan<V>(cnt.p,out.off->p,nc+1);if(fits)K(csr_fits,U(nc)+1,nc,S,out.off->p,int(wide),out.off->p+(U(nc)+1)*(wide?8:4));
@@ -514,15 +527,15 @@ static const EcmSchedule& ecm_schedule(V b1,V b2){
 }
 static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot>*,2>& base,const std::array<std::vector<FBRoot>,2>& extra,Options o,WideSpec sp,const std::vector<V>& coeff,const std::vector<V>& signs,const std::vector<V>& bound,bool keep_rejected){
  current_kernel_stage()="setup";
- WideBatch b;b.has_hits=true;for(auto& x:b.hit_offsets)x.push_back(0);V n=t.w*t.h;b.points=n;V L=sp.limbs;if(L>64)throw std::runtime_error("norm exceeds 64 GPU limbs; reduce tile or use --cpu");
- auto bound_limbs=[&](int side){V w=L;while(w>1&&!bound[size_t(side)*L+w-1])--w;return w;};
+ WideBatch b;b.has_hits=true;for(auto& x:b.hit_offsets)x.push_back(0);V n=t.w*t.h;b.points=n;V R0=spec_limbs(sp,0),R1=spec_limbs(sp,1);if(R0<1||R1<1||R0>64||R1>64)throw std::runtime_error("norm exceeds 64 GPU limbs; reduce tile or use --cpu");
+ auto bound_limbs=[&](int side){V w=side?R1:R0;size_t off=side?size_t(R0):0;while(w>1&&!bound[off+w-1])--w;return w;};
  V L0=bound_limbs(0),L1=bound_limbs(1),R=L0+L1;
  bool fac32=side_options(o,0).lp<=(U(1)<<32)&&side_options(o,1).lp<=(U(1)<<32);
  b.res_limbs={L0,L1};b.factor_stride=std::min<V>(o.k,64);b.factors_are_32=fac32;
  Dev<V> error(1);error.zero();std::array<SideEntries,2> ent;for(int side=0;side<2;side++)ent[side]=build_entries(side,t,*base[side],extra[side],error);
  // Survivors live in a 1-bit map (n/32 words); rank = exclusive popcount prefix per word.
  V nw=V((U(n)+31)/32);Dev<V> co(coeff.size()),sg(signs.size()),bd(bound.size()),bits(nw);co.upload(coeff.data());sg.upload(signs.data());bd.upload(bound.data());bits.zero();
- std::vector<double> dv(signs.size());for(size_t j=0;j<signs.size();j++){double v=0;for(V k=L;k--;)v=v*4294967296.0+coeff[j*L+k];dv[j]=signs[j]?-v:v;}Dev<double> dco(dv.size());dco.upload(dv.data());std::vector<float> fv(dv.begin(),dv.end());Dev<float> fco(fv.size());fco.upload(fv.data());
+ std::vector<double> dv(signs.size());for(size_t j=0;j<signs.size();j++){V w=j<2?R0:R1;size_t off=j<2?j*size_t(R0):size_t(2)*R0+(j-2)*size_t(R1);double v=0;for(V k=w;k--;)v=v*4294967296.0+coeff[off+k];dv[j]=signs[j]?-v:v;}Dev<double> dco(dv.size());dco.upload(dv.data());std::vector<float> fv(dv.begin(),dv.end());Dev<float> fco(fv.size());fco.upload(fv.data());
  // Power-of-two scale per side keeping every float term below about 2^100.
  auto ext=[](I c0,I c1,I lo,I hi){return double(mag(c0))*std::max(std::fabs(double(lo)),std::fabs(double(hi)))+double(mag(c1))*std::fabs(double(hi));};
  double M=std::max({ext(t.a0,t.a1,t.lo,t.lo+I(t.w)),ext(t.b0,t.b1,t.lo,t.lo+I(t.w)),1.0});M=std::max(M,double(mag(t.j0)+t.h)*std::max(double(mag(t.a1)),double(mag(t.b1))));
@@ -593,14 +606,14 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
  }
  if(err)throw std::logic_error("GPU limb bound overflow or entry inverse failure");if(nc>candidate_chunk()&&(t.h>1||t.w>1))throw ChunkSplit{};driver().count("points",n);driver().count("marked",nc);if(!nc)return b;
  current_kernel_stage()="resieve";
- Dev<Candidate> cs(nc);Dev<V> res(size_t(nc)*2*L);{Dev<V> pos(nc);K(bits_list,nw,nw,bits.p,rank->p,pos.p);K(wide_pack,nc,nc,t,sp,co.p,sg.p,pos.p,cs.p,res.p,error.p);}co.release();sg.release();
+ Dev<Candidate> cs(nc);Dev<V> res(size_t(nc)*(R0+R1));{Dev<V> pos(nc);K(bits_list,nw,nw,bits.p,rank->p,pos.p);driver().launch(wide_pack_kernel(R0,R1),grid(nc),BLOCK,nc,t,sp,co.p,sg.p,pos.p,cs.p,res.p,error.p);}co.release();sg.release();
  Dev<V> coarse((U(nw)+255)/256);K(coarse_bits,U(coarse.n)*32,nw,bits.p,coarse.p);
  std::array<Csr,2> csr;
  Dev<V> m(nc+1),o2(nc+1);V no=0;err=0;
  if(resieve_slots()>0&&!driver().profile){
   // Merged 1-sync resieve + strip + filter path (Issue #3 / PERF-03):
   // side 0 -> side 1 -> wide_strip_special_guarded -> wide_filter -> scan in one sync.
-  V S=resieve_slots(),hcap=resieve_hcap(L);
+  V S=resieve_slots(),hcap=resieve_hcap(std::max(R0,R1));
   V qcap=std::max<V>(1,env_v("GNFS_RESIEVE_QUEUE_CAP",std::max<V>(nc,1024)));
   bool wide=resieve_wide()||U(nc)*hcap>UINT32_MAX;
   size_t ob=wide?8:4;
@@ -620,22 +633,22 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
     HitOut h{bits.p,rank->p,cnt.p,0,slots->p,queue.p,state,coarse.p,S,qcap,hcap,3,int(wide)};
     if(cap)K(bucket_hits,U(cap->keys)*32,cap->keys,cap->nseg,cap->shift,t,cap->buckets.p,cap->bcount.p,cap->hp.p,cap->cap,cap->spill.p,cap->hs.p,cap->state.p,cap->scap,h);
     else walk_all(e,t,0,h);
-    if(e.nroots){if(e.rrecip)K(dense_hits,U(nc)*32,nc,cs.p,e.roots->p,e.rrecip->p,e.nroots,h);else K(dense_rows,U(nc)*32,nc,cs.p,t.w,e.roots->p,e.nroots,L,res.p,side,h);}
-    if(e.ntrial)K(trial_hits,U(nc)*32,nc,L,res.p,side,e.trial->p,e.recip->p,e.ntrial,h);
+    if(e.nroots){if(e.rrecip)K(dense_hits,U(nc)*32,nc,cs.p,e.roots->p,e.rrecip->p,e.nroots,h);else K(dense_rows,U(nc)*32,nc,cs.p,t.w,e.roots->p,e.nroots,R0,R1,res.p,side,h);}
+    if(e.ntrial)K(trial_hits,U(nc)*32,nc,R0,R1,res.p,side,e.trial->p,e.recip->p,e.ntrial,h);
     if(wide)scan<U>(cnt.p,csr[side].off->p,nc+1);else scan<V>(cnt.p,csr[side].off->p,nc+1);
     K(csr_fits,U(nc)+1,nc,S,csr[side].off->p,int(wide),state);
     Dev<V> sync(2);sync.zero();
     driver().launch_shared("slots_inplace_guarded",(nc+T-1)/T,T,T*S*4,nc,S,csr[side].off->p,int(wide),slots->p,sync.p,state,qcap);
     cnt.zero();
     driver().launch("queue_csr_guarded",qblocks,BLOCK,S,queue.p,cnt.p,csr[side].off->p,int(wide),slots->p,state,qcap);
-    K(wide_strip_csr_guarded,nc,L,nc,res.p,side,csr[side].off->p,int(wide),slots->p,state,qcap);
+    K(wide_strip_csr_guarded,nc,R0,R1,nc,res.p,side,csr[side].off->p,int(wide),slots->p,state,qcap);
     csr[side].primes=std::move(slots);
    }
   }
   CUdeviceptr st0_dev=csr[0].off->p+(U(nc)+1)*ob;
   CUdeviceptr st1_dev=csr[1].off->p+(U(nc)+1)*ob;
-  if(tile_q(t)>UINT32_MAX)K(wide_strip_special_guarded,nc,nc,L,res.p,tile_q(t),st0_dev,qcap,st1_dev,qcap);
-  m.zero();K(wide_filter,nc,nc,L,res.p,bd.p,m.p);scan<V>(m.p,o2.p,nc+1);
+  if(tile_q(t)>UINT32_MAX)K(wide_strip_special_guarded,nc,nc,R0,R1,res.p,tile_q(t),st0_dev,qcap,st1_dev,qcap);
+  m.zero();K(wide_filter,nc,nc,R0,R1,res.p,bd.p,m.p);scan<V>(m.p,o2.p,nc+1);
   unsigned char buf0[20]={},buf1[20]={};
   dtoh_async(buf0,csr[0].off->p+U(nc)*ob,ob+12);
   dtoh_async(buf1,csr[1].off->p+U(nc)*ob,ob+12);
@@ -659,12 +672,12 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
     driver().count(st[side][1]?"resieve_fallback_hcap":st[side][0]>qcap?"resieve_fallback_queue":"resieve_fallback_fit",1);
     driver().count("resieve_fallback",1);
     csr[side]=Csr{};
-    U hits=resieve_side(side,ent[side],side?nullptr:captured.get(),t,nc,L,cs.p,res.p,bits.p,rank->p,coarse.p,csr[side],side?csr[0].bytes():0,side?(U(nc)+1)*8+csr[0].hits*4:0,false,st[side][1]!=0);
+    U hits=resieve_side(side,ent[side],side?nullptr:captured.get(),t,nc,R0,R1,cs.p,res.p,bits.p,rank->p,coarse.p,csr[side],side?csr[0].bytes():0,side?(U(nc)+1)*8+csr[0].hits*4:0,false,st[side][1]!=0);
     driver().count(side?"hits1":"hits0",hits);
-    if(hits)K(wide_strip_csr,nc,L,nc,res.p,side,csr[side].o(),int(csr[side].wide),csr[side].primes->p);
+    if(hits)K(wide_strip_csr,nc,R0,R1,nc,res.p,side,csr[side].o(),int(csr[side].wide),csr[side].primes->p);
    }
-   if(tile_q(t)>UINT32_MAX)K(wide_strip_special,nc,nc,L,res.p,tile_q(t));
-   m.zero();K(wide_filter,nc,nc,L,res.p,bd.p,m.p);scan<V>(m.p,o2.p,nc+1);
+   if(tile_q(t)>UINT32_MAX)K(wide_strip_special,nc,nc,R0,R1,res.p,tile_q(t));
+   m.zero();K(wide_filter,nc,nc,R0,R1,res.p,bd.p,m.p);scan<V>(m.p,o2.p,nc+1);
    err=0;no=0;
    dtoh_async(&err,error.p,sizeof(V));
    dtoh_async(&no,o2.p+U(nc)*sizeof(V),sizeof(V));
@@ -673,19 +686,20 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
   captured.reset();
  }else{
   for(int side=0;side<2;side++){
-   U hits=resieve_side(side,ent[side],side?nullptr:captured.get(),t,nc,L,cs.p,res.p,bits.p,rank->p,coarse.p,csr[side],side?csr[0].bytes():0,side?(U(nc)+1)*8+csr[0].hits*4:0);
-   if(!side)captured.reset();driver().count(side?"hits1":"hits0",hits);if(hits)K(wide_strip_csr,nc,L,nc,res.p,side,csr[side].o(),int(csr[side].wide),csr[side].primes->p);
+   U hits=resieve_side(side,ent[side],side?nullptr:captured.get(),t,nc,R0,R1,cs.p,res.p,bits.p,rank->p,coarse.p,csr[side],side?csr[0].bytes():0,side?(U(nc)+1)*8+csr[0].hits*4:0);
+   if(!side)captured.reset();driver().count(side?"hits1":"hits0",hits);if(hits)K(wide_strip_csr,nc,R0,R1,nc,res.p,side,csr[side].o(),int(csr[side].wide),csr[side].primes->p);
   }
-  if(tile_q(t)>UINT32_MAX)K(wide_strip_special,nc,nc,L,res.p,tile_q(t));
-  m.zero();K(wide_filter,nc,nc,L,res.p,bd.p,m.p);scan<V>(m.p,o2.p,nc+1);
+  if(tile_q(t)>UINT32_MAX)K(wide_strip_special,nc,nc,R0,R1,res.p,tile_q(t));
+  m.zero();K(wide_filter,nc,nc,R0,R1,res.p,bd.p,m.p);scan<V>(m.p,o2.p,nc+1);
   dtoh_async(&err,error.p,sizeof(V));dtoh_async(&no,o2.p+U(nc)*sizeof(V),sizeof(V));driver().synchronize_stream();
  }
  rank.reset();bits.release();coarse.release();for(auto& e:ent){e.es.reset();e.trial.reset();e.recip.reset();}
  if(err)throw std::logic_error("GPU limb bound overflow");driver().count("filtered",no);b.rejected=nc-no;if(!no)return b;
- Dev<V> out_pos(no),ores(size_t(no)*R);K(wide_output,nc,nc,L,L0,L1,m.p,o2.p,cs.p,res.p,out_pos.p,ores.p,error.p);cs.release();res.release();bd.release();
+ const bool use_soa=!keep_rejected&&env_v("GNFS_COF_SOA",1)!=0;
+ Dev<V> out_pos(no),ores(size_t(no)*R);K(wide_output,nc,nc,R0,R1,L0,L1,no,int(use_soa),m.p,o2.p,cs.p,res.p,out_pos.p,ores.p,error.p);cs.release();res.release();bd.release();
  auto& cs_stats=compaction_stats();
  cs_stats.filtered.fetch_add(no,std::memory_order_relaxed);
- cs_stats.res_uncompressed.fetch_add(U(no)*2*L*sizeof(V),std::memory_order_relaxed);
+ cs_stats.res_uncompressed.fetch_add(U(no)*(R0+R1)*sizeof(V),std::memory_order_relaxed);
  cs_stats.res_compressed.fetch_add(U(no)*R*sizeof(V),std::memory_order_relaxed);
  // Keep the hits of filtered candidates only (the CSR is needed just for their
  // certificates); the candidate-sized CSR and its slot-sized buffer go before the cofactor stage.
@@ -721,8 +735,8 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
  Dev<V> cof_list(staged_cof?no:0),cof_count(staged_cof?1:0),cof_chunk_count(staged_cof&&bounded_cof?1:0);
  bool run_side0_select=false;
  if(staged_cof){
-  K(cof_quick,U(no)*2,no,L0,L1,ores.p,o,b.factor_stride,statuses.p,fac.p,int(fac32));
-  if(use_wide)K(cof_wide_quick,U(no)*2,no,L0,L1,ores.p,statuses.p);
+  K(cof_quick,U(no)*2,no,L0,L1,ores.p,o,b.factor_stride,statuses.p,fac.p,int(fac32),int(use_soa));
+  if(use_wide)K(cof_wide_quick,U(no)*2,no,L0,L1,ores.p,statuses.p,int(use_soa));
   if(!bounded_cof||cof_allow_chunk()){
    run_side0_select=true;
    cof_count.zero();K(cof_select_side,no,no,V(0),statuses.p,cof_list.p,cof_count.p);
@@ -750,8 +764,8 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
  }
  m.release();o2.release();
  current_kernel_stage()="cofactor";
- if(bounded_cof&&!run_gpu_cof){K(cof_quick,U(no)*2,no,L0,L1,ores.p,o,b.factor_stride,statuses.p,fac.p,int(fac32));K(cof_pending_cpu,U(no)*2,V(no*2),statuses.p);}
- else if(o.audit){const auto& ecm64=ecm_schedule(o.ecm_b1,o.ecm_b2);K(wide_cofactor,U(no)*2,no,L0,L1,ores.p,out_pos.p,o,b.factor_stride,statuses.p,fac.p,int(fac32),ecm64.powers->p,ecm64.npowers,ecm64.primes2->p,ecm64.nprimes2);if(use_wide)K(cof_wide_quick,U(no)*2,no,L0,L1,ores.p,statuses.p);}
+ if(bounded_cof&&!run_gpu_cof){K(cof_quick,U(no)*2,no,L0,L1,ores.p,o,b.factor_stride,statuses.p,fac.p,int(fac32),int(use_soa));K(cof_pending_cpu,U(no)*2,V(no*2),statuses.p);}
+ else if(o.audit){const auto& ecm64=ecm_schedule(o.ecm_b1,o.ecm_b2);K(wide_cofactor,U(no)*2,no,L0,L1,ores.p,int(use_soa),out_pos.p,o,b.factor_stride,statuses.p,fac.p,int(fac32),ecm64.powers->p,ecm64.npowers,ecm64.primes2->p,ecm64.nprimes2);if(use_wide)K(cof_wide_quick,U(no)*2,no,L0,L1,ores.p,statuses.p,int(use_soa));}
  else{
   // Two-phase 64-bit cofactoring (Issue #6): run side 0 first, then select
   // side 1 only for candidates whose side 0 was not definitively rejected.
@@ -772,14 +786,14 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
    if(!m_side)continue;
    if(!ecm64)ecm64=&ecm_schedule(o.ecm_b1,o.ecm_b2);
    if(!bounded_cof){
-    driver().launch("cof_coop",m_side,coop_threads(m_side),cof_list.p,cof_count.p,L0,L1,ores.p,out_pos.p,o,b.factor_stride,statuses.p,fac.p,int(fac32),ecm64->powers->p,ecm64->npowers,ecm64->primes2->p,ecm64->nprimes2);
+    driver().launch("cof_coop",m_side,coop_threads(m_side),cof_list.p,cof_count.p,no,L0,L1,ores.p,int(use_soa),out_pos.p,o,b.factor_stride,statuses.p,fac.p,int(fac32),ecm64->powers->p,ecm64->npowers,ecm64->primes2->p,ecm64->nprimes2);
    }else{
     for(V off=0;off<m_side;){
      if(!cof_allow_chunk()){driver().count("cof_budget_cpu_handoff",m_side-off);break;}
      V chunk=V(policy.cof_chunk_size(m_side-off,false));
      CUdeviceptr cptr=cof_count.p;
      if(off!=0||chunk!=m_side){cof_chunk_count.upload(&chunk);cptr=cof_chunk_count.p;}
-     driver().launch("cof_coop",chunk,coop_threads(chunk),cof_list.p+U(off)*sizeof(V),cptr,L0,L1,ores.p,out_pos.p,o,b.factor_stride,statuses.p,fac.p,int(fac32),ecm64->powers->p,ecm64->npowers,ecm64->primes2->p,ecm64->nprimes2);
+     driver().launch("cof_coop",chunk,coop_threads(chunk),cof_list.p+U(off)*sizeof(V),cptr,no,L0,L1,ores.p,int(use_soa),out_pos.p,o,b.factor_stride,statuses.p,fac.p,int(fac32),ecm64->powers->p,ecm64->npowers,ecm64->primes2->p,ecm64->nprimes2);
      ++cof_chunks;
      off+=chunk;
      if(off<m_side)driver().synchronize_stream();
@@ -810,17 +824,17 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
      // hopeless candidates reach the expensive pass. Pack only the full search.
      V width=o.k<=4&&!partial?(nwide>=1024?4:nwide>=128?8:32):32,jobs=32/width;
      Dev<V> ordered(width<32?nwide:0);CUdeviceptr work=list.p;
-     if(width<32){Dev<V> hist(129),offsets(129);hist.zero();K(cof_wide_hist,nwide,nwide,L0,L1,ores.p,list.p,hist.p);scan<V>(hist.p,offsets.p,129);K(cof_wide_order,nwide,nwide,L0,L1,ores.p,list.p,offsets.p,ordered.p);work=ordered.p;}
+     if(width<32){Dev<V> hist(129),offsets(129);hist.zero();K(cof_wide_hist,nwide,nwide,no,L0,L1,ores.p,int(use_soa),list.p,hist.p);scan<V>(hist.p,offsets.p,129);K(cof_wide_order,nwide,nwide,no,L0,L1,ores.p,int(use_soa),list.p,offsets.p,ordered.p);work=ordered.p;}
      const char* kernel=width==4?"cof_wide_split4":width==8?"cof_wide_split8":"cof_wide_split";
      if(!bounded_cof){
-      driver().launch(kernel,(nwide+jobs-1)/jobs,32,work,count.p,L0,L1,ores.p,out_pos.p,stage,b.factor_stride,statuses.p,fac.p,int(fac32),sched->powers->p,sched->npowers,sched->primes2->p,sched->nprimes2,partial,wide_carry.p,carry_skip_eligible);
+      driver().launch(kernel,(nwide+jobs-1)/jobs,32,work,count.p,no,L0,L1,ores.p,int(use_soa),out_pos.p,stage,b.factor_stride,statuses.p,fac.p,int(fac32),sched->powers->p,sched->npowers,sched->primes2->p,sched->nprimes2,partial,wide_carry.p,carry_skip_eligible);
      }else{
       for(V off=0;off<nwide;){
        if(!cof_allow_chunk()){driver().count("wide_cof_budget_cpu_handoff",nwide-off);break;}
        V chunk=V(policy.cof_chunk_size(nwide-off,true));
        CUdeviceptr cptr=count.p;
        if(off!=0||chunk!=nwide){chunk_count.upload(&chunk);cptr=chunk_count.p;}
-       driver().launch(kernel,(chunk+jobs-1)/jobs,32,work+U(off)*sizeof(V),cptr,L0,L1,ores.p,out_pos.p,stage,b.factor_stride,statuses.p,fac.p,int(fac32),sched->powers->p,sched->npowers,sched->primes2->p,sched->nprimes2,partial,wide_carry.p,carry_skip_eligible);
+       driver().launch(kernel,(chunk+jobs-1)/jobs,32,work+U(off)*sizeof(V),cptr,no,L0,L1,ores.p,int(use_soa),out_pos.p,stage,b.factor_stride,statuses.p,fac.p,int(fac32),sched->powers->p,sched->npowers,sched->primes2->p,sched->nprimes2,partial,wide_carry.p,carry_skip_eligible);
        ++cof_chunks;
        off+=chunk;
        if(off<nwide)driver().synchronize_stream();
@@ -944,7 +958,7 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
  auto overlap_start=std::chrono::steady_clock::now();
  Dev<V> cpos(nk),cres(size_t(nk)*R),cstat(size_t(nk)*2),cfac(size_t(nk)*2*b.factor_stride*(fac32?1:2));
  const U post_bytes=(U(cpos.n)+U(cres.n)+U(cstat.n)+U(cfac.n))*sizeof(V);
- K(cof_compact,no,no,R,b.factor_stride,int(fac32),keep.p,koff.p,out_pos.p,ores.p,statuses.p,fac.p,cpos.p,cres.p,cstat.p,cfac.p);
+ K(cof_compact,no,no,R,b.factor_stride,int(fac32),int(use_soa),keep.p,koff.p,out_pos.p,ores.p,statuses.p,fac.p,cpos.p,cres.p,cstat.p,cfac.p);
  out_pos.release();ores.release();statuses.release();fac.release();keep.release();koff.release();
  U overlap_ns=U(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-overlap_start).count());
  CompactionStats::peak(cs_stats.pre_peak,pre_bytes);

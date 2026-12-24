@@ -1,20 +1,26 @@
-## 変更内容
+## 変更概要
+<!-- 何を・なぜ・どう変更したかを簡潔に記載してください -->
 
-関連 Issue：
+## 関連 Issue
+<!-- 例: Closes #45 / Refs #45 -->
 
-## 検証結果
+## 検証チェックリスト
 
-- PR の head SHA：
-- CPU CI（Windows / Ubuntu）の結果と実行 URL：
-- GPU への影響：未判定（対象外の場合は理由を記入）
+### CPU CI（必須）
+- [ ] CPU CI（`ubuntu-latest` / `windows-latest`、NVRTC スモーク `//:nvrtc_smoke`、`//:gpu_gate_unit` を含む）がグリーンである
 
-<!-- GPU に影響する変更は下表を記入。対象外の場合は理由を残して表を削除できます。 -->
+### GPU 差分検証ゲート（GPU / シーブ / コファクタ / メモリプール / レスキュー / LA 変更時は必須）
+> **重要**: 未実行（`NOT_RUN`）やスキップ（`SKIPPED`）は **PASS として扱いません**。
+> 対象変更を含む PR では `bazel run //:gpu_gate -- --output-dir out/gpu-gate` を実行し、`python3 tools/gpu_gate.py --validate-report out/gpu-gate/gpu_gate_report.json` が終了コード 0 で通った結果（`gpu_gate_summary.md`）を以下に貼り付けてください。
 
-[GPU 試験の判定基準](https://github.com/hika019/GNFS-gpu/blob/master/docs/CI.md#gpu-review)
+- [ ] `gpu_gate_report.json` が `--validate-report` で検証通過（`Overall Verdict: PASS`）
+- [ ] 変更対象が GPU / シーブ / コファクタ / メモリ / シャード / LA に非該当であることを確認済み（該当する場合は上段をチェックし、結果表を必ず添付すること）
 
-| 環境 | GPU / ドライバ / CUDA | 小規模の参照比較 | 実運用プロファイル | ログ・確認項目別の結果へのリンク |
-| --- | --- | --- | --- | --- |
-| Windows | — | 未実施 | 未実施 | — |
-| Linux | — | 未実施 | 未実施 | — |
-
-未実施・失敗・保留の理由：
+### 実行プロベナンス & 6 ゲート結果（`gpu_gate_summary.md` を貼り付け）
+<!--
+以下を `out/gpu-gate/gpu_gate_summary.md` の出力で置き換えてください:
+- Commit SHA: `<40-hex>`
+- OS / GPU / NVIDIA Driver / CUDA Version (13+)
+- gnfs_native / gnfs_cpu SHA-256
+- 6 ゲート結果表: exact_audit / operational_profile / dedup_order / oom_budget / resume / la_kernel
+-->

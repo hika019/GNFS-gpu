@@ -59,6 +59,47 @@ py_test(
     python_version = "3.12",
 )
 
+py_library(
+    name = "gpu_gate_lib",
+    srcs = ["//tools:gpu_gate.py"],
+)
+
+py_binary(
+    name = "gpu_gate",
+    srcs = ["//tools:gpu_gate.py"],
+    main = "//tools:gpu_gate.py",
+    deps = ["@rules_python//python/runfiles"],
+    data = [":gnfs_native", ":gnfs_cpu"],
+    python_version = "3.12",
+)
+
+py_test(
+    name = "gpu_gate_unit",
+    srcs = ["tests/gpu_gate_unit.py"],
+    main = "tests/gpu_gate_unit.py",
+    deps = [":gpu_gate_lib"],
+    python_version = "3.12",
+)
+
+py_test(
+    name = "gpu_diff_gate",
+    srcs = ["//tools:gpu_gate.py"],
+    main = "//tools:gpu_gate.py",
+    args = [
+        "--native-binary",
+        "$(rlocationpath :gnfs_native)",
+        "--cpu-binary",
+        "$(rlocationpath :gnfs_cpu)",
+        "--allow-sandbox-git-missing",
+    ],
+    deps = ["@rules_python//python/runfiles"],
+    data = [":gnfs_native", ":gnfs_cpu"],
+    tags = ["manual", "requires-gpu", "no-remote-exec", "no-cache"],
+    size = "large",
+    timeout = "long",
+    python_version = "3.12",
+)
+
 py_test(
     name = "timing_study_unit",
     srcs = ["tests/timing_study_unit.py"],

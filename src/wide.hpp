@@ -4,7 +4,9 @@
 namespace gnfs {
 // Fixed width per tile, selected by the host from a proven norm bound.
 // coefficients in little-endian base 2^32, sign stored separately.
-struct WideSpec { V limbs, degree; };
+struct WideSpec { V limbs, degree, limbs0 = 0; };
+static_assert(sizeof(WideSpec)==12,"WideSpec ABI");
+HD inline V spec_limbs(WideSpec sp,int side){return side?sp.limbs:(sp.limbs0?sp.limbs0:sp.limbs);}
 // A fresh identity is required whenever the polynomial or immutable FB changes.
 // Shared records retain this owner, so recycled host addresses cannot alias a key.
 struct FactorBaseIdentity {};
