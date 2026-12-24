@@ -1,0 +1,64 @@
+name: GPU differential gate
+# Security boundary: self-hosted GPU runners must NEVER auto-execute untrusted
+# fork pull requests. Trigger ONLY manually via workflow_dispatch on trusted refs.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Trusted branch, tag, or commit SHA to verify (defaults to current ref)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gpu-differential-gate
+  cancel-in-progress: false
+
+jobs:
+  gpu-diff-gate:
+    runs-on: [self-hosted, gpu]
+    steps:
+      - name: Checkout trusted ref
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+      - name: Setup Bazel
+        uses: bazel-contrib/setup-bazel@0.19.2
+        with:
+          bazelisk-cache: true
+          repository-cache: true
+          bazelrc: |
+            build --build_python_zip=${{ runner.os == 'Windows' && 'true' || 'false' }}
+      - name: Run Bazel GPU differential gate test
+        run: bazel test //:gpu_diff_gate --test_output=all --test_env=GITHUB_SHA
+      - name: Generate provenance-bound GPU gate report
+        run: bazel run //:gpu_gate -- --output-dir out/gpu-gate
+      - name: Validate GPU gate report (rejects NOT_RUN / missing provenance)
+        shell: bash
+        run: |
+          if command -v python3 >/dev/null 2>&1; then
+            python3 tools/gpu_gate.py --validate-report out/gpu-gate/gpu_gate_report.json
+          else
+            python tools/gpu_gate.py --validate-report out/gpu-gate/gpu_gate_report.json
+          fi
+      - name: Publish summary to GitHub Step Summary
+        if: always()
+        shell: bash
+        run: |
+          if [ -f out/gpu-gate/gpu_gate_summary.md ]; then
+            cat out/gpu-gate/gpu_gate_summary.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "## GPU Differential Verification Gate" >> "$GITHUB_STEP_SUMMARY"
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "- **Overall Verdict**: \`FAIL\` (gpu_gate_summary.md was not produced)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload GPU gate report and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gpu-gate-${{ runner.os }}-${{ github.sha }}
+          path: out/gpu-gate/
+          if-no-files-found: warn
