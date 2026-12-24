@@ -1732,6 +1732,291 @@ store.import_bundle('a.gz')
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 msieve.checked_relation(bad)
 
+    def test_prepare_timings_and_skip_unchanged_relations_list_with_corruption_rebuild(self):
+        rels = self.work / 'p_rels'
+        rels.mkdir()
+        work = self.work / 'p_work'
+        work.mkdir()
+        poly = self.work / 'p.poly'
+        poly.write_text('n: 10763\nY0: -13\nY1: 2\nc0: -5\nc1: 3\nc2: -1\nc3: 5\n')
+        manifest = ('GNFS029 10763 degree=3 m=5388 Y0=-13 Y1=2 skew_log2=0 '
+                    'coefficients=-5,3,-1,5, '
+                    '100 300 2 64 16 4096 0 0 0 1 16 0 0 1000 4 100 0 raw-v1\n')
+        (rels / 'manifest.txt').write_text(manifest)
+        job = read_job(rels, poly)
+        valid = ('# GNFS-GPU tile 0 q=0 root=0 a0=1 b0=0 a1=0 b1=1 '
+                 'lo=-32 j0=1 w=64 h=16\n'
+                 '2,1:3,3:25\n3,1:7:2,5,d\n'
+                 '# Total 2 reports [0s/r, 2r/sq]\n')
+        (rels / 'tile-0.rels').write_text(valid)
+
+        t1 = {}
+        self.assertEqual(prepare(rels, work, job, threads=1, timings=t1), (2, 1))
+        self.assertGreaterEqual(t1['shard_scan_seconds'], 0.0)
+        self.assertGreaterEqual(t1['import_seconds'], 0.0)
+        self.assertGreaterEqual(t1['prepare_seconds'], 0.0)
+        self.assertEqual(t1['pending_shards'], 1)
+        self.assertTrue(t1['relations_list_rewritten'])
+        self.assertEqual(t1['scan_mode'], 'full')
+
+        rel_list = work / 'relations.list'
+        expected_bytes = rel_list.read_bytes()
+
+        # No new shards and intact relations.list -> skip rewriting relations.list.
+        t2 = {}
+        with patch.object(finish.ImportInventory, 'write_relations_list',
+                          side_effect=AssertionError('should not rewrite unchanged relations.list')):
+            self.assertEqual(prepare(rels, work, job, threads=1, timings=t2), (2, 1))
+        self.assertEqual(t2['pending_shards'], 0)
+        self.assertFalse(t2['relations_list_rewritten'])
+        self.assertGreaterEqual(t2['shard_scan_seconds'], 0.0)
+        self.assertGreaterEqual(t2['import_seconds'], 0.0)
+
+        # Corruptions (same-size flip, truncation, deletion) force clean rebuild.
+        flipped = bytearray(expected_bytes)
+        flipped[6] ^= 0x01
+        for mode, action in (
+            ('flipped', lambda: rel_list.write_bytes(bytes(flipped))),
+            ('truncated', lambda: rel_list.write_bytes(expected_bytes[:-3])),
+            ('deleted', lambda: rel_list.unlink()),
+        ):
+            with self.subTest(mode=mode):
+                action()
+                tc = {}
+                self.assertEqual(prepare(rels, work, job, threads=1, timings=tc), (2, 1))
+                self.assertEqual(tc['pending_shards'], 0)
+                self.assertTrue(tc['relations_list_rewritten'])
+                self.assertEqual(rel_list.read_bytes(), expected_bytes)
+                inv = finish.read_inventory(work)
+                self.assertEqual(len(inv['sources']), 1)
+                self.assertEqual(len(inv['bundles']), 1)
+
+    def test_prepare_incremental_scan_and_fallback_preserves_all_relations(self):
+        rels = self.work / 'inc_rels'
+        rels.mkdir()
+        work = self.work / 'inc_work'
+        work.mkdir()
+        poly = self.work / 'inc.poly'
+        poly.write_text('n: 10763\nY0: -13\nY1: 2\nc0: -5\nc1: 3\nc2: -1\nc3: 5\n')
+        manifest = ('GNFS029 10763 degree=3 m=5388 Y0=-13 Y1=2 skew_log2=0 '
+                    'coefficients=-5,3,-1,5, '
+                    '100 300 2 64 16 4096 0 0 0 1 16 0 0 1000 4 100 0 raw-v1\n')
+        (rels / 'manifest.txt').write_text(manifest)
+        job = read_job(rels, poly)
+        valid = ('# GNFS-GPU tile 0 q=0 root=0 a0=1 b0=0 a1=0 b1=1 '
+                 'lo=-32 j0=1 w=64 h=16\n'
+                 '2,1:3,3:25\n3,1:7:2,5,d\n'
+                 '# Total 2 reports [0s/r, 2r/sq]\n')
+        for idx in range(5):
+            (rels / f'tile-{idx}.rels').write_text(valid.replace('tile 0 ', f'tile {idx} '))
+        self.assertEqual(prepare(rels, work, job, threads=1), (10, 1))
+
+        # Add contiguous tiles 5..7 and verify incremental scan skips full os.scandir.
+        for idx in range(5, 8):
+            (rels / f'tile-{idx}.rels').write_text(valid.replace('tile 0 ', f'tile {idx} '))
+        t_inc = {}
+        with patch('tools.finish._scan_shards_into_temp',
+                   side_effect=AssertionError('unexpected full scan during incremental round')):
+            self.assertEqual(prepare(rels, work, job, threads=1,
+                                     min_tile_index=5, max_tile_index=8, timings=t_inc), (16, 1))
+        self.assertEqual(t_inc['scan_mode'], 'incremental')
+        self.assertEqual(t_inc['pending_shards'], 3)
+        self.assertTrue(t_inc['relations_list_rewritten'])
+
+        # Zero-padded shard name triggers automatic fallback to full scan without losing relations.
+        (rels / 'tile-000008.rels').write_text(valid.replace('tile 0 ', 'tile 8 '))
+        t_fb = {}
+        self.assertEqual(prepare(rels, work, job, threads=1,
+                                 min_tile_index=8, max_tile_index=10, timings=t_fb), (18, 1))
+        self.assertEqual(t_fb['scan_mode'], 'full')
+        self.assertEqual(t_fb['pending_shards'], 1)
+        inv = finish.read_inventory(work)
+        self.assertEqual(len(inv['sources']), 9)
+        self.assertIn('tile-000008.rels', inv['sources'])
+
+    def test_estimate_round_tiles_early_round_guard(self):
+        # Early unstable sample (no delta observed) is capped by early_max_scale.
+        self.assertEqual(
+            finish.estimate_round_tiles(10000, 10**9, distinct_total=1, tiles_total=10,
+                                        early_max_scale=4),
+            40000,
+        )
+        # Without early_max_scale, full max_scale applies.
+        self.assertEqual(
+            finish.estimate_round_tiles(10000, 10**9, distinct_total=1, tiles_total=10),
+            1000000,
+        )
+        # Once incremental delta yield is observed, early_max_scale does not cap scaling.
+        # yield = 10 / 10 = 1.0 rel/tile -> ceil(50000 * 1.15 / 1.0) = 57500 > 40000.
+        self.assertEqual(
+            finish.estimate_round_tiles(10000, 50000, distinct_delta=10, tiles_delta=10,
+                                        distinct_total=11, tiles_total=20, early_max_scale=4),
+            57500,
+        )
+
+    def test_fb_log_parsing_and_collector_stderr_tee(self):
+        hit_line = ('[2026-12-24 10:00:00.000+09:00] factor base: rational=42 algebraic=45 '
+                    'fb_cache=hit fb_setup_seconds=0.0125 seconds=0.025 fb_hash0=ab fb_hash1=cd\n')
+        self.assertEqual(finish.parse_fb_log_line(hit_line),
+                         {'fb_cache': 'hit', 'fb_setup_seconds': 0.0125})
+        miss_line = 'factor base: rational=10 algebraic=12 fb_cache=miss fb_setup_seconds=1.5 seconds=1.6\n'
+        self.assertEqual(finish.parse_fb_log_line(miss_line),
+                         {'fb_cache': 'miss', 'fb_setup_seconds': 1.5})
+        legacy_line = 'factor base: rational=10 algebraic=12 seconds=0.42 fb_hash0=1 fb_hash1=2\n'
+        self.assertEqual(finish.parse_fb_log_line(legacy_line),
+                         {'fb_cache': 'disabled', 'fb_setup_seconds': 0.42})
+        self.assertIsNone(finish.parse_fb_log_line('unrelated progress line\n'))
+
+        # Verify collect() forwards stderr verbatim and returns parsed FB stats.
+        rels = self.work / 'c_rels'
+        rels.mkdir()
+        poly = self.work / 'c.poly'
+        poly.write_text('n: 10763\nY0: -13\nY1: 2\nc0: -5\nc1: 3\nc2: -1\nc3: 5\n')
+        manifest = ('GNFS029 10763 degree=3 m=5388 Y0=-13 Y1=2 skew_log2=0 '
+                    'coefficients=-5,3,-1,5, '
+                    '100 300 2 64 16 4096 0 0 0 1 16 0 0 1000 4 100 0 raw-v1\n')
+        (rels / 'manifest.txt').write_text(manifest)
+        job = read_job(rels, poly)
+        args = argparse.Namespace(gpu_binary='backend', poly_file=poly, relation_dir=rels)
+        fake_proc = unittest.mock.Mock(pid=99)
+        fake_proc.stderr = io.StringIO('progress line\n' + hit_line)
+        fake_proc.wait.return_value = 0
+        fake_proc.poll.return_value = 0
+        captured_err = io.StringIO()
+        with patch('tools.finish.subprocess.Popen', return_value=fake_proc), \
+             patch('sys.stderr', captured_err):
+            info = finish.collect(args, job, 1)
+        self.assertEqual(info, {'fb_cache': 'hit', 'fb_setup_seconds': 0.0125})
+        self.assertIn(hit_line, captured_err.getvalue())
+
+    def test_finish_main_cold_warm_restart_modes_and_phase_timings(self):
+        rels = self.work / 'm_rels'
+        rels.mkdir()
+        work_cold = self.work / 'm_work_cold'
+        work_warm = self.work / 'm_work_warm'
+        poly = self.work / 'm.poly'
+        poly.write_text('n: 10763\nY0: -13\nY1: 2\nc0: -5\nc1: 3\nc2: -1\nc3: 5\n')
+        manifest = ('GNFS029 10763 degree=3 m=5388 Y0=-13 Y1=2 skew_log2=0 '
+                    'coefficients=-5,3,-1,5, '
+                    '100 300 2 64 16 4096 0 0 0 1 16 0 0 1000 4 100 0 raw-v1\n')
+        (rels / 'manifest.txt').write_text(manifest)
+        valid = ('# GNFS-GPU tile 0 q=0 root=0 a0=1 b0=0 a1=0 b1=1 '
+                 'lo=-32 j0=1 w=64 h=16\n'
+                 '2,1:3,3:25\n3,1:7:2,5,d\n'
+                 '# Total 2 reports [0s/r, 2r/sq]\n')
+        (rels / 'tile-0.rels').write_text(valid)
+        executable = self.work / 'msieve.exe'
+        executable.write_bytes(b'fixture')
+
+        collect_targets = []
+        def fake_collect(args, job, target, relation_count=0):
+            collect_targets.append((target, relation_count))
+            (rels / 'tile-1.rels').write_text(valid.replace('tile 0 ', 'tile 1 '))
+            return {'fb_cache': 'hit', 'fb_setup_seconds': 0.02}
+
+        calls = {'n': 0}
+        def fake_post(work, job, exe, threads, lock):
+            calls['n'] += 1
+            path = work / 'filtering.json'
+            if calls['n'] == 1:
+                # Request huge additional relations so early-round guard (4x) is exercised.
+                summary = {
+                    'backend': 'msieve',
+                    'needs_more_rounds': 1,
+                    'distinct_relations': 2,
+                    'requested_additional': 10**9,
+                    'dedup_seconds': 0.10,
+                    'phases': {'filter': [{'seconds': 0.25}]},
+                    'product_verified': False,
+                }
+                path.write_text(json.dumps(summary))
+                return (None, True)
+            summary = {
+                'backend': 'msieve',
+                'needs_more_rounds': 1,
+                'distinct_relations': 4,
+                'dedup_seconds': 0.18,
+                'phases': {
+                    'filter': [{'seconds': 0.25}, {'seconds': 0.30}],
+                    'la': [{'seconds': 0.40}],
+                    'sqrt': [{'seconds': 0.15}],
+                },
+                'product_verified': True,
+            }
+            path.write_text(json.dumps(summary))
+            return ([47, 229], False)
+
+        # Cold run -> warm in-process retry with incremental scan & early-round guard.
+        opts_cold = ['--poly-file', str(poly), '--relation-dir', str(rels),
+                     '--work-dir', str(work_cold), '--gpu-binary', 'backend',
+                     '--threads', '1', '--tiles-per-round', '10']
+        with patch('tools.finish.relation_target', return_value=1), \
+             patch('tools.finish.collect', side_effect=fake_collect), \
+             patch('tools.msieve.postprocess', side_effect=fake_post):
+            rc = finish.main(opts_cold, msieve_executable=executable, auto_tiles=True,
+                             fb_stats={'fb_cache': 'miss', 'fb_setup_seconds': 0.50})
+        self.assertEqual(rc, 0)
+        # next_tile=1 + early_max_scale(4)*default(10) = 41.
+        self.assertEqual(collect_targets, [(41, 0)])
+        metrics = json.loads((work_cold / 'filtering.json').read_text())
+        self.assertEqual(metrics['run_mode'], 'cold')
+        self.assertEqual(metrics['fb_cache'], {'hits': 1, 'misses': 1, 'corrupt': 0, 'last': 'hit'})
+        pt = metrics['phase_timings']
+        self.assertAlmostEqual(pt['fb_setup_seconds'], 0.52, places=6)
+        self.assertAlmostEqual(pt['dedup_seconds'], 0.18, places=6)
+        self.assertAlmostEqual(pt['filter_seconds'], 0.55, places=6)
+        self.assertAlmostEqual(pt['la_seconds'], 0.40, places=6)
+        self.assertAlmostEqual(pt['sqrt_seconds'], 0.15, places=6)
+        self.assertGreaterEqual(pt['shard_scan_seconds'], 0.0)
+        self.assertGreaterEqual(pt['import_seconds'], 0.0)
+        self.assertEqual(len(metrics['round_timings']), 2)
+        self.assertEqual(metrics['round_timings'][0]['mode'], 'cold')
+        self.assertEqual(metrics['round_timings'][0]['scan_mode'], 'full')
+        self.assertEqual(metrics['round_timings'][1]['mode'], 'warm')
+        self.assertEqual(metrics['round_timings'][1]['scan_mode'], 'incremental')
+        self.assertEqual(metrics['round_timings'][1]['pending_shards'], 1)
+
+        # Restart on existing work_dir: mode='restart', skips relations.list rewrite, no duplicate/lost shards.
+        def fake_post_restart(work, job, exe, threads, lock):
+            path = work / 'filtering.json'
+            prev = json.loads(path.read_text())
+            prev['product_verified'] = True
+            path.write_text(json.dumps(prev))
+            return ([47, 229], False)
+        with patch('tools.finish.relation_target', return_value=1), \
+             patch('tools.msieve.postprocess', side_effect=fake_post_restart):
+            rc = finish.main(opts_cold, msieve_executable=executable, auto_tiles=True)
+        self.assertEqual(rc, 0)
+        metrics_r = json.loads((work_cold / 'filtering.json').read_text())
+        self.assertEqual(metrics_r['run_mode'], 'restart')
+        self.assertEqual(len(metrics_r['round_timings']), 3)
+        self.assertEqual(metrics_r['round_timings'][2]['mode'], 'restart')
+        self.assertEqual(metrics_r['round_timings'][2]['pending_shards'], 0)
+        self.assertFalse(metrics_r['round_timings'][2]['relations_list_rewritten'])
+        inv = finish.read_inventory(work_cold)
+        self.assertEqual(sorted(inv['sources'].keys()), ['tile-0.rels', 'tile-1.rels'])
+        self.assertEqual(sum(r['count'] for r in inv['sources'].values()), 4)
+
+        # Warm run on fresh work_dir with warm FB cache hit.
+        opts_warm = ['--poly-file', str(poly), '--relation-dir', str(rels),
+                     '--work-dir', str(work_warm), '--gpu-binary', 'backend', '--threads', '1']
+        def fake_post_warm(work, job, exe, threads, lock):
+            (work / 'filtering.json').write_text(json.dumps({
+                'backend': 'msieve', 'dedup_seconds': 0.05,
+                'phases': {'filter': [{'seconds': 0.1}], 'la': [{'seconds': 0.2}], 'sqrt': [{'seconds': 0.05}]},
+                'product_verified': True,
+            }))
+            return ([47, 229], False)
+        with patch('tools.finish.relation_target', return_value=1), \
+             patch('tools.msieve.postprocess', side_effect=fake_post_warm):
+            rc = finish.main(opts_warm, msieve_executable=executable, auto_tiles=True,
+                             fb_stats={'fb_cache': 'hit', 'fb_setup_seconds': 0.01})
+        self.assertEqual(rc, 0)
+        metrics_w = json.loads((work_warm / 'filtering.json').read_text())
+        self.assertEqual(metrics_w['run_mode'], 'warm')
+        self.assertEqual(metrics_w['fb_cache']['hits'], 1)
+        self.assertEqual(metrics_w['fb_cache']['misses'], 0)
+
 
 if __name__ == '__main__':
     unittest.main()
