@@ -114,6 +114,38 @@ HD inline FK fk_reduce(I m,I R,I w){
   k=b0/(-a0);b0+=k*a0;b1+=k*a1;}
  return {a0,a1,b0,b1};}
 HD inline void fk_next(const FK& f,I w,I& x,I& y){if(x>=-f.a0){x+=f.a0;y+=f.a1;}else if(x<w-f.b0){x+=f.b0;y+=f.b1;}else{x+=f.a0+f.b0;y+=f.a1+f.b1;}} // b0-a0>=w: at most one of the first two holds
+HD inline I fk_floor_div(I a,I b){I q=a/b,r=a-q*b;return r<0?q-1:q;}
+HD inline I fk_floor_div_fast(I num,I m){
+#ifdef __CUDA_ARCH__
+ float inv=__frcp_rn(float(m));
+#else
+ float inv=1.0f/float(m);
+#endif
+ I q=I(float(num)*inv),r=num-q*m;
+ while(r<0){--q;r+=m;}
+ while(r>=m){++q;r-=m;}
+ return q;
+}
+// Deterministic short-vector predicate (Issue #94): detects rare FK bases that can
+// produce >t_run diagonal hits in a band and cause long warp/grid straggler tails.
+HD inline bool fk_is_short(const FK& f,V w,V band_h,I t_run){
+ return f.b0==0||f.a0==0||(f.a1*t_run<I(band_h)&&(-f.a0)*t_run<I(w))||(f.b1*t_run<I(band_h)&&f.b0*t_run<I(w));
+}
+// Exact O(1) jump to the first FK hit with y >= y_lo (Issue #94).
+// Uses Cramer's rule on det(a,b) = -m with single-precision reciprocal + exact integer correction.
+HD inline void fk_jump_to(const FK& f,I m,Tile t,I y_lo,I& x,I& y){
+ x=-t.lo;y=-t.j0;
+ I j_lo=I(t.j0)+y_lo;
+ if(j_lo>0&&f.a0<0&&f.b0>0&&f.a1>0&&f.b1>0&&m<=(I(1)<<31)&&I(t.w)<=(I(1)<<20)&&j_lo<=(I(1)<<20)){
+  I ti=t.lo+f.b0;
+  I u=fk_floor_div_fast(f.b0*j_lo-f.b1*ti,m);
+  I v=fk_floor_div_fast(f.a1*ti-f.a0*j_lo,m);
+  x=u*f.a0+v*f.b0-t.lo;
+  y=u*f.a1+v*f.b1-I(t.j0);
+  if(x>=I(t.w)){x-=f.b0;y-=f.b1;}
+ }
+ while(y<y_lo)fk_next(f,I(t.w),x,y);
+}
 // Entries eligible for FK in a tile: the lattice origin (i,j)=(0,0) is the strip
 // point x=-lo, y=-j0 from which the enumeration starts.
 HD inline bool fk_ok(Entry e,Tile t){return e.divisor==1&&e.step==e.mod&&e.mod>=t.w&&t.lo<=0&&t.lo>-I(t.w)&&t.j0>=0;}

@@ -99,7 +99,7 @@ with tempfile.TemporaryDirectory(prefix='gnfs-dispatch-') as tmp:
     )
     assert len(fk_ref) > 0 and fk_bounded==fk_ref
     assert all(float(k['p99_upper_ms']) <= 250.0 and float(k['max_ms']) <= 1000.0 for k in fk_kernels), fk_kernels
-    fk_kernel_names = {'bucket_walk','bucket_walk_count','bucket_walk_emit','bucket_walk_fk','bucket_walk_fk_count','bucket_walk_fk_emit','walk_fk','walk_fk_fast','walk_fk_rare','fk_scatter'}
+    fk_kernel_names = {'bucket_walk','bucket_walk_count','bucket_walk_emit','bucket_walk_fk','bucket_walk_fk_coarse','bucket_walk_fk_count','bucket_walk_fk_emit','walk_fk','walk_fk_fast','walk_fk_rare','fk_scatter'}
     fk_ref_launches = sum(int(k['launches']) for k in fk_ref_kernels if k['kernel'] in fk_kernel_names)
     fk_bounded_launches = sum(int(k['launches']) for k in fk_kernels if k['kernel'] in fk_kernel_names)
     assert fk_ref_launches >= 1 and fk_bounded_launches > fk_ref_launches, (fk_ref_kernels, fk_kernels, fk_log)
@@ -116,4 +116,13 @@ with tempfile.TemporaryDirectory(prefix='gnfs-dispatch-') as tmp:
     guarded_rows = [x for f in sorted(guarded_dir.glob('tile-*.rels')) for x in f.read_text().splitlines() if not x.startswith('#')]
     assert expected in guarded_rows and guarded_rows == reference
 
-    print('bounded/throughput certificates, checkpointed 128-bit GPU slices, CPU opt-out, >1M-point splitting, FK chunking, auto watchdog selection and resume agree')
+    # (g) Issue #25: bounded device-control max_jobs cap hands unlaunched work safely to CPU with zero drops.
+    cap_rows, cap_log, cap_kernels = run(
+        'wide-bounded-dev-cap', 'bounded', options,
+        extra_env={'GNFS_DISPATCH_COF_MAX_JOBS': '2', 'GNFS_DISPATCH_WIDE_COF_MAX_JOBS': '1'},
+        check_budget=True,
+    )
+    assert expected in cap_rows and cap_rows == reference, (cap_rows, reference)
+    assert all(float(k['p99_upper_ms']) <= 250.0 and float(k['max_ms']) <= 1000.0 for k in cap_kernels), cap_kernels
+
+    print('bounded/throughput certificates, checkpointed 128-bit GPU slices, CPU opt-out, >1M-point splitting, FK chunking, device-control bounded cap handoff, auto watchdog selection and resume agree')
