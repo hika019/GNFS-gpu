@@ -8,7 +8,7 @@ struct CofGroup {
 };
 template<int Stack>struct CofState {
  W128 stack[Stack],value;U output[Stack],small_value;WMont128 modulus;
- V pick,curve_skip;int top,nf,state,kind;
+ V pick,curve_skip,brent_active;int top,nf,state,kind;
 };
 __device__ inline bool cof_load128(const V* res,V no,V L0,V L1,V i,W128& n,int soa){
  V k=i>>1,s=i&1,len=s?L1:L0;
@@ -66,12 +66,16 @@ __device__ U group_ecm64(U n,U seed,Options o,const U* powers,V npowers,const U*
  }
  return 0;
 }
-__device__ W128 coop_ecm128(const WMont128& m,U seed,Options o,const U* powers,V npowers,const U* primes2,V nprimes2,V* pick,W128* value,const CofGroup& cg,V curve_skip=0){
+__device__ W128 coop_ecm128(const WMont128& m,U seed,Options o,const U* powers,V npowers,const U* primes2,V nprimes2,V* pick,W128* value,const CofGroup& cg,V curve_skip=0,V curve_limit=0,bool* paused_out=nullptr,V* next_skip_out=nullptr){
+ if(paused_out)*paused_out=false;
+ if(next_skip_out)*next_skip_out=o.curves;
  if(curve_skip>=o.curves)return {};
- V rem=o.curves-curve_skip,waves=(rem-1)/cg.width+1;
+ V end_curve=o.curves;
+ if(curve_limit&&U(curve_skip)+curve_limit<o.curves)end_curve=curve_skip+curve_limit;
+ V rem=end_curve-curve_skip,waves=(rem-1)/cg.width+1;
  for(V wave=0;wave<waves;++wave){
   U ju=U(curve_skip)+U(wave)*cg.width+cg.lane;V j=V(ju);W128 d{};
-  if(ju<o.curves){
+  if(ju<end_curve){
    d=wecm128(m,6+seed%100000+17*ju,powers,npowers,primes2,nprimes2);
    if(!(d>W128(1)&&d<m.n))d={};
   }
@@ -84,61 +88,147 @@ __device__ W128 coop_ecm128(const WMont128& m,U seed,Options o,const U* powers,V
    return result;
   }
  }
+ if(end_curve<o.curves){
+  if(paused_out)*paused_out=true;
+  if(next_skip_out)*next_skip_out=end_curve;
+ }
  return {};
 }
-__device__ W128 coop_brent128(const WMont128& m,U seed,U budget,V* pick,W128* value,const CofGroup& cg){
- U sd=seed+2*U(cg.lane),r=1,used=0;W128 c=m.enc(sd+1),y=m.enc(sd+2),x=y,ys=y,q=m.one,g(1);bool dead=false;
- while(true){x=y;for(U j=0;j<r;j++)y=m.plus(m.prod(y,y),c);used+=r;bool any=false;
-  for(U k=0;k<r;){ys=y;U count=r-k<64?r-k:64;q=m.one;for(U j=0;j<count;j++){y=m.plus(m.prod(y,y),c);q=m.prod(q,x>y?x-y:y-x);}
-   g=dead?W128(1):wgcd128(q,m.n);k+=count;if(cg.any(g!=W128(1))){any=true;break;}}
-  used+=r;r*=2;
-  if(any){W128 d{};if(g==m.n){for(unsigned j=0;j<64;j++){ys=m.plus(m.prod(ys,ys),c);g=wgcd128(x>ys?x-ys:ys-x,m.n);if(g!=W128(1))break;}}
-   if(g>W128(1)&&g<m.n)d=g;else if(g!=W128(1))dead=true;
+__device__ W128 coop_brent128_impl(const WMont128& m,U seed,U budget,V* pick,W128* value,const CofGroup& cg,Brent128Lane* ckpt,bool resume,U step_limit,bool* paused_out){
+ if(paused_out)*paused_out=false;
+ W128 c,y,x,ys,q,g(1);U r,k_pos,used;V phase,dead;
+ if(resume&&ckpt){
+  Brent128Lane st=ckpt[cg.lane];
+  x=st.x;y=st.y;c=st.c;r=st.r;k_pos=st.k_pos;used=st.used;phase=st.phase;dead=st.dead;
+ }else{
+  U sd=seed+2*U(cg.lane);
+  c=m.enc(sd+1);y=m.enc(sd+2);x=y;r=1;k_pos=0;used=0;phase=0;dead=0;
+ }
+ U slice_used=0;
+ while(true){
+  if(phase==0){
+   if(k_pos==0)x=y;
+   U rem=r-k_pos;
+   U todo=(step_limit&&rem>step_limit-slice_used)?(step_limit-slice_used):rem;
+   for(U j=0;j<todo;j++)y=m.plus(m.prod(y,y),c);
+   k_pos+=todo;used+=todo;slice_used+=todo;
+   if(k_pos<r){
+    if(ckpt)ckpt[cg.lane]={x,y,c,r,k_pos,used,0u,dead};
+    if(paused_out)*paused_out=true;
+    return {};
+   }
+   k_pos=0;phase=1;
+  }
+  bool any=false;g=W128(1);ys=y;
+  while(k_pos<r){
+   if(step_limit&&slice_used>=step_limit){
+    if(ckpt)ckpt[cg.lane]={x,y,c,r,k_pos,used,1u,dead};
+    if(paused_out)*paused_out=true;
+    return {};
+   }
+   ys=y;U count=r-k_pos<64?r-k_pos:64;q=m.one;
+   for(U j=0;j<count;j++){y=m.plus(m.prod(y,y),c);q=m.prod(q,x>y?x-y:y-x);}
+   g=dead?W128(1):wgcd128(q,m.n);k_pos+=count;used+=count;slice_used+=count;
+   if(cg.any(g!=W128(1))){any=true;break;}
+  }
+  if(k_pos<r)used+=(r-k_pos);
+  r*=2;k_pos=0;phase=0;
+  if(any){
+   W128 d{};
+   if(g==m.n){for(unsigned j=0;j<64;j++){ys=m.plus(m.prod(ys,ys),c);g=wgcd128(x>ys?x-ys:ys-x,m.n);if(g!=W128(1))break;}}
+   if(g>W128(1)&&g<m.n)d=g;else if(g!=W128(1))dead=1;
    if(cg.lane==0)*pick=UINT32_MAX;cg.sync();if(d!=W128())atomicMin(pick,cg.lane);cg.sync();V winner=*pick;
-   if(winner!=UINT32_MAX){if(cg.lane==winner)*value=d;cg.sync();W128 result=*value;cg.sync();return result;}}
-  if(cg.all(dead)||used>budget)return {};
+   if(winner!=UINT32_MAX){if(cg.lane==winner)*value=d;cg.sync();W128 result=*value;cg.sync();return result;}
+  }
+  if(cg.all(dead!=0)||used>budget)return {};
  }
 }
-template<int Width>__device__ void wide_split_group(const V* list,const V* count,V no,V L0,V L1,const V* res,int soa,const V* pos,Options o,V stride,V* status,void* factors,int fac32,const U* powers,V npowers,const U* primes2,V nprimes2,V partial,WideCarry* carry,V carry_skip_eligible){
- constexpr int Jobs=32/Width,Stack=Width==32?MAXF:4;V job=blockIdx.x*Jobs+threadIdx.x/Width;if(job>=*count)return;CofGroup cg(Width);V i=list[job],lane=cg.lane;W128 original;cof_load128(res,no,L0,L1,i,original,soa);o=side_options(o,i%2);
+__device__ W128 coop_brent128(const WMont128& m,U seed,U budget,V* pick,W128* value,const CofGroup& cg){
+ return coop_brent128_impl(m,seed,budget,pick,value,cg,nullptr,false,0,nullptr);
+}
+template<int Width>__device__ void wide_split_group(const V* list,const V* count,V no,V L0,V L1,const V* res,int soa,const V* pos,Options o,V stride,V* status,void* factors,int fac32,const U* powers,V npowers,const U* primes2,V nprimes2,V partial,WideCarry* carry,V carry_skip_eligible,V max_curves_slice=0,U max_brent_steps=0,Brent128Lane* brent_ckpt=nullptr,V* still_pending=nullptr){
+ constexpr int Jobs=32/Width,Stack=Width==32?MAXF:4;V job=blockIdx.x*Jobs+threadIdx.x/Width;if(job>=*count)return;CofGroup cg(Width);V i=list[job],lane=cg.lane;
+ if(status[i]!=COF_WIDE_PENDING)return;
+ W128 original;cof_load128(res,no,L0,L1,i,original,soa);o=side_options(o,i%2);
  U seed=U(pos[i/2])+31*(i%2)+1;
  __shared__ CofState<Stack> shared[Jobs];auto& st=shared[threadIdx.x/Width];
  auto& stack=st.stack;auto& value=st.value;auto& output=st.output;auto& small_value=st.small_value;
- auto& modulus=st.modulus;auto& pick=st.pick;auto& curve_skip=st.curve_skip;auto& top=st.top;auto& nf=st.nf;auto& state=st.state;auto& kind=st.kind;
+ auto& modulus=st.modulus;auto& pick=st.pick;auto& curve_skip=st.curve_skip;auto& brent_active=st.brent_active;auto& top=st.top;auto& nf=st.nf;auto& state=st.state;auto& kind=st.kind;
  if(!lane){
-  state=0;
-  if(!partial&&carry&&carry[i].top>0&&int(carry[i].top)<=Stack&&int(carry[i].nf)<=Stack){
+  state=0;brent_active=0;
+  if(!partial&&carry&&(carry[i].flags&1u)&&carry[i].top>0&&int(carry[i].top)<=Stack&&int(carry[i].nf)<=Stack){
    top=int(carry[i].top);nf=int(carry[i].nf);
    for(int k=0;k<top;k++)stack[k]=carry[i].stack[k];
    for(int k=0;k<nf;k++)output[k]=carry[i].output[k];
    curve_skip=carry[i].curve_skip;
+   brent_active=(carry[i].flags&2u)?1u:0u;
   }else{
-   top=1;nf=0;stack[0]=original;curve_skip=0;
+   top=1;nf=0;stack[0]=original;curve_skip=0;brent_active=0;
   }
  }
- while(true){cg.sync();if(state||!top)break;W128 x=stack[top-1];V skip=curve_skip;
+ bool sliced_pause=false,save_brent=false;V save_skip=0;
+ while(true){cg.sync();if(state||!top)break;W128 x=stack[top-1];V skip=curve_skip;V ba=brent_active;
   if(!lane){kind=x==W128(1)?1:(!x.hi&&prime(x.lo)?2:0);
    if(!kind&&x.hi&&(x.lo&1)){modulus.init(x);if(x!=original&&wprime128(modulus))kind=3;}
    if(!kind&&top+nf+1>int(o.k))kind=3;}
   cg.sync();
-  if(kind==1){if(!lane){--top;curve_skip=0;}continue;}
-  if(kind==2){if(!lane){--top;curve_skip=0;if(x.lo>o.lp||nf>=int(o.k))state=2;else output[nf++]=x.lo;}continue;}
+  if(kind==1){if(!lane){--top;curve_skip=0;brent_active=0;}continue;}
+  if(kind==2){if(!lane){--top;curve_skip=0;brent_active=0;if(x.lo>o.lp||nf>=int(o.k))state=2;else output[nf++]=x.lo;}continue;}
   if(kind==3){if(!lane)state=2;continue;}
-  W128 d{};
+  W128 d{};bool paused=false;V next_skip=0;bool next_brent=false;
   if(!(x.lo&1))d=2;
-  else if(!x.hi){U part=group_brent64(x.lo,seed,o.rho,&pick,&small_value,cg);if(!part)part=group_ecm64(x.lo,seed,o,powers,npowers,primes2,nprimes2,&pick,&small_value,cg,skip);d=part;}
-  else{d=coop_ecm128(modulus,seed,o,powers,npowers,primes2,nprimes2,&pick,&value,cg,skip);if(d==W128()){U budget=wbudget128(x,o);if(budget)d=coop_brent128(modulus,seed,budget,&pick,&value,cg);}}
-  if(!lane){curve_skip=0;if(d==W128()){state=partial?3:5;}else if(d<=W128(1)||d>=x||top+1>Stack)state=4;
-   else{W128 rem,quot=wdiv128(x,d,rem);if(rem!=W128())state=4;else{--top;if(d>quot){stack[top++]=d;stack[top++]=quot;}else{stack[top++]=quot;stack[top++]=d;}}}}
+  else if(!x.hi){
+   U rho_cap=(max_brent_steps&&max_brent_steps<o.rho)?max_brent_steps:o.rho;
+   U part=group_brent64(x.lo,seed,rho_cap,&pick,&small_value,cg);
+   if(!part)part=group_ecm64(x.lo,seed,o,powers,npowers,primes2,nprimes2,&pick,&small_value,cg,skip);
+   d=part;
+  }else{
+   bool ran_ecm=false;
+   if(!ba&&skip<o.curves){
+    ran_ecm=true;
+    bool ecm_p=false;V ecm_next=o.curves;
+    d=coop_ecm128(modulus,seed,o,powers,npowers,primes2,nprimes2,&pick,&value,cg,skip,max_curves_slice,&ecm_p,&ecm_next);
+    if(d==W128()&&ecm_p){paused=true;next_skip=ecm_next;next_brent=false;}
+   }
+   if(d==W128()&&!paused){
+    U budget=wbudget128(x,o);
+    if(budget){
+     if(ran_ecm&&max_curves_slice>0&&!partial){
+      // Separate ECM and Brent128 slices cleanly so each bounded dispatch stays well below WDDM limits.
+      paused=true;next_skip=o.curves;next_brent=false;
+     }else{
+      bool bp=false;
+      Brent128Lane* job_ckpt=brent_ckpt?(brent_ckpt+U(job)*Width):nullptr;
+      d=coop_brent128_impl(modulus,seed,budget,&pick,&value,cg,job_ckpt,ba!=0,max_brent_steps,&bp);
+      if(d==W128()&&bp){paused=true;next_skip=o.curves;next_brent=true;}
+     }
+    }
+   }
+  }
+  if(!lane){
+   if(paused){
+    state=3;sliced_pause=true;save_skip=next_skip;save_brent=next_brent;
+   }else{
+    curve_skip=0;brent_active=0;
+    if(d==W128()){state=partial?3:5;}
+    else if(d<=W128(1)||d>=x||top+1>Stack)state=4;
+    else{W128 rem,quot=wdiv128(x,d,rem);if(rem!=W128())state=4;else{--top;if(d>quot){stack[top++]=d;stack[top++]=quot;}else{stack[top++]=quot;stack[top++]=d;}}}
+   }
+  }
  }
  if(lane)return;
- if(state==3&&carry&&top>0&&top<=WIDE_CARRY_MAX&&nf<=WIDE_CARRY_MAX){
-  WideCarry& wc=carry[i];
-  for(int k=0;k<top;k++)wc.stack[k]=stack[k];
-  for(int k=0;k<nf;k++)wc.output[k]=output[k];
-  wc.top=V(top);wc.nf=V(nf);
-  wc.curve_skip=carry_skip_eligible?o.curves:0;
-  wc.flags=1;
+ if(state==3){
+  if(carry&&top>0&&top<=WIDE_CARRY_MAX&&nf<=WIDE_CARRY_MAX){
+   WideCarry& wc=carry[i];
+   for(int k=0;k<top;k++)wc.stack[k]=stack[k];
+   for(int k=0;k<nf;k++)wc.output[k]=output[k];
+   wc.top=V(top);wc.nf=V(nf);
+   wc.curve_skip=sliced_pause?save_skip:(carry_skip_eligible?o.curves:0);
+   wc.flags=1u|(save_brent?2u:0u);
+   if(sliced_pause&&still_pending)atomicAdd(still_pending,1u);
+  }else if(sliced_pause){
+   state=5; // Fallback safely to CPU if carry stack exceeded WIDE_CARRY_MAX.
+  }
  }
  if(state){status[i]=state==4?COF_ARITH_ERROR:(state==3?COF_WIDE_PENDING:(state==5?UINT32_MAX:UINT32_MAX-1));return;}
  if(nf>int(stride)){status[i]=COF_ARITH_ERROR;return;}
@@ -150,6 +240,9 @@ template<int Width>__device__ void wide_split_group(const V* list,const V* count
 extern "C" __global__ void cof_wide_split(const V* list,const V* count,V no,V L0,V L1,const V* res,int soa,const V* pos,Options o,V stride,V* status,void* factors,int fac32,const U* powers,V npowers,const U* primes2,V nprimes2,V partial,WideCarry* carry,V carry_skip_eligible){wide_split_group<32>(list,count,no,L0,L1,res,soa,pos,o,stride,status,factors,fac32,powers,npowers,primes2,nprimes2,partial,carry,carry_skip_eligible);}
 extern "C" __global__ void cof_wide_split8(const V* list,const V* count,V no,V L0,V L1,const V* res,int soa,const V* pos,Options o,V stride,V* status,void* factors,int fac32,const U* powers,V npowers,const U* primes2,V nprimes2,V partial,WideCarry* carry,V carry_skip_eligible){wide_split_group<8>(list,count,no,L0,L1,res,soa,pos,o,stride,status,factors,fac32,powers,npowers,primes2,nprimes2,partial,carry,carry_skip_eligible);}
 extern "C" __global__ void cof_wide_split4(const V* list,const V* count,V no,V L0,V L1,const V* res,int soa,const V* pos,Options o,V stride,V* status,void* factors,int fac32,const U* powers,V npowers,const U* primes2,V nprimes2,V partial,WideCarry* carry,V carry_skip_eligible){wide_split_group<4>(list,count,no,L0,L1,res,soa,pos,o,stride,status,factors,fac32,powers,npowers,primes2,nprimes2,partial,carry,carry_skip_eligible);}
+extern "C" __global__ void cof_wide_split_sliced(const V* list,const V* count,V no,V L0,V L1,const V* res,int soa,const V* pos,Options o,V stride,V* status,void* factors,int fac32,const U* powers,V npowers,const U* primes2,V nprimes2,V partial,WideCarry* carry,V carry_skip_eligible,V max_curves_slice,U max_brent_steps,Brent128Lane* brent_ckpt,V* still_pending){wide_split_group<32>(list,count,no,L0,L1,res,soa,pos,o,stride,status,factors,fac32,powers,npowers,primes2,nprimes2,partial,carry,carry_skip_eligible,max_curves_slice,max_brent_steps,brent_ckpt,still_pending);}
+extern "C" __global__ void cof_wide_split8_sliced(const V* list,const V* count,V no,V L0,V L1,const V* res,int soa,const V* pos,Options o,V stride,V* status,void* factors,int fac32,const U* powers,V npowers,const U* primes2,V nprimes2,V partial,WideCarry* carry,V carry_skip_eligible,V max_curves_slice,U max_brent_steps,Brent128Lane* brent_ckpt,V* still_pending){wide_split_group<8>(list,count,no,L0,L1,res,soa,pos,o,stride,status,factors,fac32,powers,npowers,primes2,nprimes2,partial,carry,carry_skip_eligible,max_curves_slice,max_brent_steps,brent_ckpt,still_pending);}
+extern "C" __global__ void cof_wide_split4_sliced(const V* list,const V* count,V no,V L0,V L1,const V* res,int soa,const V* pos,Options o,V stride,V* status,void* factors,int fac32,const U* powers,V npowers,const U* primes2,V nprimes2,V partial,WideCarry* carry,V carry_skip_eligible,V max_curves_slice,U max_brent_steps,Brent128Lane* brent_ckpt,V* still_pending){wide_split_group<4>(list,count,no,L0,L1,res,soa,pos,o,stride,status,factors,fac32,powers,npowers,primes2,nprimes2,partial,carry,carry_skip_eligible,max_curves_slice,max_brent_steps,brent_ckpt,still_pending);}
 // Independent GPU/Boost tests exercise arithmetic at the full 128-bit boundary.
 extern "C" __global__ void w128_arithmetic_probe(V n,const W128* in,W128* out){
  V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=n)return;

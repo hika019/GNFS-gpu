@@ -95,7 +95,18 @@ HD inline U floor_sum(U n,U m,U a,U b){U ans=0;while(n){if(a>=m){ans+=(n*(n-1)/2
 // point (in increasing y) is p+a, p+b or p+a+b: O(1) per hit instead of O(1) per row.
 // Degenerate bases (b0 == 0 or a0 == 0) keep a single column and step by b or a.
 struct FK{I a0,a1,b0,b1;};
-HD inline FK fk_reduce(I m,I R,I w){I a0=-m,a1=0,b0=R,b1=1;
+HD inline FK fk_reduce(I m,I R,I w){
+ if(m<=1073741823&&w<=1073741823){
+  int a0=-int(m),a1=0,b0=int(R),b1=1,wi=int(w);
+  while(true){
+   if(b0<wi){if(b0>0){int k=(1-wi-a0+b0-1)/b0;a0+=k*b0;a1+=k*b1;}break;}
+   int k=(-a0)/b0;a0+=k*b0;a1+=k*b1;
+   if(a0>-wi){if(a0<0){int d=-a0,k2=(b0-wi+d)/d;b0+=k2*a0;b1+=k2*a1;}break;}
+   k=b0/(-a0);b0+=k*a0;b1+=k*a1;
+  }
+  return {I(a0),I(a1),I(b0),I(b1)};
+ }
+ I a0=-m,a1=0,b0=R,b1=1;
  while(true){
   if(b0<w){if(b0>0){I k=(1-w-a0+b0-1)/b0;a0+=k*b0;a1+=k*b1;}break;}
   I k=(-a0)/b0;a0+=k*b0;a1+=k*b1;
@@ -121,8 +132,25 @@ HD inline bool times(I a,I b,I &r){U x=mag(a),y=mag(b);if(y&&x>U(INT64_MAX)/y)re
 HD inline bool plus(I a,I b,I &r){if((b>0&&a>INT64_MAX-b)||(b<0&&a<INT64_MIN-b))return false;r=a+b;return true;}
 HD inline bool norm(Poly f,Candidate c,int side,I &n){I a=c.a,b=c.b,v,tmp,bp=1;if(!side){return times(f.m,b,tmp)&&plus(a,-tmp,n);}v=f.c[3];for(int k=2;k>=0;--k){if(!times(bp,b,bp)||!times(v,a,v)||!times(f.c[k],bp,tmp)||!plus(v,tmp,v))return false;}n=v;return true;}
 HD inline V weight(U p){return V(64.0*log(double(p))+0.5);}
-HD inline U cofactor_margin(Options o){U a=U(o.k)*weight(side_options(o,0).lp),b=U(o.k)*weight(side_options(o,1).lp);if(o.mfb0&&U(45)*o.mfb0<a)a=U(45)*o.mfb0;if(o.mfb1&&U(45)*o.mfb1<b)b=U(45)*o.mfb1;return (a>b?a:b)+o.slack+128;}
-HD inline bool keep(Poly f,Tile t,V pos,V s0,V s1,Options o){Candidate c=point(t,pos);if(c.b<=0||gcd(mag(c.a),mag(c.b))!=1)return false;I a,b;if(!norm(f,c,0,a)||!norm(f,c,1,b))return true; if(!a||!b)return false;if(o.all)return true;double margin=64.0*o.k*log(double(o.lp))+o.slack+64;return double(s0)+margin>=64.0*log(double(mag(a)))&&double(s1)+margin>=64.0*log(double(mag(b)));}
+struct SideMarginBreakdown {
+ U cofactor_bound;
+ U quantization_margin;
+ U fp_error_margin;
+ U uncounted_power_margin;
+ U slack;
+ HD U total()const{return cofactor_bound+quantization_margin+fp_error_margin+uncounted_power_margin+slack;}
+};
+HD inline U mfb_weight_upper(V mfb){return (U(mfb)*4436142ULL+99999ULL)/100000ULL;}
+HD inline SideMarginBreakdown side_margin_breakdown(Options o,int side){
+ Options so=side_options(o,side);
+ U bound=U(o.k)*weight(so.lp);
+ V mfb=side?o.mfb1:o.mfb0;
+ if(mfb){U cap=mfb_weight_upper(mfb);if(cap<bound)bound=cap;}
+ return {bound,32,16,80,U(o.slack)};
+}
+HD inline U side_cofactor_margin(Options o,int side){return side_margin_breakdown(o,side).total();}
+HD inline U cofactor_margin(Options o){U m0=side_cofactor_margin(o,0),m1=side_cofactor_margin(o,1);return m0>m1?m0:m1;}
+HD inline bool keep(Poly f,Tile t,V pos,V s0,V s1,Options o){Candidate c=point(t,pos);if(c.b<=0||gcd(mag(c.a),mag(c.b))!=1)return false;I a,b;if(!norm(f,c,0,a)||!norm(f,c,1,b))return true; if(!a||!b)return false;if(o.all)return true;double m0=64.0*o.k*log(double(side_options(o,0).lp))+o.slack+64,m1=64.0*o.k*log(double(side_options(o,1).lp))+o.slack+64;return double(s0)+m0>=64.0*log(double(mag(a)))&&double(s1)+m1>=64.0*log(double(mag(b)));}
 HD inline void init(Side &s,Poly f,Candidate c,int side){s.n=s.rem=0;s.size=s.small=0;s.status=0;I n;if(!norm(f,c,side,n)){s.status=4;return;}s.n=s.rem=mag(n);if(!s.n)s.status=2;}
 HD inline void strip(Side &s,U p){if(s.status||p<2)return;while(s.rem%p==0){if(s.size==MAXF){s.status=3;return;}s.factors[s.size++]=p;s.rem/=p;}s.small=s.size;}
 HD inline bool append(Side &s,U p,Options o){if(p>o.lp||s.size-s.small>=o.k){s.status=2;return false;}if(s.size==MAXF){s.status=3;return false;}s.factors[s.size++]=p;return true;}
@@ -357,10 +385,13 @@ HD inline bool wprime128(const WMont128& m){
  return true;
 }
 struct WXZ { W128 x,z; };
-// Compact cheap -> full cofactorization carry-over state for 65..128-bit sides (Issue #5).
+// Compact cheap -> full and bounded-slice cofactorization carry-over state for 65..128-bit sides (Issues #5, #46).
+// flags bit 0: carry state valid; bit 1: Brent128Lane checkpoint active for stack[top-1].
 constexpr int WIDE_CARRY_MAX=8;
 struct WideCarry { W128 stack[WIDE_CARRY_MAX]; U output[WIDE_CARRY_MAX]; V top,nf,curve_skip,flags; };
 static_assert(sizeof(WideCarry)==208,"WideCarry ABI");
+struct Brent128Lane { W128 x,y,c; U r,k_pos,used; V phase,dead; };
+static_assert(sizeof(Brent128Lane)==80,"Brent128Lane ABI");
 HD inline WXZ wdbl128(WXZ p,W128 a,const WMont128& m){W128 u=m.plus(p.x,p.z),v=m.minus(p.x,p.z);u=m.prod(u,u);v=m.prod(v,v);W128 d=m.minus(u,v);return {m.prod(u,v),m.prod(d,m.plus(v,m.prod(a,d)))};}
 HD inline WXZ wadd128(WXZ p,WXZ q,WXZ d,const WMont128& m){W128 a=m.prod(m.plus(p.x,p.z),m.minus(q.x,q.z)),b=m.prod(m.minus(p.x,p.z),m.plus(q.x,q.z)),s=m.plus(a,b),t=m.minus(a,b);return {m.prod(d.z,m.prod(s,s)),m.prod(d.x,m.prod(t,t))};}
 HD inline WXZ wladder128(WXZ p,U k,W128 a,const WMont128& m){if(k==1)return p;if(!k)return {m.one,W128()};WXZ x=p,y=wdbl128(p,a,m);int bit=63;while(bit>0&&!(k&(U(1)<<bit)))--bit;for(--bit;bit>=0;--bit){WXZ z=wadd128(x,y,p,m);if(k&(U(1)<<bit)){x=z;y=wdbl128(y,a,m);}else{y=z;x=wdbl128(x,a,m);}}return x;}
@@ -813,11 +844,37 @@ extern "C" __global__ void walk(const DeviceEntry* es,V ne,Tile t,V chunk,U base
 // Thread id = chunk*ne + entry: chunk 0 runs FK for eligible entries; entries that are
 // not eligible (divisor > 1, unusual tile origin) walk rows [chunk*64, +64) exactly
 // as in walk, so no single thread ever owns a full-height row loop.
-extern "C" __global__ void walk_fk(const DeviceEntry* es,V ne,Tile t,U count,V* score,HitOut h){
- U id=U(blockIdx.x)*blockDim.x+threadIdx.x;if(id>=count)return;Entry e=es[id%ne].get(t);V chunk=V(id/ne);bool ok=fk_ok(e,t);if(ok&&chunk)return;
+extern "C" __global__ void walk_fk(const DeviceEntry* es,V ne,Tile t,U base,U count,V* score,HitOut h){
+ U id=U(blockIdx.x)*blockDim.x+threadIdx.x;if(id>=count)return;id+=base;Entry e=es[id%ne].get(t);V chunk=V(id/ne);bool ok=fk_ok(e,t);if(ok&&chunk)return;
  auto act=[&](V pos){if(!h.mode)atomicAdd(score+pos,e.weight);else hit_at(h,pos,e.p);};
- if(ok){I w=t.w,ht=t.h;FK f=fk_reduce(I(e.mod),I(mul(e.slope,e.rowcoef,e.mod)),w);I x=-t.lo,y=-t.j0;while(y<0)fk_next(f,w,x,y);while(y<ht){act(V(y)*t.w+V(x));fk_next(f,w,x,y);}return;}
+ if(ok){I w=t.w,ht=t.h;I R=e.rowcoef==1?I(e.slope):I(mul(e.slope,e.rowcoef,e.mod));FK f=fk_reduce(I(e.mod),R,w);I x=-t.lo,y=-t.j0;while(y<0)fk_next(f,w,x,y);while(y<ht){act(V(y)*t.w+V(x));fk_next(f,w,x,y);}return;}
  V y0=chunk*64;if(y0>=t.h)return;V y1=t.h-y0<64?t.h:y0+64;for(V y=y0;y<y1;y++){Row r=row(e,t,y);for(V k=0;k<r.count;k++)act(y*t.w+r.first+k*r.step);}
+}
+// Issue #91: Split FK resieve into ne-thread FK pass + 8-row rare pass, eliminating
+// 63/64 idle threads and global DeviceEntry loads from the legacy chunked walk_fk launch.
+extern "C" __global__ void walk_fk_fast(const DeviceEntry* es,V ne,Tile t,U base,U count,V* score,HitOut h,V* rare,V rcap,V* nrare){
+ U id=U(blockIdx.x)*blockDim.x+threadIdx.x;if(id>=count)return;id+=base;if(id>=ne)return;
+ Entry e=es[id].get(t);
+ auto act=[&](V pos){if(!h.mode)atomicAdd(score+pos,e.weight);else hit_at(h,pos,e.p);};
+ if(fk_ok(e,t)){
+  I w=t.w,ht=t.h;I R=e.rowcoef==1?I(e.slope):I(mul(e.slope,e.rowcoef,e.mod));
+  FK f=fk_reduce(I(e.mod),R,w);I x=-t.lo,y=-t.j0;
+  while(y<0)fk_next(f,w,x,y);
+  while(y<ht){act(V(y)*t.w+V(x));fk_next(f,w,x,y);}
+  return;
+ }
+ V slot=atomicAdd(nrare,1u);
+ if(slot<rcap){rare[slot]=V(id);return;}
+ for(V y=0;y<t.h;y++){Row r=row(e,t,y);for(V k=0;k<r.count;k++)act(y*t.w+r.first+k*r.step);}
+}
+extern "C" __global__ void walk_fk_rare(const DeviceEntry* es,Tile t,const V* rare,V rcap,const V* nrare,U base,U count,V* score,HitOut h){
+ V nr=*nrare;if(!nr)return;if(nr>rcap)nr=rcap;
+ U id=U(blockIdx.x)*blockDim.x+threadIdx.x;if(id>=count)return;id+=base;
+ V rnch=(t.h+7)/8;U slot=id/rnch;if(slot>=nr)return;
+ Entry e=es[rare[slot]].get(t);
+ V y0=V(id%rnch)*8;if(y0>=t.h)return;V y1=t.h-y0<8?t.h:y0+8;
+ auto act=[&](V pos){if(!h.mode)atomicAdd(score+pos,e.weight);else hit_at(h,pos,e.p);};
+ for(V y=y0;y<y1;y++){Row r=row(e,t,y);for(V k=0;k<r.count;k++)act(y*t.w+r.first+k*r.step);}
 }
 // Score pass in the shape of a block sieve (cf. the GATHER/SCATTER split of SIQS GPU
 // sievers).  fk_scatter enumerates the hits of every sparse congruence and appends
@@ -826,10 +883,10 @@ extern "C" __global__ void walk_fk(const DeviceEntry* es,V ne,Tile t,U count,V* 
 // row_sieve then owns one row in shared memory: the dense congruences (mod < w) and
 // the row's bucket are accumulated with shared atomics and the row is added to global
 // memory once, coalesced.  Weights are < 2048 (64*ln(2^32) < 1420) and w <= 2^21.
-extern "C" __global__ void fk_scatter(const DeviceEntry* es,V ne,Tile t,U count,V* buckets,V* bcount,V cap,V* score){
- U id=U(blockIdx.x)*blockDim.x+threadIdx.x;if(id>=count)return;Entry e=es[id%ne].get(t);V chunk=V(id/ne);bool ok=fk_ok(e,t);if(ok&&chunk)return;
+extern "C" __global__ void fk_scatter(const DeviceEntry* es,V ne,Tile t,U base,U count,V* buckets,V* bcount,V cap,V* score){
+ U id=U(blockIdx.x)*blockDim.x+threadIdx.x;if(id>=count)return;id+=base;Entry e=es[id%ne].get(t);V chunk=V(id/ne);bool ok=fk_ok(e,t);if(ok&&chunk)return;
  auto act=[&](V y,V x){V k=atomicAdd(bcount+y,1u);if(k<cap)buckets[U(y)*cap+k]=(x<<11)|e.weight;else atomicAdd(score+U(y)*t.w+x,e.weight);};
- if(ok){I w=t.w,h=t.h;FK f=fk_reduce(I(e.mod),I(mul(e.slope,e.rowcoef,e.mod)),w);I x=-t.lo,y=-t.j0;while(y<0)fk_next(f,w,x,y);while(y<h){act(V(y),V(x));fk_next(f,w,x,y);}return;}
+ if(ok){I w=t.w,h=t.h;I R=e.rowcoef==1?I(e.slope):I(mul(e.slope,e.rowcoef,e.mod));FK f=fk_reduce(I(e.mod),R,w);I x=-t.lo,y=-t.j0;while(y<0)fk_next(f,w,x,y);while(y<h){act(V(y),V(x));fk_next(f,w,x,y);}return;}
  V y0=chunk*64;if(y0>=t.h)return;V y1=t.h-y0<64?t.h:y0+64;for(V y=y0;y<y1;y++){Row r=row(e,t,y);for(V k=0;k<r.count;k++)atomicAdd(score+U(y)*t.w+r.first+k*r.step,e.weight);}
 }
 // Issue #14: race-free saturating 16-bit shared-memory score add (two uint16 per uint32 word).
@@ -902,10 +959,10 @@ __device__ inline void bucket_store_packed(V key,V k,V n,V x,V step,V weight,con
 // kind 2: band rows [64c,64c+64) of each rare entry.
 template<int Mode>
 __device__ inline void bucket_walk_impl(const DeviceEntry* es,V ne,Tile t,V row_lo,V band_h,U base,U count,int kind,const V* gate,const V* boff,V* buckets,V* bcount,V cap,V nseg,V shift,V* spill,V scap,V* rare,V rcap,V* nrare,V* state,V* hp,V* hs){
- U id=U(blockIdx.x)*blockDim.x+threadIdx.x;if(id>=count)return;id+=base;V nch=(band_h+63)/64,entry,chunk;
+ U id=U(blockIdx.x)*blockDim.x+threadIdx.x;if(id>=count)return;id+=base;V nch=(band_h+63)/64,rnch=(band_h+7)/8,entry,chunk;
  if(kind==0){U wi=id/32,ei=wi/nch*32+(id&31);if(ei>=ne)return;entry=V(ei);chunk=V(wi%nch);}
  else if(kind==1){if(id>=ne)return;entry=V(id);chunk=0;}
- else{U slot=id/nch;if(slot>=rcap||slot>=*nrare)return;entry=rare[slot];chunk=V(id%nch);}
+ else{V nr=*nrare;if(!nr)return;U slot=id/rnch;if(slot>=rcap||slot>=nr)return;entry=rare[slot];chunk=V(id%rnch);}
  Entry e=es[entry].get(t);
  auto put=[&](V ly,V x){
   V lpos=ly*t.w+x;if(gate&&!((gate[lpos>>5]>>(lpos&31))&1))return;
@@ -919,13 +976,15 @@ __device__ inline void bucket_walk_impl(const DeviceEntry* es,V ne,Tile t,V row_
    if constexpr(Mode!=2){V r=atomicAdd(nrare,1u);if(r<rcap)rare[r]=entry;else atomicOr(state,2u);}
    return;
   }
-  FK f=fk_reduce(I(e.mod),I(mul(e.slope,e.rowcoef,e.mod)),t.w);I x=-t.lo,y=-t.j0;
+  I R=e.rowcoef==1?I(e.slope):I(mul(e.slope,e.rowcoef,e.mod));
+  FK f=fk_reduce(I(e.mod),R,t.w);I x=-t.lo,y=-t.j0;
   I y_lo=I(row_lo),y_hi=I(row_lo+band_h);
   while(y<y_lo)fk_next(f,t.w,x,y);
   while(y<y_hi){put(V(y-y_lo),V(x));fk_next(f,t.w,x,y);}
   return;
  }
- V ly0=chunk*64;if(ly0>=band_h)return;V ly1=band_h-ly0<64?band_h:ly0+64;
+ V rstep=(kind==2)?8u:64u;
+ V ly0=chunk*rstep;if(ly0>=band_h)return;V ly1=band_h-ly0<rstep?band_h:ly0+rstep;
  if(kind==0&&e.divisor==1&&e.step==e.mod&&e.mod>=t.w){
   U m=e.step,a=mul(e.slope,e.rowcoef,m),x=row(e,t,row_lo+ly0).first;V lane=threadIdx.x&31;
   for(V ly=ly0;ly<ly1;ly++){
@@ -955,6 +1014,65 @@ __device__ inline void bucket_walk_impl(const DeviceEntry* es,V ne,Tile t,V row_
    else{bucket_store(key,atomicAdd(bcount+key,q.count),q.count,q.first,q.step,e.weight,buckets,cap,spill,scap,state,e.p,hp,hs);}
   }
  }
+}
+template<int Mode>
+__device__ inline void bucket_walk_fk_impl(const DeviceEntry* es,V ne,Tile t,V row_lo,V band_h,U base,U count,const V* gate,const V* boff,V* buckets,V* bcount,V cap,V nseg,V shift,V* spill,V scap,V* rare,V rcap,V* nrare,V* state,V* hp,V* hs){
+ U id=U(blockIdx.x)*blockDim.x+threadIdx.x;if(id>=count)return;id+=base;if(id>=ne)return;
+ V entry=V(id);Entry e=es[entry].get(t);
+ if(!fk_ok(e,t)){
+  if constexpr(Mode!=2){V r=atomicAdd(nrare,1u);if(r<rcap)rare[r]=entry;else atomicOr(state,2u);}
+  return;
+ }
+ I R=e.rowcoef==1?I(e.slope):I(mul(e.slope,e.rowcoef,e.mod));
+ FK f=fk_reduce(I(e.mod),R,t.w);I x=-t.lo,y=-t.j0;
+ I y_lo=I(row_lo),y_hi=I(row_lo+band_h);
+ while(y<y_lo)fk_next(f,t.w,x,y);
+ if(!gate){
+  // Issue up to 4 bucket atomicAdds back-to-back before consuming their return
+  // values so L2 round-trip latency overlaps across hits (Issue #91).
+  V keys[4],offs[4],ks[4];
+  while(y<y_hi){
+   int n=0;
+   #pragma unroll
+   for(int b=0;b<4;b++){
+    if(y>=y_hi)break;
+    V ly=V(y-y_lo),vx=V(x),sg=vx>>shift;
+    keys[n]=ly*nseg+sg;
+    offs[n]=vx-(sg<<shift);
+    n++;
+    fk_next(f,t.w,x,y);
+   }
+   if constexpr(Mode==1){
+    for(int b=0;b<n;b++)atomicAdd(bcount+keys[b],1u);
+   }else{
+    for(int b=0;b<n;b++)ks[b]=atomicAdd(bcount+keys[b],1u);
+    for(int b=0;b<n;b++){
+     if constexpr(Mode==2)bucket_store_packed(keys[b],ks[b],1,offs[b],0,e.weight,boff,buckets,e.p,hp);
+     else bucket_store(keys[b],ks[b],1,offs[b],0,e.weight,buckets,cap,spill,scap,state,e.p,hp,hs);
+    }
+   }
+  }
+  return;
+ }
+ while(y<y_hi){
+  V ly=V(y-y_lo),vx=V(x),lpos=ly*t.w+vx;
+  if((gate[lpos>>5]>>(lpos&31))&1){
+   V sg=vx>>shift,key=ly*nseg+sg;
+   if constexpr(Mode==1){atomicAdd(bcount+key,1u);}
+   else if constexpr(Mode==2){V k=atomicAdd(bcount+key,1u);bucket_store_packed(key,k,1,vx-(sg<<shift),0,e.weight,boff,buckets,e.p,hp);}
+   else{bucket_store(key,atomicAdd(bcount+key,1u),1,vx-(sg<<shift),0,e.weight,buckets,cap,spill,scap,state,e.p,hp,hs);}
+  }
+  fk_next(f,t.w,x,y);
+ }
+}
+extern "C" __global__ void bucket_walk_fk(const DeviceEntry* es,V ne,Tile t,V row_lo,V band_h,U base,U count,const V* gate,V* buckets,V* bcount,V cap,V nseg,V shift,V* spill,V scap,V* rare,V rcap,V* nrare,V* state,V* hp,V* hs){
+ bucket_walk_fk_impl<0>(es,ne,t,row_lo,band_h,base,count,gate,nullptr,buckets,bcount,cap,nseg,shift,spill,scap,rare,rcap,nrare,state,hp,hs);
+}
+extern "C" __global__ void bucket_walk_fk_count(const DeviceEntry* es,V ne,Tile t,V row_lo,V band_h,U base,U count,const V* gate,V* bcount,V nseg,V shift,V* rare,V rcap,V* nrare,V* state){
+ bucket_walk_fk_impl<1>(es,ne,t,row_lo,band_h,base,count,gate,nullptr,nullptr,bcount,0,nseg,shift,nullptr,0,rare,rcap,nrare,state,nullptr,nullptr);
+}
+extern "C" __global__ void bucket_walk_fk_emit(const DeviceEntry* es,V ne,Tile t,V row_lo,V band_h,U base,U count,const V* gate,const V* boff,V* buckets,V* bcount,V nseg,V shift,const V* rare,V rcap,const V* nrare,V* hp){
+ bucket_walk_fk_impl<2>(es,ne,t,row_lo,band_h,base,count,gate,boff,buckets,bcount,0,nseg,shift,nullptr,0,const_cast<V*>(rare),rcap,const_cast<V*>(nrare),nullptr,hp,nullptr);
 }
 extern "C" __global__ void bucket_walk(const DeviceEntry* es,V ne,Tile t,V row_lo,V band_h,U base,U count,int kind,const V* gate,V* buckets,V* bcount,V cap,V nseg,V shift,V* spill,V scap,V* rare,V rcap,V* nrare,V* state,V* hp,V* hs){
  bucket_walk_impl<0>(es,ne,t,row_lo,band_h,base,count,kind,gate,nullptr,buckets,bcount,cap,nseg,shift,spill,scap,rare,rcap,nrare,state,hp,hs);
@@ -994,11 +1112,11 @@ static_assert(sizeof(DeviceWideSpec)==12,"DeviceWideSpec ABI");
 __device__ inline V spec_limbs(DeviceWideSpec sp,int side){return side?sp.limbs:(sp.limbs0?sp.limbs0:sp.limbs);}
 // Exact multi-limb survivor test of point i (the reference semantics); survivors set
 // bit i of the zeroed candidate bitmap.
-__device__ inline void exact_mark(V i,Tile t,DeviceWideSpec sp,const V* co,const V* signs,const V* s0,const V* s1,V bias0,V bias1,Options o,U margin,V* bits,V* error){Candidate c=point(t,i);if(c.b==0)return;V R0=spec_limbs(sp,0),R1=spec_limbs(sp,1);V n[WMAX],neg[WMAX],tmp[WMAX];
+__device__ inline void exact_mark(V i,Tile t,DeviceWideSpec sp,const V* co,const V* signs,const V* s0,const V* s1,V bias0,V bias1,Options o,U margin0,U margin1,V* bits,V* error){Candidate c=point(t,i);if(c.b==0)return;V R0=spec_limbs(sp,0),R1=spec_limbs(sp,1);V n[WMAX],neg[WMAX],tmp[WMAX];
  if(!wnorm(n,neg,tmp,co,signs,1,R0,c.a,c.b)){atomicExch(error,1);return;}
- if(wzero(n,R0)||(!o.all&&s0[i]+bias0+margin<44*wfloorbits(n,R0)))return;
+ if(wzero(n,R0)||(!o.all&&s0[i]+bias0+margin0<44*wfloorbits(n,R0)))return;
  if(!wnorm(n,neg,tmp,co+U(2)*R0,signs+2,sp.degree,R1,c.a,c.b)){atomicExch(error,1);return;}
- if(wzero(n,R1)||(!o.all&&s1[i]+bias1+margin<44*wfloorbits(n,R1)))return;
+ if(wzero(n,R1)||(!o.all&&s1[i]+bias1+margin1<44*wfloorbits(n,R1)))return;
  if(gcd(mag(c.a),mag(c.b))==1)atomicOr(bits+(i>>5),1u<<(i&31));}
 // margin = k*weight(lp)+slack+128, computed once on the host.
 // Float version of surely_above for the prefilter (consumer GPUs run FP64 at 1/64
@@ -1107,18 +1225,18 @@ extern "C" __global__ void exact_side_list_dev(const V* state,const V* prev_stat
   if(!wzero(n,L)&&U(V(scores[k]+bias))+margin>=44*wfloorbits(n,L))atomicOr(bits+(bi>>5),1u<<(bi&31));
  }
 }
-extern "C" __global__ void wide_mark(Tile t,DeviceWideSpec sp,const V* co,const V* signs,const double* dco,const V* s0,const V* s1,V bias0,V bias1,Options o,U margin,V* bits,V* error){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=t.w*t.h)return;Candidate c=point(t,i);if(c.b==0)return;
- if(!o.all&&mag(c.a)<(U(1)<<53)&&mag(c.b)<(U(1)<<53)){double fa=double(c.a),fb=double(c.b);if(surely_above(dco,1,fa,fb,s0[i]+bias0+margin)||surely_above(dco+2,sp.degree,fa,fb,s1[i]+bias1+margin))return;}
- exact_mark(i,t,sp,co,signs,s0,s1,bias0,bias1,o,margin,bits,error);}
+extern "C" __global__ void wide_mark(Tile t,DeviceWideSpec sp,const V* co,const V* signs,const double* dco,const V* s0,const V* s1,V bias0,V bias1,Options o,U margin0,U margin1,V* bits,V* error){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=t.w*t.h)return;Candidate c=point(t,i);if(c.b==0)return;
+ if(!o.all&&mag(c.a)<(U(1)<<53)&&mag(c.b)<(U(1)<<53)){double fa=double(c.a),fb=double(c.b);if(surely_above(dco,1,fa,fb,s0[i]+bias0+margin0)||surely_above(dco+2,sp.degree,fa,fb,s1[i]+bias1+margin1))return;}
+ exact_mark(i,t,sp,co,signs,s0,s1,bias0,bias1,o,margin0,margin1,bits,error);}
 // Two-kernel form of wide_mark: a light kernel (no limb arrays, full occupancy) runs
 // the conservative double test on every point and appends the few points it cannot
 // reject; the exact test then runs on that list only.  Same marks as wide_mark; on
 // list overflow the host reruns wide_mark.
-extern "C" __global__ void pre_mark(Tile t,V degree,const double* dco,const float* fco,const V* s0,const V* s1,V bias0,V bias1,U margin,V* list,V* count,V cap,int shift0,int shift1){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=t.w*t.h)return;Candidate c=point(t,i);if(c.b==0)return;
- {float fa=i64f(c.a),fb=i64f(c.b);if(surely_above_f(fco+2,degree,ldexpf(fa,-shift1),ldexpf(fb,-shift1),shift1,s1[i]+bias1+margin))return;if(surely_above_f(fco,1,ldexpf(fa,-shift0),ldexpf(fb,-shift0),shift0,s0[i]+bias0+margin))return;}
- if(mag(c.a)<(U(1)<<53)&&mag(c.b)<(U(1)<<53)){double fa=double(c.a),fb=double(c.b);if(surely_above(dco,1,fa,fb,s0[i]+bias0+margin)||surely_above(dco+2,degree,fa,fb,s1[i]+bias1+margin))return;}
+extern "C" __global__ void pre_mark(Tile t,V degree,const double* dco,const float* fco,const V* s0,const V* s1,V bias0,V bias1,U margin0,U margin1,V* list,V* count,V cap,int shift0,int shift1){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=t.w*t.h)return;Candidate c=point(t,i);if(c.b==0)return;
+ {float fa=i64f(c.a),fb=i64f(c.b);if(surely_above_f(fco+2,degree,ldexpf(fa,-shift1),ldexpf(fb,-shift1),shift1,s1[i]+bias1+margin1))return;if(surely_above_f(fco,1,ldexpf(fa,-shift0),ldexpf(fb,-shift0),shift0,s0[i]+bias0+margin0))return;}
+ if(mag(c.a)<(U(1)<<53)&&mag(c.b)<(U(1)<<53)){double fa=double(c.a),fb=double(c.b);if(surely_above(dco,1,fa,fb,s0[i]+bias0+margin0)||surely_above(dco+2,degree,fa,fb,s1[i]+bias1+margin1))return;}
  V k=atomicAdd(count,1u);if(k<cap)list[k]=i;}
-extern "C" __global__ void wide_mark_list(const V* list,V m,Tile t,DeviceWideSpec sp,const V* co,const V* signs,const V* s0,const V* s1,V bias0,V bias1,Options o,U margin,V* bits,V* error){V k=blockIdx.x*blockDim.x+threadIdx.x;if(k>=m)return;exact_mark(list[k],t,sp,co,signs,s0,s1,bias0,bias1,o,margin,bits,error);}
+extern "C" __global__ void wide_mark_list(const V* list,V m,Tile t,DeviceWideSpec sp,const V* co,const V* signs,const V* s0,const V* s1,V bias0,V bias1,Options o,U margin0,U margin1,V* bits,V* error){V k=blockIdx.x*blockDim.x+threadIdx.x;if(k>=m)return;exact_mark(list[k],t,sp,co,signs,s0,s1,bias0,bias1,o,margin0,margin1,bits,error);}
 // Two-stage single-score mark kernels (Issue #14 / MEM-02, verified in proofs/Mem02.lean):
 // side=1 sets passing bits into `bits`; side=0 reuses the same score buffer and
 // monotonically clears failing bits with atomicAnd, cutting unfused score VRAM by 48.4%.
@@ -1392,15 +1510,15 @@ __device__ U coop_brent(U n,U seed,U budget,V* pick,U* value){
   if(any){U d=0;if(g==n){for(V i=0;i<=64;i++){ys=add(m.prod(ys,ys),c,n);g=gcd(x>ys?x-ys:ys-x,n);if(g!=1)break;}}if(g>1&&g<n)d=g;else if(g!=1)dead=true;
    if(lane==0)*pick=UINT32_MAX;__syncthreads();if(d)atomicMin(pick,lane);__syncthreads();V w=*pick;if(w!=UINT32_MAX){if(lane==w)*value=d;__syncthreads();U f=*value;__syncthreads();return f;}}
   if(__syncthreads_and(dead)||used>budget)return 0;}}
-// Parallel ECM fallback: threads cover curves [0, o.curves) in block-sized waves,
-// independent of blockDim.x, with block-wide early exit on the first wave that finds
-// a factor (lowest curve index wins). Every thread must call; result is block-uniform.
-__device__ U coop_ecm(U n,U seed,Options o,const U* powers,V npowers,const U* primes2,V nprimes2,V* pick,U* value){
- if(!o.curves)return 0;
- V lane=threadIdx.x,width=blockDim.x,waves=(o.curves-1)/width+1;
+// Out-of-line Miller-Rabin primality helper (called once per factor-tree node on lane 0)
+// and out-of-line parallel ECM fallback so coop_brent's hot loop stays <= 64 regs/thread (Issue #92).
+__device__ __noinline__ bool prime_dev(U n){return prime(n);}
+__device__ __noinline__ U coop_ecm(U n,U seed,V curves,const U* powers,V npowers,const U* primes2,V nprimes2,V* pick,U* value){
+ if(!curves)return 0;
+ V lane=threadIdx.x,width=blockDim.x,waves=(curves-1)/width+1;
  for(V wave=0;wave<waves;++wave){
   U ju=U(wave)*width+lane;V j=V(ju);U d=0;
-  if(ju<o.curves){
+  if(ju<curves){
    d=ecm_sched(n,6+seed%100000+17*ju,powers,npowers,primes2,nprimes2);
    if(d<=1||d>=n||n%d)d=0;
   }
@@ -1420,18 +1538,30 @@ __device__ U coop_ecm(U n,U seed,Options o,const U* powers,V npowers,const U* pr
  return 0;
 }
 // Same factor tree as split_stage, driven block-uniformly from shared memory.
-extern "C" __global__ void cof_coop(const V* list,const V* count,V no,V L0,V L1,const V* residuals,int soa,const V* pos,Options o,V stride,V* status,void* factors,int fac32,const U* powers,V npowers,const U* primes2,V nprimes2){
- if(blockIdx.x>=*count)return;V lane=threadIdx.x,i=list[blockIdx.x];U n;cof_load(residuals,no,L0,L1,i,n,soa);o=side_options(o,i%2);Side s{};s.rem=n;U seed=U(pos[i/2])+31*(i%2)+1;
+// Issue #92: eliminates per-thread 544-byte Side struct and caps registers via
+// __launch_bounds__(512,2) (<= 64 regs/thread -> 2 blocks/SM, 66.7% occupancy on Ada).
+extern "C" __global__ __launch_bounds__(512,2) void cof_coop(const V* list,const V* count,V no,V L0,V L1,const V* residuals,int soa,const V* pos,Options o,V stride,V* status,void* factors,int fac32,const U* powers,V npowers,const U* primes2,V nprimes2){
+ if(blockIdx.x>=*count)return;V lane=threadIdx.x,i=list[blockIdx.x];U n;cof_load(residuals,no,L0,L1,i,n,soa);o=side_options(o,i%2);U seed=U(pos[i/2])+31*(i%2)+1;
  // cof_select supplies only composites already classified as pending. Subsequent
  // factor-tree primality tests run once per block, not once per Brent walker.
  __shared__ U st[MAXF],ou[MAXF],value;__shared__ V pick;__shared__ int top,cnt,state,kind;
  if(lane==0){st[0]=n;top=1;cnt=0;state=0;}
- while(true){__syncthreads();if(state!=0||top==0)break;U x=st[top-1];if(lane==0)kind=x==1?1:(x!=n&&prime(x)?2:0);__syncthreads();
+ while(true){__syncthreads();if(state!=0||top==0)break;U x=st[top-1];if(lane==0)kind=x==1?1:(x!=n&&prime_dev(x)?2:0);__syncthreads();
   if(kind==1){if(lane==0)top--;continue;}
-  if(kind==2){if(lane==0){top--;if(x>o.lp||int(s.size-s.small)+cnt>=int(o.k))state=2;else ou[cnt++]=x;}continue;}
-  U d=coop_brent(x,seed,o.rho,&pick,&value);if(!d)d=coop_ecm(x,seed,o,powers,npowers,primes2,nprimes2,&pick,&value);
+  if(kind==2){if(lane==0){top--;if(x>o.lp||cnt>=int(o.k)||cnt>=MAXF)state=2;else ou[cnt++]=x;}continue;}
+  U d=coop_brent(x,seed,o.rho,&pick,&value);if(!d)d=coop_ecm(x,seed,o.curves,powers,npowers,primes2,nprimes2,&pick,&value);
   if(lane==0){if(d<=1||d>=x||x%d||top+1>MAXF)state=3;else{top--;st[top++]=d;st[top++]=x/d;}}}
- if(lane)return;if(state==0){bool ok=true;for(int j=0;j<cnt&&ok;j++)ok=append(s,ou[j],o);if(ok)s.status=1;}else if(state>0)s.status=V(state);cof_store(s,i,stride,status,factors,fac32);}
+ if(lane)return;
+ if(state==2){status[i]=UINT32_MAX-1;return;}
+ if(state!=0||cnt>int(stride)){status[i]=UINT32_MAX;return;}
+ if(fac32){
+  for(int j=0;j<cnt;j++)if(ou[j]>UINT32_MAX){status[i]=COF_ARITH_ERROR;return;}
+  for(int j=0;j<cnt;j++)((V*)factors)[U(i)*stride+j]=V(ou[j]);
+ }else{
+  for(int j=0;j<cnt;j++)((U*)factors)[U(i)*stride+j]=ou[j];
+ }
+ status[i]=V(cnt);
+}
 // Clear only definitive cofactor rejects, preserving CPU fallbacks (UINT32_MAX) and
 // arithmetic errors (COF_ARITH_ERROR) even when the partner side was rejected.
 // Optional stats[5]: (gpu_sides, gpu_rejects, ok0, ok1, ok_both) across all no candidates.
@@ -1484,7 +1614,7 @@ struct CofGroup {
 };
 template<int Stack>struct CofState {
  W128 stack[Stack],value;U output[Stack],small_value;WMont128 modulus;
- V pick,curve_skip;int top,nf,state,kind;
+ V pick,curve_skip,brent_active;int top,nf,state,kind;
 };
 __device__ inline bool cof_load128(const V* res,V no,V L0,V L1,V i,W128& n,int soa){
  V k=i>>1,s=i&1,len=s?L1:L0;
@@ -1542,12 +1672,16 @@ __device__ U group_ecm64(U n,U seed,Options o,const U* powers,V npowers,const U*
  }
  return 0;
 }
-__device__ W128 coop_ecm128(const WMont128& m,U seed,Options o,const U* powers,V npowers,const U* primes2,V nprimes2,V* pick,W128* value,const CofGroup& cg,V curve_skip=0){
+__device__ W128 coop_ecm128(const WMont128& m,U seed,Options o,const U* powers,V npowers,const U* primes2,V nprimes2,V* pick,W128* value,const CofGroup& cg,V curve_skip=0,V curve_limit=0,bool* paused_out=nullptr,V* next_skip_out=nullptr){
+ if(paused_out)*paused_out=false;
+ if(next_skip_out)*next_skip_out=o.curves;
  if(curve_skip>=o.curves)return {};
- V rem=o.curves-curve_skip,waves=(rem-1)/cg.width+1;
+ V end_curve=o.curves;
+ if(curve_limit&&U(curve_skip)+curve_limit<o.curves)end_curve=curve_skip+curve_limit;
+ V rem=end_curve-curve_skip,waves=(rem-1)/cg.width+1;
  for(V wave=0;wave<waves;++wave){
   U ju=U(curve_skip)+U(wave)*cg.width+cg.lane;V j=V(ju);W128 d{};
-  if(ju<o.curves){
+  if(ju<end_curve){
    d=wecm128(m,6+seed%100000+17*ju,powers,npowers,primes2,nprimes2);
    if(!(d>W128(1)&&d<m.n))d={};
   }
@@ -1560,61 +1694,146 @@ __device__ W128 coop_ecm128(const WMont128& m,U seed,Options o,const U* powers,V
    return result;
   }
  }
+ if(end_curve<o.curves){
+  if(paused_out)*paused_out=true;
+  if(next_skip_out)*next_skip_out=end_curve;
+ }
  return {};
 }
-__device__ W128 coop_brent128(const WMont128& m,U seed,U budget,V* pick,W128* value,const CofGroup& cg){
- U sd=seed+2*U(cg.lane),r=1,used=0;W128 c=m.enc(sd+1),y=m.enc(sd+2),x=y,ys=y,q=m.one,g(1);bool dead=false;
- while(true){x=y;for(U j=0;j<r;j++)y=m.plus(m.prod(y,y),c);used+=r;bool any=false;
-  for(U k=0;k<r;){ys=y;U count=r-k<64?r-k:64;q=m.one;for(U j=0;j<count;j++){y=m.plus(m.prod(y,y),c);q=m.prod(q,x>y?x-y:y-x);}
-   g=dead?W128(1):wgcd128(q,m.n);k+=count;if(cg.any(g!=W128(1))){any=true;break;}}
-  used+=r;r*=2;
-  if(any){W128 d{};if(g==m.n){for(unsigned j=0;j<64;j++){ys=m.plus(m.prod(ys,ys),c);g=wgcd128(x>ys?x-ys:ys-x,m.n);if(g!=W128(1))break;}}
-   if(g>W128(1)&&g<m.n)d=g;else if(g!=W128(1))dead=true;
+__device__ W128 coop_brent128_impl(const WMont128& m,U seed,U budget,V* pick,W128* value,const CofGroup& cg,Brent128Lane* ckpt,bool resume,U step_limit,bool* paused_out){
+ if(paused_out)*paused_out=false;
+ W128 c,y,x,ys,q,g(1);U r,k_pos,used;V phase,dead;
+ if(resume&&ckpt){
+  Brent128Lane st=ckpt[cg.lane];
+  x=st.x;y=st.y;c=st.c;r=st.r;k_pos=st.k_pos;used=st.used;phase=st.phase;dead=st.dead;
+ }else{
+  U sd=seed+2*U(cg.lane);
+  c=m.enc(sd+1);y=m.enc(sd+2);x=y;r=1;k_pos=0;used=0;phase=0;dead=0;
+ }
+ U slice_used=0;
+ while(true){
+  if(phase==0){
+   if(k_pos==0)x=y;
+   U rem=r-k_pos;
+   U todo=(step_limit&&rem>step_limit-slice_used)?(step_limit-slice_used):rem;
+   for(U j=0;j<todo;j++)y=m.plus(m.prod(y,y),c);
+   k_pos+=todo;used+=todo;slice_used+=todo;
+   if(k_pos<r){
+    if(ckpt)ckpt[cg.lane]={x,y,c,r,k_pos,used,0u,dead};
+    if(paused_out)*paused_out=true;
+    return {};
+   }
+   k_pos=0;phase=1;
+  }
+  bool any=false;g=W128(1);ys=y;
+  while(k_pos<r){
+   if(step_limit&&slice_used>=step_limit){
+    if(ckpt)ckpt[cg.lane]={x,y,c,r,k_pos,used,1u,dead};
+    if(paused_out)*paused_out=true;
+    return {};
+   }
+   ys=y;U count=r-k_pos<64?r-k_pos:64;q=m.one;
+   for(U j=0;j<count;j++){y=m.plus(m.prod(y,y),c);q=m.prod(q,x>y?x-y:y-x);}
+   g=dead?W128(1):wgcd128(q,m.n);k_pos+=count;used+=count;slice_used+=count;
+   if(cg.any(g!=W128(1))){any=true;break;}
+  }
+  if(k_pos<r)used+=(r-k_pos);
+  r*=2;k_pos=0;phase=0;
+  if(any){
+   W128 d{};
+   if(g==m.n){for(unsigned j=0;j<64;j++){ys=m.plus(m.prod(ys,ys),c);g=wgcd128(x>ys?x-ys:ys-x,m.n);if(g!=W128(1))break;}}
+   if(g>W128(1)&&g<m.n)d=g;else if(g!=W128(1))dead=1;
    if(cg.lane==0)*pick=UINT32_MAX;cg.sync();if(d!=W128())atomicMin(pick,cg.lane);cg.sync();V winner=*pick;
-   if(winner!=UINT32_MAX){if(cg.lane==winner)*value=d;cg.sync();W128 result=*value;cg.sync();return result;}}
-  if(cg.all(dead)||used>budget)return {};
+   if(winner!=UINT32_MAX){if(cg.lane==winner)*value=d;cg.sync();W128 result=*value;cg.sync();return result;}
+  }
+  if(cg.all(dead!=0)||used>budget)return {};
  }
 }
-template<int Width>__device__ void wide_split_group(const V* list,const V* count,V no,V L0,V L1,const V* res,int soa,const V* pos,Options o,V stride,V* status,void* factors,int fac32,const U* powers,V npowers,const U* primes2,V nprimes2,V partial,WideCarry* carry,V carry_skip_eligible){
- constexpr int Jobs=32/Width,Stack=Width==32?MAXF:4;V job=blockIdx.x*Jobs+threadIdx.x/Width;if(job>=*count)return;CofGroup cg(Width);V i=list[job],lane=cg.lane;W128 original;cof_load128(res,no,L0,L1,i,original,soa);o=side_options(o,i%2);
+__device__ W128 coop_brent128(const WMont128& m,U seed,U budget,V* pick,W128* value,const CofGroup& cg){
+ return coop_brent128_impl(m,seed,budget,pick,value,cg,nullptr,false,0,nullptr);
+}
+template<int Width>__device__ void wide_split_group(const V* list,const V* count,V no,V L0,V L1,const V* res,int soa,const V* pos,Options o,V stride,V* status,void* factors,int fac32,const U* powers,V npowers,const U* primes2,V nprimes2,V partial,WideCarry* carry,V carry_skip_eligible,V max_curves_slice=0,U max_brent_steps=0,Brent128Lane* brent_ckpt=nullptr,V* still_pending=nullptr){
+ constexpr int Jobs=32/Width,Stack=Width==32?MAXF:4;V job=blockIdx.x*Jobs+threadIdx.x/Width;if(job>=*count)return;CofGroup cg(Width);V i=list[job],lane=cg.lane;
+ if(status[i]!=COF_WIDE_PENDING)return;
+ W128 original;cof_load128(res,no,L0,L1,i,original,soa);o=side_options(o,i%2);
  U seed=U(pos[i/2])+31*(i%2)+1;
  __shared__ CofState<Stack> shared[Jobs];auto& st=shared[threadIdx.x/Width];
  auto& stack=st.stack;auto& value=st.value;auto& output=st.output;auto& small_value=st.small_value;
- auto& modulus=st.modulus;auto& pick=st.pick;auto& curve_skip=st.curve_skip;auto& top=st.top;auto& nf=st.nf;auto& state=st.state;auto& kind=st.kind;
+ auto& modulus=st.modulus;auto& pick=st.pick;auto& curve_skip=st.curve_skip;auto& brent_active=st.brent_active;auto& top=st.top;auto& nf=st.nf;auto& state=st.state;auto& kind=st.kind;
  if(!lane){
-  state=0;
-  if(!partial&&carry&&carry[i].top>0&&int(carry[i].top)<=Stack&&int(carry[i].nf)<=Stack){
+  state=0;brent_active=0;
+  if(!partial&&carry&&(carry[i].flags&1u)&&carry[i].top>0&&int(carry[i].top)<=Stack&&int(carry[i].nf)<=Stack){
    top=int(carry[i].top);nf=int(carry[i].nf);
    for(int k=0;k<top;k++)stack[k]=carry[i].stack[k];
    for(int k=0;k<nf;k++)output[k]=carry[i].output[k];
    curve_skip=carry[i].curve_skip;
+   brent_active=(carry[i].flags&2u)?1u:0u;
   }else{
-   top=1;nf=0;stack[0]=original;curve_skip=0;
+   top=1;nf=0;stack[0]=original;curve_skip=0;brent_active=0;
   }
  }
- while(true){cg.sync();if(state||!top)break;W128 x=stack[top-1];V skip=curve_skip;
+ bool sliced_pause=false,save_brent=false;V save_skip=0;
+ while(true){cg.sync();if(state||!top)break;W128 x=stack[top-1];V skip=curve_skip;V ba=brent_active;
   if(!lane){kind=x==W128(1)?1:(!x.hi&&prime(x.lo)?2:0);
    if(!kind&&x.hi&&(x.lo&1)){modulus.init(x);if(x!=original&&wprime128(modulus))kind=3;}
    if(!kind&&top+nf+1>int(o.k))kind=3;}
   cg.sync();
-  if(kind==1){if(!lane){--top;curve_skip=0;}continue;}
-  if(kind==2){if(!lane){--top;curve_skip=0;if(x.lo>o.lp||nf>=int(o.k))state=2;else output[nf++]=x.lo;}continue;}
+  if(kind==1){if(!lane){--top;curve_skip=0;brent_active=0;}continue;}
+  if(kind==2){if(!lane){--top;curve_skip=0;brent_active=0;if(x.lo>o.lp||nf>=int(o.k))state=2;else output[nf++]=x.lo;}continue;}
   if(kind==3){if(!lane)state=2;continue;}
-  W128 d{};
+  W128 d{};bool paused=false;V next_skip=0;bool next_brent=false;
   if(!(x.lo&1))d=2;
-  else if(!x.hi){U part=group_brent64(x.lo,seed,o.rho,&pick,&small_value,cg);if(!part)part=group_ecm64(x.lo,seed,o,powers,npowers,primes2,nprimes2,&pick,&small_value,cg,skip);d=part;}
-  else{d=coop_ecm128(modulus,seed,o,powers,npowers,primes2,nprimes2,&pick,&value,cg,skip);if(d==W128()){U budget=wbudget128(x,o);if(budget)d=coop_brent128(modulus,seed,budget,&pick,&value,cg);}}
-  if(!lane){curve_skip=0;if(d==W128()){state=partial?3:5;}else if(d<=W128(1)||d>=x||top+1>Stack)state=4;
-   else{W128 rem,quot=wdiv128(x,d,rem);if(rem!=W128())state=4;else{--top;if(d>quot){stack[top++]=d;stack[top++]=quot;}else{stack[top++]=quot;stack[top++]=d;}}}}
+  else if(!x.hi){
+   U rho_cap=(max_brent_steps&&max_brent_steps<o.rho)?max_brent_steps:o.rho;
+   U part=group_brent64(x.lo,seed,rho_cap,&pick,&small_value,cg);
+   if(!part)part=group_ecm64(x.lo,seed,o,powers,npowers,primes2,nprimes2,&pick,&small_value,cg,skip);
+   d=part;
+  }else{
+   bool ran_ecm=false;
+   if(!ba&&skip<o.curves){
+    ran_ecm=true;
+    bool ecm_p=false;V ecm_next=o.curves;
+    d=coop_ecm128(modulus,seed,o,powers,npowers,primes2,nprimes2,&pick,&value,cg,skip,max_curves_slice,&ecm_p,&ecm_next);
+    if(d==W128()&&ecm_p){paused=true;next_skip=ecm_next;next_brent=false;}
+   }
+   if(d==W128()&&!paused){
+    U budget=wbudget128(x,o);
+    if(budget){
+     if(ran_ecm&&max_curves_slice>0&&!partial){
+      paused=true;next_skip=o.curves;next_brent=false;
+     }else{
+      bool bp=false;
+      Brent128Lane* job_ckpt=brent_ckpt?(brent_ckpt+U(job)*Width):nullptr;
+      d=coop_brent128_impl(modulus,seed,budget,&pick,&value,cg,job_ckpt,ba!=0,max_brent_steps,&bp);
+      if(d==W128()&&bp){paused=true;next_skip=o.curves;next_brent=true;}
+     }
+    }
+   }
+  }
+  if(!lane){
+   if(paused){
+    state=3;sliced_pause=true;save_skip=next_skip;save_brent=next_brent;
+   }else{
+    curve_skip=0;brent_active=0;
+    if(d==W128()){state=partial?3:5;}
+    else if(d<=W128(1)||d>=x||top+1>Stack)state=4;
+    else{W128 rem,quot=wdiv128(x,d,rem);if(rem!=W128())state=4;else{--top;if(d>quot){stack[top++]=d;stack[top++]=quot;}else{stack[top++]=quot;stack[top++]=d;}}}
+   }
+  }
  }
  if(lane)return;
- if(state==3&&carry&&top>0&&top<=WIDE_CARRY_MAX&&nf<=WIDE_CARRY_MAX){
-  WideCarry& wc=carry[i];
-  for(int k=0;k<top;k++)wc.stack[k]=stack[k];
-  for(int k=0;k<nf;k++)wc.output[k]=output[k];
-  wc.top=V(top);wc.nf=V(nf);
-  wc.curve_skip=carry_skip_eligible?o.curves:0;
-  wc.flags=1;
+ if(state==3){
+  if(carry&&top>0&&top<=WIDE_CARRY_MAX&&nf<=WIDE_CARRY_MAX){
+   WideCarry& wc=carry[i];
+   for(int k=0;k<top;k++)wc.stack[k]=stack[k];
+   for(int k=0;k<nf;k++)wc.output[k]=output[k];
+   wc.top=V(top);wc.nf=V(nf);
+   wc.curve_skip=sliced_pause?save_skip:(carry_skip_eligible?o.curves:0);
+   wc.flags=1u|(save_brent?2u:0u);
+   if(sliced_pause&&still_pending)atomicAdd(still_pending,1u);
+  }else if(sliced_pause){
+   state=5;
+  }
  }
  if(state){status[i]=state==4?COF_ARITH_ERROR:(state==3?COF_WIDE_PENDING:(state==5?UINT32_MAX:UINT32_MAX-1));return;}
  if(nf>int(stride)){status[i]=COF_ARITH_ERROR;return;}
@@ -1626,6 +1845,9 @@ template<int Width>__device__ void wide_split_group(const V* list,const V* count
 extern "C" __global__ void cof_wide_split(const V* list,const V* count,V no,V L0,V L1,const V* res,int soa,const V* pos,Options o,V stride,V* status,void* factors,int fac32,const U* powers,V npowers,const U* primes2,V nprimes2,V partial,WideCarry* carry,V carry_skip_eligible){wide_split_group<32>(list,count,no,L0,L1,res,soa,pos,o,stride,status,factors,fac32,powers,npowers,primes2,nprimes2,partial,carry,carry_skip_eligible);}
 extern "C" __global__ void cof_wide_split8(const V* list,const V* count,V no,V L0,V L1,const V* res,int soa,const V* pos,Options o,V stride,V* status,void* factors,int fac32,const U* powers,V npowers,const U* primes2,V nprimes2,V partial,WideCarry* carry,V carry_skip_eligible){wide_split_group<8>(list,count,no,L0,L1,res,soa,pos,o,stride,status,factors,fac32,powers,npowers,primes2,nprimes2,partial,carry,carry_skip_eligible);}
 extern "C" __global__ void cof_wide_split4(const V* list,const V* count,V no,V L0,V L1,const V* res,int soa,const V* pos,Options o,V stride,V* status,void* factors,int fac32,const U* powers,V npowers,const U* primes2,V nprimes2,V partial,WideCarry* carry,V carry_skip_eligible){wide_split_group<4>(list,count,no,L0,L1,res,soa,pos,o,stride,status,factors,fac32,powers,npowers,primes2,nprimes2,partial,carry,carry_skip_eligible);}
+extern "C" __global__ void cof_wide_split_sliced(const V* list,const V* count,V no,V L0,V L1,const V* res,int soa,const V* pos,Options o,V stride,V* status,void* factors,int fac32,const U* powers,V npowers,const U* primes2,V nprimes2,V partial,WideCarry* carry,V carry_skip_eligible,V max_curves_slice,U max_brent_steps,Brent128Lane* brent_ckpt,V* still_pending){wide_split_group<32>(list,count,no,L0,L1,res,soa,pos,o,stride,status,factors,fac32,powers,npowers,primes2,nprimes2,partial,carry,carry_skip_eligible,max_curves_slice,max_brent_steps,brent_ckpt,still_pending);}
+extern "C" __global__ void cof_wide_split8_sliced(const V* list,const V* count,V no,V L0,V L1,const V* res,int soa,const V* pos,Options o,V stride,V* status,void* factors,int fac32,const U* powers,V npowers,const U* primes2,V nprimes2,V partial,WideCarry* carry,V carry_skip_eligible,V max_curves_slice,U max_brent_steps,Brent128Lane* brent_ckpt,V* still_pending){wide_split_group<8>(list,count,no,L0,L1,res,soa,pos,o,stride,status,factors,fac32,powers,npowers,primes2,nprimes2,partial,carry,carry_skip_eligible,max_curves_slice,max_brent_steps,brent_ckpt,still_pending);}
+extern "C" __global__ void cof_wide_split4_sliced(const V* list,const V* count,V no,V L0,V L1,const V* res,int soa,const V* pos,Options o,V stride,V* status,void* factors,int fac32,const U* powers,V npowers,const U* primes2,V nprimes2,V partial,WideCarry* carry,V carry_skip_eligible,V max_curves_slice,U max_brent_steps,Brent128Lane* brent_ckpt,V* still_pending){wide_split_group<4>(list,count,no,L0,L1,res,soa,pos,o,stride,status,factors,fac32,powers,npowers,primes2,nprimes2,partial,carry,carry_skip_eligible,max_curves_slice,max_brent_steps,brent_ckpt,still_pending);}
 // Independent GPU/Boost tests exercise arithmetic at the full 128-bit boundary.
 extern "C" __global__ void w128_arithmetic_probe(V n,const W128* in,W128* out){
  V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=n)return;
