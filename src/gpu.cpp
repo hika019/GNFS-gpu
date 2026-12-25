@@ -62,6 +62,8 @@ Driver::Driver(){
  if(cuDeviceGetAttribute(&sh_std,8/*CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK*/,dev)==0&&sh_std>0)max_shared_bytes=sh_std;
  if(cuDeviceGetAttribute(&sh_opt,97/*CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTIN*/,dev)==0&&sh_opt>0)max_optin_shared_bytes=sh_opt;
  else max_optin_shared_bytes=max_shared_bytes;
+ check(cuDeviceGetAttribute(&sm_count,16/*CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT*/,dev),"multiprocessor count");
+ check(cuDeviceGetAttribute(&max_threads_per_sm,39/*CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_MULTIPROCESSOR*/,dev),"threads per multiprocessor");
  dispatch=DispatchPolicy::select(dispatch_profile,watchdog!=0);
  if(dispatch.bounded){
   if(auto value=std::getenv("GNFS_DISPATCH_MAX_POINTS"))dispatch.set_point_limit(value);
@@ -80,7 +82,7 @@ Driver::Driver(){
  const char* cof_mode=!dispatch.bounded?"gpu":(dispatch.gpu_cofactor_enabled()?"gpu-bounded":"cpu");
  std::cerr<<log_stamp()<<"gpu_dispatch profile="<<(dispatch.bounded?"bounded":"throughput")<<" watchdog="<<watchdog<<" point_limit="<<dispatch.point_limit()<<" observed_limit_ms="<<dispatch.observed_limit_ms()<<" timing="<<(timing?"full":"guarded")<<" cofactor="<<cof_mode<<" cof_max_jobs="<<dispatch.cof_max_jobs<<" wide_cof_max_jobs="<<dispatch.wide_cof_max_jobs<<" cof_budget_ms="<<dispatch.cof_time_budget_ms<<" cof_max_chunks="<<dispatch.cof_max_chunks<<" wide_curves="<<dispatch.wide_cof_max_curves<<" wide_brent_steps="<<dispatch.wide_cof_brent_steps<<" fk_max_tasks="<<dispatch.fk_max_tasks<<" max_dynamic_shared="<<max_dynamic_shared_bytes()<<"\n";
  auto code=compile_device_code(major,minor,true);
- check(cuDevicePrimaryCtxRetain(&ctx,dev),"cuDevicePrimaryCtxRetain");try{check(cuCtxSetCurrent(ctx),"cuCtxSetCurrent");int status=cuModuleLoadData(&module,code.data());if(status){auto fresh=compile_device_code(major,minor,false);check(cuModuleLoadData(&module,fresh.data()),"cuModuleLoadData fresh");save_cubin(cubin_path(major,minor),fresh);}}catch(...){cuDevicePrimaryCtxRelease_v2(dev);ctx=nullptr;throw;}
+ check(cuDevicePrimaryCtxRetain(&ctx,dev),"cuDevicePrimaryCtxRetain");try{check(cuCtxSetCurrent(ctx),"cuCtxSetCurrent");int status=cuModuleLoadData(&module,code.data());if(status){auto fresh=compile_device_code(major,minor,false);check(cuModuleLoadData(&module,fresh.data()),"cuModuleLoadData fresh");save_cubin(cubin_path(major,minor),fresh);}int fmax=0;if(cuFuncGetAttribute(&fmax,0,function("cof_coop"))==0&&fmax>0)cof_coop_max_threads=fmax;}catch(...){cuDevicePrimaryCtxRelease_v2(dev);ctx=nullptr;throw;}
 }
 static Driver& driver(){static Driver d;return d;}
 #define CK(x) driver().check(driver().x,#x)
@@ -137,13 +139,25 @@ static size_t pool_cache_cap(size_t budget,PoolMode mode){
  return std::min(budget,adaptive);
 }
 class AsyncDriverPool {
- struct Block {CUdeviceptr ptr;size_t size,requested;Handle stream;std::string purpose;};
+ struct Block {CUdeviceptr ptr;size_t size,requested;Handle stream;const char* purpose;};
+ struct GroupKey {
+  Handle stream;const char* purpose;
+  bool operator==(const GroupKey& o)const{return stream==o.stream&&(purpose==o.purpose||std::strcmp(purpose,o.purpose)==0);}
+ };
+ struct GroupKeyHash {
+  size_t operator()(const GroupKey& k)const{
+   size_t h=std::hash<Handle>{}(k.stream)^14695981039346656037ULL;
+   for(const char* p=k.purpose;*p;++p){h^=static_cast<unsigned char>(*p);h*=1099511628211ULL;}
+   return h;
+  }
+ };
  Handle mempool=nullptr;size_t budget=0,cache_limit=0;std::mutex mutex;
- std::map<CUdeviceptr,Block> live;PoolStats stats;
- using Key=std::pair<Handle,std::string>;std::map<Key,PoolStats> groups;
- PoolStats& group(Handle s,const std::string& p){return groups[{s,p}];}
+ std::unordered_map<CUdeviceptr,Block> live;PoolStats stats;
+ using Key=std::pair<Handle,std::string>;
+ std::unordered_map<GroupKey,PoolStats,GroupKeyHash> groups;
+ PoolStats& group(Handle s,const char* p){return groups[GroupKey{s,p?p:"test"}];}
  static void add_live(PoolStats& s,size_t n,size_t size){s.requested+=n;s.live+=size;s.requested_peak=std::max(s.requested_peak,s.requested);s.live_peak=std::max(s.live_peak,s.live);s.padding_peak=std::max(s.padding_peak,s.live-s.requested);}
- void trim_locked(){if(mempool){driver().cuMemPoolTrimTo(mempool,0);++stats.evictions;}}
+ void trim_unlocked(){if(mempool)driver().cuMemPoolTrimTo(mempool,0);}
 public:
  struct DriverPoolStats {uint64_t reserved_current=0,reserved_high=0,used_current=0,used_high=0;};
  AsyncDriverPool(size_t limit,size_t cache):budget(limit),cache_limit(std::min(limit,cache)){
@@ -154,35 +168,67 @@ public:
   uint64_t threshold=uint64_t(cache_limit);
   d.check(d.cuMemPoolSetAttribute(mempool,4/*CU_MEMPOOL_ATTR_RELEASE_THRESHOLD*/,&threshold),"cuMemPoolSetAttribute");
  }
- CUdeviceptr get(size_t n,Handle stream,bool,const std::string& purpose){
-  std::lock_guard<std::mutex> lock(mutex);
-  size_t size=n?n:256;
-  if(size>budget||stats.reserved>budget-size){++stats.budget_retries;trim_locked();}
-  if(size>budget||stats.reserved>budget-size)throw CudaError(2,"GPU memory budget exhausted; reduce --gpu-inflight or increase --gpu-memory-budget-mib");
+ // Issue #25: release pool mutex around cuMemAllocAsync/cuMemFreeAsync so concurrent
+ // worker streams never serialize on driver allocation calls, and never mark work_dirty
+ // on cuMemFreeAsync (eliminating spurious trailing stream sync in ~StreamLease).
+ CUdeviceptr get(size_t n,Handle stream,bool,const char* purpose){
+  size_t size=n?n:256;const char* tag=purpose?purpose:"test";
+  {
+   std::unique_lock<std::mutex> lock(mutex);
+   if(size>budget||stats.reserved>budget-size){
+    ++stats.budget_retries;++stats.evictions;
+    lock.unlock();trim_unlocked();lock.lock();
+   }
+   if(size>budget||stats.reserved>budget-size)throw CudaError(2,"GPU memory budget exhausted; reduce --gpu-inflight or increase --gpu-memory-budget-mib");
+   stats.reserved+=size;stats.reserved_peak=std::max(stats.reserved_peak,stats.reserved);
+  }
   CUdeviceptr ptr=0;
   int r=driver().cuMemAllocAsync(&ptr,size,stream);
-  if(r==2){++stats.ooms;trim_locked();r=driver().cuMemAllocAsync(&ptr,size,stream);if(r==2)throw CudaError(2,"CUDA allocation exhausted");}
-  driver().check(r,"cuMemAllocAsync");
-  if(auto* pb=driver().active_pinned())pb->dirty=true;
-  try{live.emplace(ptr,Block{ptr,size,n,stream,purpose});}catch(...){driver().cuMemFreeAsync(ptr,stream);throw;}
-  stats.reserved+=size;stats.reserved_peak=std::max(stats.reserved_peak,stats.reserved);++stats.allocs;
-  auto& g=group(stream,purpose);g.reserved+=size;g.reserved_peak=std::max(g.reserved_peak,g.reserved);++g.allocs;add_live(g,n,size);add_live(stats,n,size);
+  if(r==2){
+   {std::lock_guard<std::mutex> lock(mutex);++stats.ooms;++stats.evictions;}
+   trim_unlocked();
+   r=driver().cuMemAllocAsync(&ptr,size,stream);
+   if(r==2){
+    std::lock_guard<std::mutex> lock(mutex);stats.reserved-=size;
+    throw CudaError(2,"CUDA allocation exhausted");
+   }
+  }
+  if(r){
+   std::lock_guard<std::mutex> lock(mutex);stats.reserved-=size;
+   driver().check(r,"cuMemAllocAsync");
+  }
+  try{
+   std::lock_guard<std::mutex> lock(mutex);
+   live.emplace(ptr,Block{ptr,size,n,stream,tag});
+   ++stats.allocs;
+   auto& g=group(stream,tag);g.reserved+=size;g.reserved_peak=std::max(g.reserved_peak,g.reserved);++g.allocs;add_live(g,n,size);add_live(stats,n,size);
+  }catch(...){
+   {std::lock_guard<std::mutex> lock(mutex);stats.reserved-=size;}
+   driver().cuMemFreeAsync(ptr,stream);throw;
+  }
   return ptr;
  }
  void put(CUdeviceptr ptr,bool done=false) noexcept {
-  std::lock_guard<std::mutex> lock(mutex);
-  auto i=live.find(ptr);if(i==live.end())std::terminate();
-  Block b=i->second;live.erase(i);
-  auto& g=group(b.stream,b.purpose);g.requested-=b.requested;g.live-=b.size;g.reserved-=b.size;
-  stats.requested-=b.requested;stats.live-=b.size;stats.reserved-=b.size;
+  Block b{};
+  {
+   std::lock_guard<std::mutex> lock(mutex);
+   auto i=live.find(ptr);if(i==live.end())std::terminate();
+   b=i->second;live.erase(i);
+   auto& g=group(b.stream,b.purpose);g.requested-=b.requested;g.live-=b.size;g.reserved-=b.size;
+   stats.requested-=b.requested;stats.live-=b.size;stats.reserved-=b.size;
+  }
   Handle free_stream=(done&&current_stream())?current_stream():b.stream;
   driver().cuMemFreeAsync(ptr,free_stream);
-  if(free_stream==current_stream()){if(auto* pb=driver().active_pinned())pb->dirty=true;}
  }
  void completed(Handle){}
- void trim(){std::lock_guard<std::mutex> lock(mutex);trim_locked();}
+ void trim(){{std::lock_guard<std::mutex> lock(mutex);++stats.evictions;}trim_unlocked();}
  PoolStats snapshot(){std::lock_guard<std::mutex> lock(mutex);return stats;}
- std::map<Key,PoolStats> breakdown(){std::lock_guard<std::mutex> lock(mutex);return groups;}
+ std::map<Key,PoolStats> breakdown(){
+  std::lock_guard<std::mutex> lock(mutex);
+  std::map<Key,PoolStats> out;
+  for(const auto& kv:groups)out.emplace(Key{kv.first.stream,std::string(kv.first.purpose)},kv.second);
+  return out;
+ }
  DriverPoolStats driver_stats()const{
   DriverPoolStats ds;
   if(!mempool||!driver().cuMemPoolGetAttribute)return ds;
@@ -308,7 +354,7 @@ struct ResidentLock{
 // division; the others are walked in row chunks.  The special-q's own root divides
 // every point of its lattice: it is never walked, its weight is a constant score
 // bias and q joins the trial-division list.
-struct Group{V lo,hi;bool dense;bool cooperative=false;bool fk=false;};
+struct Group{V lo,hi;bool dense;bool cooperative=false;bool fk=false;V skip=UINT32_MAX;};
 struct SideEntries{std::shared_ptr<Dev<DeviceEntry>> es;std::shared_ptr<Dev<ExceptionEntry>> exceptions;std::vector<Group> groups;std::shared_ptr<Dev<V>> trial,roots;std::shared_ptr<Dev<U>> recip,rrecip;V ntrial=0,nroots=0,bias=0;double density=0,bucket_density=0;}; // recip: Barrett constants floor((2^64-1)/p) of the trial primes; density: sum of 1/mod over sparse roots (expected hits per point)
 static constexpr V WALK_CHUNK=64;
 // Resieve output of walk/walk_fk/trial_hits/bucket_hits (layout shared with the device).
@@ -350,7 +396,7 @@ static V coop_max(){static V c=env_v("GNFS_COOP_MAX",512);return c;} // warp-per
 // RSA-129: w*128 was the joint optimum of the legacy score and resieve; with the
 // warp-aggregated fused bucket walk it moved to about w*32 (w=8192 and 16384).
 static V fk_min(Tile t){static V f=env_v("GNFS_FK_MIN",0);return f?f:V(std::min<U>(U(t.w)*(fused_enabled(t)?32:128),UINT32_MAX));}
-static SideEntries build_entries_raw(int side,Tile t,const std::vector<FBRoot>& base,const std::vector<FBRoot>& extra,Dev<V>& error,bool shared=false){
+static SideEntries build_entries_raw(int side,Tile t,const std::vector<FBRoot>& base,const std::vector<FBRoot>& extra,CUdeviceptr error_p,bool shared=false){
  auto& r=resident()[size_t(side)];ResidentLock resident_lock;
  // A replacement waits for every stream (other tiles may still read the old base), and
  // the new upload completes before any other stream can see it.
@@ -358,8 +404,8 @@ static SideEntries build_entries_raw(int side,Tile t,const std::vector<FBRoot>& 
  SideEntries s;V nb=V(base.size()),nx=V(extra.size());s.es=std::make_shared<Dev<DeviceEntry>>(size_t(nb)+nx,shared);
  V capacity=V(std::min<size_t>({s.es->n,std::max<size_t>(1,s.es->n/8),std::max<V>(1,env_v("GNFS_ENTRY_EXCEPTION_CAP",256))}));s.exceptions=std::make_shared<Dev<ExceptionEntry>>(capacity,shared);
  Dev<V> count(1);count.zero();Dev<FBRoot> x(nx);if(nx)x.upload(extra.data());
- if(nb)K(make_entries,nb,r.dev->p,nb,t,s.es->p,s.exceptions->p,capacity,count.p,error.p);
- if(nx)K(make_entries,nx,x.p,nx,t,s.es->p+U(nb)*sizeof(DeviceEntry),s.exceptions->p,capacity,count.p,error.p);
+ if(nb)K(make_entries,nb,r.dev->p,nb,t,s.es->p,s.exceptions->p,capacity,count.p,error_p);
+ if(nx)K(make_entries,nx,x.p,nx,t,s.es->p+U(nb)*sizeof(DeviceEntry),s.exceptions->p,capacity,count.p,error_p);
  if(driver().profile){V total=count.get(0);driver().count("entry_exceptions",total);driver().count("entry_exception_fallbacks",total>capacity?total-capacity:0);}
  std::vector<V> tp,rt;U det=tile_q(t);if(side==1&&det>UINT32_MAX)s.bias+=weight(det);
  auto add=[&](const std::vector<FBRoot>& v,V offset){V nv=V(v.size()),dense=V(std::lower_bound(v.begin(),v.end(),t.w,[](const FBRoot& z,V w){return z.mod<w;})-v.begin());
@@ -369,11 +415,17 @@ static SideEntries build_entries_raw(int side,Tile t,const std::vector<FBRoot>& 
   auto bucket_density=[&]{double d=0;for(auto at=v.begin()+dense;at!=v.end();++at)d+=1.0/at->mod;return d;};
   if(&v==&base){if(r.bucket_min!=t.w){r.bucket_density=bucket_density();r.bucket_min=t.w;}s.bucket_density+=r.bucket_density;}else s.bucket_density+=bucket_density();
   std::vector<V> skip;if(det>1&&det<=UINT32_MAX){auto at=std::lower_bound(v.begin(),v.end(),V(det),[](const FBRoot& z,V m){return z.mod<m;});for(;at!=v.end()&&at->mod==det;++at){bool ok=true;Entry e=make_entry(*at,t,ok);if(ok&&e.step==1&&e.rowcoef==0){skip.push_back(V(at-v.begin()));s.bias+=e.weight;tp.push_back(e.p);}}}
+  V fm_idx=V(std::lower_bound(v.begin(),v.end(),fm,[](const FBRoot& z,V m){return z.mod<m;})-v.begin());
+  V fk_boundary=std::max(fm_idx,dense);
+  // Issue #94: Keep the FK range unified when a single special-q root falls inside it,
+  // passing its relative skip index to FK kernels instead of splitting into an under-filled group.
+  V fk_skip_abs=UINT32_MAX;
+  if(skip.size()==1&&skip[0]>=fk_boundary){fk_skip_abs=offset+skip[0];skip.clear();}
   V lo=0;for(V k:skip){if(k>lo)s.groups.push_back({offset+lo,offset+k,false});lo=k+1;}
   // split [lo,nv) at the dense boundary
   std::vector<Group> tmp;for(auto g:s.groups)tmp.push_back(g);s.groups.clear();tmp.push_back({offset+lo,offset+nv,false});
   V small=offset+V(std::upper_bound(v.begin(),v.end(),std::min<V>(coop_max(),t.w-1),[](V m,const FBRoot& z){return m<z.mod;})-v.begin());
-  for(auto g:tmp){V a=g.lo,b=g.hi,d=offset+dense;if(a<std::min(b,small))s.groups.push_back({a,std::min(b,small),true,true});if(std::max(a,small)<std::min(b,d))s.groups.push_back({std::max(a,small),std::min(b,d),true});V f=offset+V(std::lower_bound(v.begin(),v.end(),fk_min(t),[](const FBRoot& z,V m){return z.mod<m;})-v.begin());f=std::max(f,d);if(std::max(a,d)<std::min(b,f))s.groups.push_back({std::max(a,d),std::min(b,f),false});if(std::max(a,f)<b)s.groups.push_back({std::max(a,f),b,false,false,true});}};
+  for(auto g:tmp){V a=g.lo,b=g.hi,d=offset+dense;if(a<std::min(b,small))s.groups.push_back({a,std::min(b,small),true,true});if(std::max(a,small)<std::min(b,d))s.groups.push_back({std::max(a,small),std::min(b,d),true});V f=offset+fk_boundary;if(std::max(a,d)<std::min(b,f))s.groups.push_back({std::max(a,d),std::min(b,f),false});if(std::max(a,f)<b){V flo=std::max(a,f);V fskip=(fk_skip_abs>=flo&&fk_skip_abs<b)?(fk_skip_abs-flo):UINT32_MAX;s.groups.push_back({flo,b,false,false,true,fskip});}}};
  std::vector<Group> all;add(base,0);all=s.groups;s.groups.clear();add(extra,nb);all.insert(all.end(),s.groups.begin(),s.groups.end());s.groups=all;
  std::sort(tp.begin(),tp.end());tp.erase(std::unique(tp.begin(),tp.end()),tp.end());
  V rw=resieve_coord()==1?3:2;
@@ -409,10 +461,10 @@ struct EntrySharing{
  std::mutex mutex;std::map<std::vector<U>,std::weak_ptr<EntryRecord>> live;
 };
 static EntrySharing& entry_sharing(){static auto* c=new EntrySharing;return *c;}
-static SideEntries build_entries(int side,Tile t,const std::vector<FBRoot>& base,const std::vector<FBRoot>& extra,Dev<V>& error){
+static SideEntries build_entries(int side,Tile t,const std::vector<FBRoot>& base,const std::vector<FBRoot>& extra,CUdeviceptr error_p){
  auto& ctx=entry_context();auto& stats=sharing_stats();
  // No publication/event overhead if a basis cannot recur, unless internally split.
- if(!env_v("GNFS_ENTRY_SHARING",1)||(!ctx.reuse&&!ctx.split)){stats.bypass.fetch_add(1,std::memory_order_relaxed);return build_entries_raw(side,t,base,extra,error);}
+ if(!env_v("GNFS_ENTRY_SHARING",1)||(!ctx.reuse&&!ctx.split)){stats.bypass.fetch_add(1,std::memory_order_relaxed);return build_entries_raw(side,t,base,extra,error_p);}
  std::vector<U> key{U(reinterpret_cast<uintptr_t>(ctx.identity.get())),U(side),U(reinterpret_cast<uintptr_t>(base.data())),U(base.size()),U(t.a0),U(t.a1),U(t.b0),U(t.b1),t.w};
  for(auto z:extra){key.push_back(z.p);key.push_back(z.mod);key.push_back(z.r);key.push_back(z.projective);}
  auto& cache=entry_sharing();auto started=std::chrono::steady_clock::now();std::unique_lock<std::mutex> lock(cache.mutex);
@@ -423,7 +475,7 @@ static SideEntries build_entries(int side,Tile t,const std::vector<FBRoot>& base
  if(record)stats.hits.fetch_add(1,std::memory_order_relaxed);
  else{
   stats.builds.fetch_add(1,std::memory_order_relaxed);record=std::make_shared<EntryRecord>();record->identity=ctx.identity;record->error.zero();
-  Tile origin=t;origin.lo=origin.j0=0;record->data=build_entries_raw(side,origin,base,extra,record->error,true);
+  Tile origin=t;origin.lo=origin.j0=0;record->data=build_entries_raw(side,origin,base,extra,record->error.p,true);
   auto rounded=[](size_t n,size_t element){return n?U(Pool::bucket(n*element)):U(0);};auto& s=record->data;
   record->bytes=rounded(s.es->n,sizeof(DeviceEntry))+rounded(s.exceptions->n,sizeof(ExceptionEntry))+rounded(s.trial->n,4)+rounded(s.recip->n,8)+rounded(s.roots?s.roots->n:0,4)+rounded(s.rrecip?s.rrecip->n:0,8)+256;
   Ledger::up(stats.live,stats.peak,record->bytes);
@@ -434,27 +486,27 @@ static SideEntries build_entries(int side,Tile t,const std::vector<FBRoot>& base
  CK(cuStreamWaitEvent(current_stream(),record->ready,0));driver().mark_stream_dirty();
  SideEntries out=record->data;V nr=resieve_coord()==2?out.nroots:0;
  if(nr)out.roots=std::make_shared<Dev<V>>(size_t(nr)*4);
- K(entry_tile,std::max<V>(nr,1),nr,record->data.roots?record->data.roots->p:CUdeviceptr(0),nr?out.roots->p:CUdeviceptr(0),t,record->error.p,error.p);
+ K(entry_tile,std::max<V>(nr,1),nr,record->data.roots?record->data.roots->p:CUdeviceptr(0),nr?out.roots->p:CUdeviceptr(0),t,record->error.p,error_p);
  return out;
 }
 static void walk_all(const SideEntries& s,Tile t,CUdeviceptr score,HitOut h){
  int mode=h.mode;
  const bool tile_fk_ok=t.lo<=0&&t.lo>-I(t.w)&&t.j0>=0;
- const V fk_rcap=256;
+ const V fk_rcap=2048;
  std::unique_ptr<Dev<V>> fk_rare,fk_nrare;
  for(auto g:s.groups){if(g.lo==g.hi||(mode!=0&&g.dense))continue;V ne=g.hi-g.lo,chunk=g.dense?1:WALK_CHUNK;U tasks=U(ne)*((t.h+chunk-1)/chunk);CUdeviceptr es=s.es->p+U(g.lo)*sizeof(DeviceEntry);
   if(mode==0&&g.cooperative){for(U base=0;base<tasks;){U count=std::min<U>(tasks-base,U(1)<<19);K(walk_small,count*32,es,ne,t,base,count,score);base+=count;}continue;}
-  auto t0=std::chrono::steady_clock::now();
+  std::chrono::steady_clock::time_point t0;if(driver().profile)t0=std::chrono::steady_clock::now();
   if(g.fk){
    U fk_cap=driver().dispatch.fk_task_chunk_size(U(1)<<24);
    if(tile_fk_ok){
     if(!fk_rare){fk_rare=std::make_unique<Dev<V>>(fk_rcap);fk_nrare=std::make_unique<Dev<V>>(1);}
     fk_nrare->zero();
-    for(U base=0;base<ne;){U count=std::min<U>(U(ne)-base,fk_cap);K(walk_fk_fast,count,es,ne,t,base,count,score,h,fk_rare->p,fk_rcap,fk_nrare->p);base+=count;}
-    U rtasks=U(fk_rcap)*((t.h+7)/8);
+    for(U base=0;base<ne;){U count=std::min<U>(U(ne)-base,fk_cap);K(walk_fk_fast,count,es,ne,g.skip,t,base,count,score,h,fk_rare->p,fk_rcap,fk_nrare->p);base+=count;}
+    U rtasks=U(fk_rcap)*((t.h+31)/32);
     for(U base=0;base<rtasks;){U count=std::min<U>(rtasks-base,fk_cap);K(walk_fk_rare,count,es,t,fk_rare->p,fk_rcap,fk_nrare->p,base,count,score,h);base+=count;}
    }else{
-    U n=U(ne)*((t.h+63)/64);for(U base=0;base<n;){U count=std::min<U>(n-base,fk_cap);K(walk_fk,count,es,ne,t,base,count,score,h);base+=count;}
+    U n=U(ne)*((t.h+63)/64);for(U base=0;base<n;){U count=std::min<U>(n-base,fk_cap);K(walk_fk,count,es,ne,g.skip,t,base,count,score,h);base+=count;}
    }
   }
   // Bounded launches keep each kernel far below display-driver watchdog limits.
@@ -462,17 +514,18 @@ static void walk_all(const SideEntries& s,Tile t,CUdeviceptr score,HitOut h){
   if(driver().profile){auto& p=driver().profile_time["walk mode="+std::to_string(mode)+(g.dense?" dense":g.fk?" fk":" sparse")];p.first+=std::chrono::duration<double>(std::chrono::steady_clock::now()-t0).count();p.second++;}}}
 // Threads per cooperative cofactor block: every resident thread of the GPU divided
 // among the m jobs, capped at 512 (matching __launch_bounds__(512,2) -> <=64 regs/thread, Issue #92).
-static V coop_threads(V m){auto& d=driver();int sms=0,per_sm=0,fmax=0;d.check(d.cuDeviceGetAttribute(&sms,16,d.dev),"multiprocessor count");d.check(d.cuDeviceGetAttribute(&per_sm,39,d.dev),"threads per multiprocessor");d.check(d.cuFuncGetAttribute(&fmax,0,d.function("cof_coop")),"cof_coop max threads");
- U want=U(sms)*U(per_sm)/std::max<V>(m,1);want=std::min<U>(want,std::min<U>(U(fmax),512u));want=want/32*32;return V(std::max<U>(want,32));}
+// Issue #25: reads cached device attributes from Driver without per-launch CUDA queries.
+static V coop_threads(V m){auto& d=driver();
+ U want=U(d.sm_count)*U(d.max_threads_per_sm)/std::max<V>(m,1);want=std::min<U>(want,std::min<U>(U(d.cof_coop_max_threads),512u));want=want/32*32;return V(std::max<U>(want,32));}
 // Mode-0 score of one side: bucketed sparse hits plus a shared-memory row sieve.
 // Falls back to walk_all when a row does not fit in 48 KB of shared memory.
 static void score_side(const SideEntries& s,Tile t,CUdeviceptr score){
  if(U(t.w)*4>48*1024||std::getenv("GNFS_NO_GATHER")){walk_all(s,t,score,HitOut{});return;}
- auto t0=std::chrono::steady_clock::now();
+ std::chrono::steady_clock::time_point t0;if(driver().profile)t0=std::chrono::steady_clock::now();
  V cap=V(std::min<double>(double(t.w)*s.density*1.25+256,double(t.w)));Dev<V> buckets(size_t(t.h)*cap),bcount(t.h);bcount.zero();
  std::vector<V> ranges;for(auto g:s.groups){if(g.lo==g.hi)continue;if(g.dense){ranges.push_back(g.lo);ranges.push_back(g.hi);ranges.push_back(g.cooperative);continue;}
   V ne=g.hi-g.lo;CUdeviceptr es=s.es->p+U(g.lo)*sizeof(DeviceEntry);U fk_cap=driver().dispatch.fk_task_chunk_size(U(1)<<24);if(!g.fk){U tasks=U(ne)*((t.h+WALK_CHUNK-1)/WALK_CHUNK);for(U base=0;base<tasks;){U count=std::min<U>(tasks-base,fk_cap);K(walk,count,es,ne,t,WALK_CHUNK,base,count,score,HitOut{});base+=count;}continue;}
-  U n=U(ne)*((t.h+63)/64);for(U base=0;base<n;){U count=std::min<U>(n-base,fk_cap);K(fk_scatter,count,es,ne,t,base,count,buckets.p,bcount.p,cap,score);base+=count;}}
+  U n=U(ne)*((t.h+63)/64);for(U base=0;base<n;){U count=std::min<U>(n-base,fk_cap);K(fk_scatter,count,es,ne,g.skip,t,base,count,buckets.p,bcount.p,cap,score);base+=count;}}
  Dev<V> rg(ranges.size());rg.upload(ranges.data());
  driver().launch_shared("row_sieve",t.h,256,t.w*4,s.es->p,rg.p,V(ranges.size()/3),t,buckets.p,bcount.p,cap,score);
  if(driver().profile){auto& p=driver().profile_time["score_side"];p.first+=std::chrono::duration<double>(std::chrono::steady_clock::now()-t0).count();p.second++;}}
@@ -484,11 +537,15 @@ struct Captured{Dev<V> buckets,bcount,boff,spill,state,hp,hs;V keys,nseg,shift,c
 };
 static bool resieve_buckets(){static bool b=env_v("GNFS_RESIEVE_BUCKETS",1)!=0;return b;}
 static V fused_threads(const char* name){
+ thread_local std::array<std::pair<const char*,V>,8> tls{};
+ for(const auto& e:tls)if(e.first&&(e.first==name||std::strcmp(e.first,name)==0))return e.second;
  static std::mutex mu;static std::unordered_map<std::string,V> cache;
  V max_t=0;
  {std::lock_guard<std::mutex> l(mu);auto it=cache.find(name);if(it!=cache.end())max_t=it->second;}
  if(!max_t){int m=0;auto& d=driver();d.check(d.cuFuncGetAttribute(&m,0,d.function(name)),name);max_t=V(m);std::lock_guard<std::mutex> l(mu);cache[name]=max_t;}
- return std::max<V>(32,std::min(env_v("GNFS_FUSED_THREADS",512),max_t)/32*32);
+ V out=std::max<V>(32,std::min(env_v("GNFS_FUSED_THREADS",512),max_t)/32*32);
+ for(auto& e:tls)if(!e.first){e={name,out};break;}
+ return out;
 }
 static const char* exact_side_list_dev_kernel(V L){
  if(L<=4)return "exact_side_list_dev_4";
@@ -535,7 +592,11 @@ static bool fused_mark(Tile t,WideSpec sp,const std::array<SideEntries,2>& ent,C
  V capacity=env_v("GNFS_FUSED_LIST_CAP",std::max<V>(band_points/16,1024));
  capacity=std::max<V>(1,std::min(capacity,band_points));
  const V scap=std::max<V>(1,env_v("GNFS_FUSED_SPILL_CAP",V(std::min<U>(U(8)*t.w,U(1)<<22))));
- const V base_rcap=256;
+ const V base_rcap=2048;
+ auto fk_sub_splits=[](V,V)->V{
+  V ov=env_v("GNFS_FK_SUB_SPLITS",0);
+  return ov?std::min<V>(ov,8u):1u;
+ };
  auto rpm_kernel=[&](bool packed){
   if(packed)return use_score16?"row_pre_mark_packed_s16":"row_pre_mark_packed";
   return use_score16?"row_pre_mark_s16":"row_pre_mark";
@@ -562,17 +623,17 @@ static bool fused_mark(Tile t,WideSpec sp,const std::array<SideEntries,2>& ent,C
  // 2-pass packed bucket helper (used both for GNFS_FUSED_PACKED_BUCKET=1 and local band rescue).
  auto run_packed_side=[&](int side,V row_lo,V bh,CUdeviceptr gate_p,CUdeviceptr pos_p,CUdeviceptr sc_p,Dev<V>& bcount_buf,std::unique_ptr<Captured>* cap_out,bool& list_overflow)->bool{
   const auto& e=ent[side];
-  const V bkeys=bh*nseg,bnch=(bh+63)/64,brnch=(bh+7)/8,ng=ngroups[side];
+  const V bkeys=bh*nseg,bnch=(bh+63)/64,brnch=(bh+31)/32,ng=ngroups[side];
   const CUdeviceptr mask=side?CUdeviceptr(0):gate_p;
   const V first=side?2:0,degree=side?sp.degree:1;
   V rcap=base_rcap;
   for(int attempt=0;attempt<2;attempt++){
    Dev<V> boff(bkeys+1),state(3+ng),rare(size_t(rcap)*ng);
    bcount_buf.zero();state.zero();
-   auto walk_count=[&](CUdeviceptr es,V ne,int kind,U tasks,CUdeviceptr list,CUdeviceptr nlist){
+   auto walk_count=[&](CUdeviceptr es,V ne,V skip_id,V sub_sp,int kind,U tasks,CUdeviceptr list,CUdeviceptr nlist){
     U cap_t=driver().dispatch.fk_task_chunk_size(U(1)<<24);
     for(U base=0;base<tasks;){U amount=std::min<U>(tasks-base,cap_t);
-     if(kind==1)driver().launch("bucket_walk_fk_count",V((amount+BLOCK-1)/BLOCK),BLOCK,es,ne,t,row_lo,bh,base,amount,mask,bcount_buf.p,nseg,shift,list,rcap,nlist,state.p);
+     if(kind==1)driver().launch("bucket_walk_fk_count",V((amount+BLOCK-1)/BLOCK),BLOCK,es,ne,skip_id,sub_sp,t,row_lo,bh,base,amount,mask,bcount_buf.p,nseg,shift,list,rcap,nlist,state.p);
      else driver().launch("bucket_walk_count",V((amount+BLOCK-1)/BLOCK),BLOCK,es,ne,t,row_lo,bh,base,amount,kind,mask,bcount_buf.p,nseg,shift,list,rcap,nlist,state.p);
      base+=amount;}
    };
@@ -580,9 +641,10 @@ static bool fused_mark(Tile t,WideSpec sp,const std::array<SideEntries,2>& ent,C
    for(auto g:e.groups){
     if(g.lo==g.hi||g.dense)continue;
     V ne=g.hi-g.lo;CUdeviceptr es=e.es->p+U(g.lo)*sizeof(DeviceEntry);
-    if(!g.fk){walk_count(es,ne,0,U((ne+31)/32)*32*bnch,0,0);continue;}
+    if(!g.fk){walk_count(es,ne,UINT32_MAX,1,0,U((ne+31)/32)*32*bnch,0,0);continue;}
     CUdeviceptr list=rare.p+U(fkg)*rcap*sizeof(V),nlist=state.p+U(3+fkg)*sizeof(V);fkg++;
-    walk_count(es,ne,1,ne,list,nlist);walk_count(es,ne,2,U(rcap)*brnch,list,nlist);
+    V sp_sub=fk_sub_splits(ne,bh);
+    walk_count(es,ne,g.skip,sp_sub,1,U(ne)*sp_sub,list,nlist);walk_count(es,ne,UINT32_MAX,1,2,U(rcap)*brnch,list,nlist);
    }
    driver().count("fused_root_walks",1);
    scan<V>(bcount_buf.p,boff.p,bkeys+1);
@@ -601,10 +663,10 @@ static bool fused_mark(Tile t,WideSpec sp,const std::array<SideEntries,2>& ent,C
    Dev<V> packed_buckets(total_hits),packed_hp(capture_primes?total_hits:0);
    if(total_hits){
     bcount_buf.zero();
-    auto walk_emit=[&](CUdeviceptr es,V ne,int kind,U tasks,CUdeviceptr list,CUdeviceptr nlist){
+    auto walk_emit=[&](CUdeviceptr es,V ne,V skip_id,V sub_sp,int kind,U tasks,CUdeviceptr list,CUdeviceptr nlist){
      U cap_t=driver().dispatch.fk_task_chunk_size(U(1)<<24);
      for(U base=0;base<tasks;){U amount=std::min<U>(tasks-base,cap_t);
-      if(kind==1)driver().launch("bucket_walk_fk_emit",V((amount+BLOCK-1)/BLOCK),BLOCK,es,ne,t,row_lo,bh,base,amount,mask,boff.p,packed_buckets.p,bcount_buf.p,nseg,shift,list,rcap,nlist,packed_hp.p);
+      if(kind==1)driver().launch("bucket_walk_fk_emit",V((amount+BLOCK-1)/BLOCK),BLOCK,es,ne,skip_id,sub_sp,t,row_lo,bh,base,amount,mask,boff.p,packed_buckets.p,bcount_buf.p,nseg,shift,list,rcap,nlist,packed_hp.p);
       else driver().launch("bucket_walk_emit",V((amount+BLOCK-1)/BLOCK),BLOCK,es,ne,t,row_lo,bh,base,amount,kind,mask,boff.p,packed_buckets.p,bcount_buf.p,nseg,shift,list,rcap,nlist,packed_hp.p);
       base+=amount;}
     };
@@ -612,9 +674,10 @@ static bool fused_mark(Tile t,WideSpec sp,const std::array<SideEntries,2>& ent,C
     for(auto g:e.groups){
      if(g.lo==g.hi||g.dense)continue;
      V ne=g.hi-g.lo;CUdeviceptr es=e.es->p+U(g.lo)*sizeof(DeviceEntry);
-     if(!g.fk){walk_emit(es,ne,0,U((ne+31)/32)*32*bnch,0,0);continue;}
+     if(!g.fk){walk_emit(es,ne,UINT32_MAX,1,0,U((ne+31)/32)*32*bnch,0,0);continue;}
      CUdeviceptr list=rare.p+U(fkg)*rcap*sizeof(V),nlist=state.p+U(3+fkg)*sizeof(V);fkg++;
-     walk_emit(es,ne,1,ne,list,nlist);walk_emit(es,ne,2,U(rcap)*brnch,list,nlist);
+     V sp_sub=fk_sub_splits(ne,bh);
+     walk_emit(es,ne,g.skip,sp_sub,1,U(ne)*sp_sub,list,nlist);walk_emit(es,ne,UINT32_MAX,1,2,U(rcap)*brnch,list,nlist);
     }
     driver().count("fused_root_walks",1);
    }
@@ -661,21 +724,43 @@ static bool fused_mark(Tile t,WideSpec sp,const std::array<SideEntries,2>& ent,C
  const V cap1=side_bucket_cap(1),cap0=side_bucket_cap(0);
  const char* fixed_rpm=rpm_kernel(false);
  const V fixed_threads=fused_threads(fixed_rpm);
+ // Issue #94 Layer 2B: 2-stage SMEM coarse-bin aggregation for Side 1 ungated FK walks.
+ const V max_ncoarse=(max_keys+31u)>>5;
+ const double expected_s1_fk=double(band_points)*ent[1].density;
+ const V coarse_cap=max_ncoarse?V(std::max<double>(expected_s1_fk/double(max_ncoarse)*1.5+1024.0,2048.0)):0u;
+ const size_t coarse_bytes=size_t(max_ncoarse)*coarse_cap*sizeof(V);
+ const bool can_use_coarse=env_v("GNFS_FK_COARSE",1)!=0&&ngroups[1]>0&&seg<=16384u&&max_keys<=2048u&&max_ncoarse>0&&(!memory_budget_override||coarse_bytes<=pool().limit()/16);
+ Dev<V> coarse_buf(can_use_coarse?size_t(max_ncoarse)*coarse_cap:0);
+ Dev<V> coarse_cnt(can_use_coarse?size_t(max_ncoarse)*32u:0);
  auto run_fixed_walk=[&](int side,V row_lo,V bh,CUdeviceptr mask,CUdeviceptr buckets_p,CUdeviceptr bcount_p,V cap,CUdeviceptr spill_p,CUdeviceptr rare_p,CUdeviceptr state_p,CUdeviceptr hp_p,CUdeviceptr hs_p){
-  const auto& e=ent[side];V bnch=(bh+63)/64,brnch=(bh+7)/8,fkg=0;
-  auto walk=[&](CUdeviceptr es,V ne,int kind,U tasks,CUdeviceptr list,CUdeviceptr nlist){
+  const auto& e=ent[side];V bnch=(bh+63)/64,brnch=(bh+31)/32,fkg=0;
+  const V bkeys=bh*nseg,ncoarse=(bkeys+31u)>>5;
+  const bool use_coarse=can_use_coarse&&side==1&&!mask&&!hp_p&&ncoarse>0&&ncoarse<=max_ncoarse;
+  bool emitted_coarse=false;
+  if(use_coarse)coarse_cnt.zero();
+  auto walk=[&](CUdeviceptr es,V ne,V skip_id,V sub_sp,int kind,U tasks,CUdeviceptr list,CUdeviceptr nlist){
    U cap_t=driver().dispatch.fk_task_chunk_size(U(1)<<24);
    for(U base=0;base<tasks;){U amount=std::min<U>(tasks-base,cap_t);
-    if(kind==1)driver().launch("bucket_walk_fk",V((amount+BLOCK-1)/BLOCK),BLOCK,es,ne,t,row_lo,bh,base,amount,mask,buckets_p,bcount_p,cap,nseg,shift,spill_p,scap,list,base_rcap,nlist,state_p,hp_p,hs_p);
-    else driver().launch("bucket_walk",V((amount+BLOCK-1)/BLOCK),BLOCK,es,ne,t,row_lo,bh,base,amount,kind,mask,buckets_p,bcount_p,cap,nseg,shift,spill_p,scap,list,base_rcap,nlist,state_p,hp_p,hs_p);
+    if(kind==1){
+     if(use_coarse){
+      driver().launch("bucket_walk_fk_coarse",V((amount+BLOCK-1)/BLOCK),BLOCK,es,ne,skip_id,sub_sp,t,row_lo,bh,base,amount,nseg,shift,ncoarse,coarse_cap,coarse_buf.p,coarse_cnt.p,buckets_p,bcount_p,cap,spill_p,scap,list,base_rcap,nlist,state_p);
+      emitted_coarse=true;
+     }else{
+      driver().launch("bucket_walk_fk",V((amount+BLOCK-1)/BLOCK),BLOCK,es,ne,skip_id,sub_sp,t,row_lo,bh,base,amount,mask,buckets_p,bcount_p,cap,nseg,shift,spill_p,scap,list,base_rcap,nlist,state_p,hp_p,hs_p);
+     }
+    }else driver().launch("bucket_walk",V((amount+BLOCK-1)/BLOCK),BLOCK,es,ne,t,row_lo,bh,base,amount,kind,mask,buckets_p,bcount_p,cap,nseg,shift,spill_p,scap,list,base_rcap,nlist,state_p,hp_p,hs_p);
     base+=amount;}
   };
   for(auto g:e.groups){
    if(g.lo==g.hi||g.dense)continue;
    V ne=g.hi-g.lo;CUdeviceptr es=e.es->p+U(g.lo)*sizeof(DeviceEntry);
-   if(!g.fk){walk(es,ne,0,U((ne+31)/32)*32*bnch,0,0);continue;}
+   if(!g.fk){walk(es,ne,UINT32_MAX,1,0,U((ne+31)/32)*32*bnch,0,0);continue;}
    CUdeviceptr list=rare_p+U(fkg)*base_rcap*sizeof(V),nlist=state_p+U(3+fkg)*sizeof(V);fkg++;
-   walk(es,ne,1,ne,list,nlist);walk(es,ne,2,U(base_rcap)*brnch,list,nlist);
+   V sp_sub=fk_sub_splits(ne,bh);
+   walk(es,ne,g.skip,sp_sub,1,U(ne)*sp_sub,list,nlist);walk(es,ne,UINT32_MAX,1,2,U(base_rcap)*brnch,list,nlist);
+  }
+  if(emitted_coarse){
+   driver().launch("coarse_scatter_buckets",ncoarse*4u,256u,ncoarse,coarse_cap,coarse_buf.p,coarse_cnt.p,buckets_p,bcount_p,cap,spill_p,scap,state_p);
   }
  };
  // Mode B: Profiled path with full per-band telemetry and local band rescue.
@@ -750,6 +835,7 @@ static bool fused_mark(Tile t,WideSpec sp,const std::array<SideEntries,2>& ent,C
     const auto& e=ent[1];
     Dev<V> buckets(size_t(max_keys)*cap1),bcount(max_keys),spill(2*size_t(scap));bcount.zero();
     run_fixed_walk(1,0,band_h,CUdeviceptr(0),buckets.p,bcount.p,cap1,spill.p,rare.p,st1_p,CUdeviceptr(0),CUdeviceptr(0));
+    coarse_buf.release();coarse_cnt.release();
     driver().launch_shared(fixed_rpm,max_keys,fixed_threads,shared_bytes,e.es->p,ranges_dev[1]->p,nranges[1],t,V(0),nseg,shift,buckets.p,bcount.p,cap1,spill.p,scap,CUdeviceptr(0),st1_p,dc+U(2)*sizeof(double),fc+U(2)*sizeof(float),sp.degree,e.bias,margin1,shift1,coeff_shift1,positions.p,scores.p,capacity,gate.p);
     driver().launch(exact_side_list_dev_kernel(R1),blocks,BLOCK,st1_p,CUdeviceptr(0),capacity,positions.p,scores.p,t,sp,co+U(2)*R0*sizeof(V),signs+U(2)*sizeof(V),sp.degree,e.bias,margin1,false,V(0),gate.p,error);
    }
@@ -859,7 +945,7 @@ static void resieve_stats(int side,const SideEntries& e,const Captured* cap,Tile
   d.count("rh"+sd+"_"+std::to_string(std::min<U>(n,256)),1);d.count("rd"+sd+"_"+std::to_string(std::min<U>(dn,256)),1);d.count("rs"+sd+"_"+std::to_string(std::min<U>(n-dn,256)),1);d.peak("resieve_hits_max"+sd,n);}
  d.count("resieve_candidates"+sd,nc);d.count("resieve_dup"+sd,dup);d.count("resieve_slot_used"+sd,used);d.count("resieve_slot_total"+sd,U(nc)*S);d.count("resieve_queued"+sd,queued);d.peak("resieve_queue_peak"+sd,queued);
  d.count("resieve_csr_bytes"+sd,(U(nc)+1)*(c.wide?8:4)+off[nc]*4);d.count("resieve_csr_wide"+sd,c.wide);d.count("resieve_live_bytes"+sd,live);d.peak("resieve_live_peak"+sd,live);d.count("resieve_live_master_bytes"+sd,live_master);d.peak("resieve_live_master_peak"+sd,live_master);
- U roots=0,visits=0,records=0;if(!cap){Dev<U> tot(1);tot.zero();for(auto g:e.groups)if(g.lo!=g.hi&&!g.dense){roots+=g.hi-g.lo;K(entry_hits,g.hi-g.lo,e.es->p+U(g.lo)*sizeof(DeviceEntry),g.hi-g.lo,t,tot.p);}visits=tot.get(0);}
+ U roots=0,visits=0,records=0;if(!cap){Dev<U> tot(1);tot.zero();for(auto g:e.groups)if(g.lo!=g.hi&&!g.dense){if(g.skip!=UINT32_MAX){V s=g.lo+g.skip;if(s>g.lo){roots+=s-g.lo;K(entry_hits,s-g.lo,e.es->p+U(g.lo)*sizeof(DeviceEntry),s-g.lo,t,tot.p);}if(s+1<g.hi){roots+=g.hi-(s+1);K(entry_hits,g.hi-(s+1),e.es->p+U(s+1)*sizeof(DeviceEntry),g.hi-(s+1),t,tot.p);}}else{roots+=g.hi-g.lo;K(entry_hits,g.hi-g.lo,e.es->p+U(g.lo)*sizeof(DeviceEntry),g.hi-g.lo,t,tot.p);}}visits=tot.get(0);}
  else if(cap->packed){records=cap->buckets.n;}
  else{std::vector<V> bc(cap->keys);dtoh(bc.data(),cap->bcount.p,bc.size()*4);for(V x:bc)records+=x;}
  fprintf(stderr,"%sprofile resieve_tile side=%d candidates=%u sparse_roots_walked=%llu lattice_points_enumerated=%llu bucket_records_scanned=%llu trial_primes=%u coordinate_roots=%u hits=%llu\n",log_stamp().c_str(),side,nc,(unsigned long long)roots,(unsigned long long)visits,(unsigned long long)records,e.ntrial,e.nroots,(unsigned long long)off[nc]);}
@@ -898,12 +984,15 @@ struct EcmSchedule {
  V npowers=0, nprimes2=0;
 };
 static const EcmSchedule& ecm_schedule(V b1,V b2){
+ thread_local V tls_b1=UINT32_MAX,tls_b2=UINT32_MAX;
+ thread_local const EcmSchedule* tls_ptr=nullptr;
+ if(tls_ptr&&tls_b1==b1&&tls_b2==b2)return *tls_ptr;
  static std::mutex mu;
  static std::map<std::pair<V,V>,std::unique_ptr<EcmSchedule>>* cache=new std::map<std::pair<V,V>,std::unique_ptr<EcmSchedule>>();
  std::lock_guard<std::mutex> lock(mu);
  auto key=std::make_pair(b1,b2);
  auto it=cache->find(key);
- if(it!=cache->end())return *it->second;
+ if(it!=cache->end()){tls_b1=b1;tls_b2=b2;tls_ptr=it->second.get();return *tls_ptr;}
  std::vector<U> p1,p2;
  for(U p=2;p<=std::max(b1,b2);p++)if(prime(p)){
   if(p<=b1){U k=p;while(k<=b1/p)k*=p;p1.push_back(k);}
@@ -928,29 +1017,58 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
  V L0=bound_limbs(0),L1=bound_limbs(1),R=L0+L1;
  bool fac32=side_options(o,0).lp<=(U(1)<<32)&&side_options(o,1).lp<=(U(1)<<32);
  b.res_limbs={L0,L1};b.factor_stride=std::min<V>(o.k,64);b.factors_are_32=fac32;
- Dev<V> error(1);error.zero();std::array<SideEntries,2> ent;for(int side=0;side<2;side++)ent[side]=build_entries(side,t,*base[side],extra[side],error);
+ // Issue #25: single pre-zeroed 256-byte tile control block (replaces 12+ tiny
+ // Dev<V> allocations and cuMemsetD8Async calls per tile).
+ // Layout (uint32 word offsets):
+ //  [0] error, [4] nc_count, [8..9] sync0, [12..13] sync1,
+ //  [16] cof_cnt0, [17] cof_cur0, [20] cof_cnt1, [21] cof_cur1,
+ //  [24..31] wide_cnt/cur[0..3] (cnt at 24+2*k, cur at 25+2*k),
+ //  [36] still_pending, [40..49] cof_stats[5] (uint64), [52] wide_chunk_cnt
+ Dev<V> ctrl(64);ctrl.zero();
+ auto ctrl_ptr=[&](V word)->CUdeviceptr{return ctrl.p+U(word)*sizeof(V);};
+ CUdeviceptr error_p=ctrl_ptr(0);
+ std::array<SideEntries,2> ent;for(int side=0;side<2;side++)ent[side]=build_entries(side,t,*base[side],extra[side],error_p);
  // Survivors live in a 1-bit map (n/32 words); rank = exclusive popcount prefix per word.
- V nw=V((U(n)+31)/32);Dev<V> co(coeff.size()),sg(signs.size()),bd(bound.size()),bits(nw);co.upload(coeff.data());sg.upload(signs.data());bd.upload(bound.data());bits.zero();
- std::vector<double> dv(signs.size());for(size_t j=0;j<signs.size();j++){V w=j<2?R0:R1;size_t off=j<2?j*size_t(R0):size_t(2)*R0+(j-2)*size_t(R1);double v=0;for(V k=w;k--;)v=v*4294967296.0+coeff[off+k];dv[j]=signs[j]?-v:v;}Dev<double> dco(dv.size());dco.upload(dv.data());std::vector<float> fv(dv.begin(),dv.end());Dev<float> fco(fv.size());fco.upload(fv.data());
+ V nw=V((U(n)+31)/32);
+ std::vector<double> dv(signs.size());for(size_t j=0;j<signs.size();j++){V w=j<2?R0:R1;size_t off=j<2?j*size_t(R0):size_t(2)*R0+(j-2)*size_t(R1);double v=0;for(V k=w;k--;)v=v*4294967296.0+coeff[off+k];dv[j]=signs[j]?-v:v;}
+ std::vector<float> fv(dv.begin(),dv.end());
  // Power-of-two scale per side keeping every float term below about 2^100.
  auto ext=[](I c0,I c1,I lo,I hi){return double(mag(c0))*std::max(std::fabs(double(lo)),std::fabs(double(hi)))+double(mag(c1))*std::fabs(double(hi));};
  double M=std::max({ext(t.a0,t.a1,t.lo,t.lo+I(t.w)),ext(t.b0,t.b1,t.lo,t.lo+I(t.w)),1.0});M=std::max(M,double(mag(t.j0)+t.h)*std::max(double(mag(t.a1)),double(mag(t.b1))));
  auto shift=[&](V first,V d){double c=1;for(V k=0;k<=d;k++)c=std::max(c,std::fabs(dv[first+k]));double need=(std::log2(c)+double(d)*std::log2(M)+double(d+1)-100)/double(d);if(!std::isfinite(need))return 0;return int(std::max(0.0,std::ceil(need)));};
  int shift0=shift(0,1),shift1=shift(2,sp.degree);
- current_kernel_stage()="sieve";
  U margin0=side_cofactor_margin(o,0),margin1=side_cofactor_margin(o,1);bool marked=false,ranked=false,use_fused=!o.all&&fused_enabled(t);std::unique_ptr<Captured> captured;std::unique_ptr<Dev<V>> rank;V nc=0,err=0;
+ std::vector<float> fused_fc;
+ std::pair<int,int> fs0{0,0},fs1{0,0};
  if(use_fused){
- // Normalize coefficients as well as coordinates in the fused FP32 pass.
- // This prevents powers of a very small scaled b from underflowing before
- // multiplication by a large coefficient. All nonzero FP32 coefficients stay normal.
- std::vector<float> fused_fc(fv.size());
- auto fused_scale=[&](V first,V d){double largest=1,smallest=INFINITY;for(V k=0;k<=d;k++)if(dv[first+k]){largest=std::max(largest,std::fabs(dv[first+k]));smallest=std::min(smallest,std::fabs(dv[first+k]));}
-  int e=0;if(std::isfinite(largest))e=int(std::max(0.0,std::min(std::floor(std::log2(largest))-20,std::floor(std::log2(smallest))+100)));
-  for(V k=0;k<=d;k++)fused_fc[first+k]=float(std::ldexp(dv[first+k],-e));
-  double need=(std::log2(largest)-e+double(d)*std::log2(M)+double(d+1)-100)/d;
-  int q=std::isfinite(need)?int(std::max(0.0,std::ceil(need))):0;return std::pair<int,int>{q,e};};
- auto fs0=fused_scale(0,1),fs1=fused_scale(2,sp.degree);Dev<float> fused_co(fused_fc.size());fused_co.upload(fused_fc.data());
-  marked=fused_mark(t,sp,ent,co.p,sg.p,dco.p,fused_co.p,margin0,margin1,fs0.first,fs1.first,fs0.second,fs1.second,bits.p,error.p,captured,rank,nc,err,ranked);
+  // Normalize coefficients as well as coordinates in the fused FP32 pass.
+  // This prevents powers of a very small scaled b from underflowing before
+  // multiplication by a large coefficient. All nonzero FP32 coefficients stay normal.
+  fused_fc.resize(fv.size());
+  auto fused_scale=[&](V first,V d){double largest=1,smallest=INFINITY;for(V k=0;k<=d;k++)if(dv[first+k]){largest=std::max(largest,std::fabs(dv[first+k]));smallest=std::min(smallest,std::fabs(dv[first+k]));}
+   int e=0;if(std::isfinite(largest))e=int(std::max(0.0,std::min(std::floor(std::log2(largest))-20,std::floor(std::log2(smallest))+100)));
+   for(V k=0;k<=d;k++)fused_fc[first+k]=float(std::ldexp(dv[first+k],-e));
+   double need=(std::log2(largest)-e+double(d)*std::log2(M)+double(d+1)-100)/d;
+   int q=std::isfinite(need)?int(std::max(0.0,std::ceil(need))):0;return std::pair<int,int>{q,e};};
+  fs0=fused_scale(0,1);fs1=fused_scale(2,sp.degree);
+ }
+ // Issue #25: pack all small per-tile H2D constant arrays into one 16B-aligned transfer.
+ auto align16=[](size_t x){return (x+15u)&~size_t(15u);};
+ const size_t sz_co=coeff.size()*sizeof(V),sz_sg=signs.size()*sizeof(V),sz_bd=bound.size()*sizeof(V),sz_dv=dv.size()*sizeof(double),sz_fv=fv.size()*sizeof(float),sz_ff=fused_fc.size()*sizeof(float);
+ const size_t off_co=0,off_sg=align16(off_co+sz_co),off_bd=align16(off_sg+sz_sg),off_dv=align16(off_bd+sz_bd),off_fv=align16(off_dv+sz_dv),off_ff=align16(off_fv+sz_fv),pack_bytes=align16(off_ff+sz_ff);
+ std::vector<unsigned char> h2d_host(pack_bytes,0);
+ if(sz_co)std::memcpy(h2d_host.data()+off_co,coeff.data(),sz_co);
+ if(sz_sg)std::memcpy(h2d_host.data()+off_sg,signs.data(),sz_sg);
+ if(sz_bd)std::memcpy(h2d_host.data()+off_bd,bound.data(),sz_bd);
+ if(sz_dv)std::memcpy(h2d_host.data()+off_dv,dv.data(),sz_dv);
+ if(sz_fv)std::memcpy(h2d_host.data()+off_fv,fv.data(),sz_fv);
+ if(sz_ff)std::memcpy(h2d_host.data()+off_ff,fused_fc.data(),sz_ff);
+ Dev<unsigned char> h2d_pack(pack_bytes);h2d_pack.upload(h2d_host.data());
+ CUdeviceptr co_p=h2d_pack.p+off_co,sg_p=h2d_pack.p+off_sg,bd_p=h2d_pack.p+off_bd,dco_p=h2d_pack.p+off_dv,fco_p=h2d_pack.p+off_fv,fused_co_p=h2d_pack.p+off_ff;
+ Dev<V> bits(nw);bits.zero();
+ current_kernel_stage()="sieve";
+ if(use_fused){
+  marked=fused_mark(t,sp,ent,co_p,sg_p,dco_p,fused_co_p,margin0,margin1,fs0.first,fs1.first,fs0.second,fs1.second,bits.p,error_p,captured,rank,nc,err,ranked);
  }
  if(!marked){
   if(use_fused)bits.zero();captured.reset();rank.reset();ranked=false;
@@ -968,18 +1086,18 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
     bool full=o.all;
     if(!full){
      lc.zero();
-     K(pre_mark_side,n,t,side,sp.degree,dco.p,fco.p,score.p,ent[side].bias,margins[side],bits.p,list.p,lc.p,cap,shifts[side]);
+     K(pre_mark_side,n,t,side,sp.degree,dco_p,fco_p,score.p,ent[side].bias,margins[side],bits.p,list.p,lc.p,cap,shifts[side]);
      V m=lc.get(0);driver().count(side?"premarked1":"premarked0",m);
      if(m>cap)full=true;
-     else if(m)K(wide_mark_side_list,m,list.p,m,side,t,sp,co.p,sg.p,score.p,ent[side].bias,o,margins[side],bits.p,error.p);
+     else if(m)K(wide_mark_side_list,m,list.p,m,side,t,sp,co_p,sg_p,score.p,ent[side].bias,o,margins[side],bits.p,error_p);
     }
-    if(full)K(wide_mark_side,n,t,side,sp,co.p,sg.p,dco.p,score.p,ent[side].bias,o,margins[side],bits.p,error.p);
+    if(full)K(wide_mark_side,n,t,side,sp,co_p,sg_p,dco_p,score.p,ent[side].bias,o,margins[side],bits.p,error_p);
    }
   }else{
    Dev<V> s0(n),s1(n);s0.zero();s1.zero();CUdeviceptr score[]={s0.p,s1.p};
    for(int side=0;side<2;side++)score_side(ent[side],t,score[side]);
-   bool full=o.all;if(!full){V cap=std::max<V>(n/16,1024);Dev<V> list(cap),lc(1);lc.zero();K(pre_mark,n,t,sp.degree,dco.p,fco.p,s0.p,s1.p,ent[0].bias,ent[1].bias,margin0,margin1,list.p,lc.p,cap,shift0,shift1);V m=lc.get(0);driver().count("premarked",m);if(m>cap)full=true;else K(wide_mark_list,m,list.p,m,t,sp,co.p,sg.p,s0.p,s1.p,ent[0].bias,ent[1].bias,o,margin0,margin1,bits.p,error.p);}
-   if(full)K(wide_mark,n,t,sp,co.p,sg.p,dco.p,s0.p,s1.p,ent[0].bias,ent[1].bias,o,margin0,margin1,bits.p,error.p);
+   bool full=o.all;if(!full){V cap=std::max<V>(n/16,1024);Dev<V> list(cap),lc(1);lc.zero();K(pre_mark,n,t,sp.degree,dco_p,fco_p,s0.p,s1.p,ent[0].bias,ent[1].bias,margin0,margin1,list.p,lc.p,cap,shift0,shift1);V m=lc.get(0);driver().count("premarked",m);if(m>cap)full=true;else K(wide_mark_list,m,list.p,m,t,sp,co_p,sg_p,s0.p,s1.p,ent[0].bias,ent[1].bias,o,margin0,margin1,bits.p,error_p);}
+   if(full)K(wide_mark,n,t,sp,co_p,sg_p,dco_p,s0.p,s1.p,ent[0].bias,ent[1].bias,o,margin0,margin1,bits.p,error_p);
   }
  }
 
@@ -990,20 +1108,21 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
   audited=true;
   Dev<V> s0(n),s1(n),reference(nw),first(1);s0.zero();s1.zero();reference.zero();
   score_side(ent[0],t,s0.p);score_side(ent[1],t,s1.p);
-  K(wide_mark,n,t,sp,co.p,sg.p,dco.p,s0.p,s1.p,ent[0].bias,ent[1].bias,o,margin0,margin1,reference.p,error.p);
+  K(wide_mark,n,t,sp,co_p,sg_p,dco_p,s0.p,s1.p,ent[0].bias,ent[1].bias,o,margin0,margin1,reference.p,error_p);
   V missing=UINT32_MAX;first.upload(&missing);K(bitmap_compare,nw,nw,bits.p,reference.p,first.p);V mismatch=first.get(0);
   if(mismatch!=UINT32_MAX)throw std::logic_error("fused/unfused exact mark bitmap mismatch at word "+std::to_string(mismatch));
   fprintf(stderr,"%ssieve_bitmap_audit width=%u height=%u matched_words=%u points=%u\n",log_stamp().c_str(),t.w,t.h,nw,n);
  }
  if(!ranked){
   rank=std::make_unique<Dev<V>>(nw);
-  Dev<V> count(1);gpu_bitmap_rank(bits.p,rank->p,count.p,nw);dtoh_async(&nc,count.p,sizeof(V));dtoh_async(&err,error.p,sizeof(V));driver().synchronize_stream();
+  CUdeviceptr nc_p=ctrl_ptr(4);
+  gpu_bitmap_rank(bits.p,rank->p,nc_p,nw);dtoh_async(&nc,nc_p,sizeof(V));dtoh_async(&err,error_p,sizeof(V));driver().synchronize_stream();
  }else if(audited){
-  err|=error.get(0);
+  V e2=0;dtoh(&e2,error_p,sizeof(V));err|=e2;
  }
  if(err)throw std::logic_error("GPU limb bound overflow or entry inverse failure");if(nc>candidate_chunk()&&(t.h>1||t.w>1))throw ChunkSplit{};driver().count("points",n);driver().count("marked",nc);if(!nc)return b;
  current_kernel_stage()="resieve";
- Dev<Candidate> cs(nc);Dev<V> res(size_t(nc)*(R0+R1));{Dev<V> pos(nc);K(bits_list,nw,nw,bits.p,rank->p,pos.p);driver().launch(wide_pack_kernel(R0,R1),grid(nc),BLOCK,nc,t,sp,co.p,sg.p,pos.p,cs.p,res.p,error.p);}co.release();sg.release();
+ Dev<Candidate> cs(nc);Dev<V> res(size_t(nc)*(R0+R1));{Dev<V> pos(nc);K(bits_list,nw,nw,bits.p,rank->p,pos.p);driver().launch(wide_pack_kernel(R0,R1),grid(nc),BLOCK,nc,t,sp,co_p,sg_p,pos.p,cs.p,res.p,error_p);}
  Dev<V> coarse((U(nw)+255)/256);K(coarse_bits,U(coarse.n)*32,nw,bits.p,coarse.p);
  std::array<Csr,2> csr;
  Dev<V> m(nc+1),o2(nc+1);V no=0;err=0;
@@ -1034,8 +1153,8 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
     if(e.ntrial)K(trial_hits,U(nc)*32,nc,R0,R1,res.p,side,e.trial->p,e.recip->p,e.ntrial,h);
     if(wide)scan<U>(cnt.p,csr[side].off->p,nc+1);else scan<V>(cnt.p,csr[side].off->p,nc+1);
     K(csr_fits,U(nc)+1,nc,S,csr[side].off->p,int(wide),state);
-    Dev<V> sync(2);sync.zero();
-    driver().launch_shared("slots_inplace_guarded",(nc+T-1)/T,T,T*S*4,nc,S,csr[side].off->p,int(wide),slots->p,sync.p,state,qcap);
+    CUdeviceptr sync_p=ctrl_ptr(side?12u:8u);
+    driver().launch_shared("slots_inplace_guarded",(nc+T-1)/T,T,T*S*4,nc,S,csr[side].off->p,int(wide),slots->p,sync_p,state,qcap);
     cnt.zero();
     driver().launch("queue_csr_guarded",qblocks,BLOCK,S,queue.p,cnt.p,csr[side].off->p,int(wide),slots->p,state,qcap);
     K(wide_strip_csr_guarded,nc,R0,R1,nc,res.p,side,csr[side].off->p,int(wide),slots->p,state,qcap);
@@ -1045,11 +1164,11 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
   CUdeviceptr st0_dev=csr[0].off->p+(U(nc)+1)*ob;
   CUdeviceptr st1_dev=csr[1].off->p+(U(nc)+1)*ob;
   if(tile_q(t)>UINT32_MAX)K(wide_strip_special_guarded,nc,nc,R0,R1,res.p,tile_q(t),st0_dev,qcap,st1_dev,qcap);
-  m.zero();K(wide_filter,nc,nc,R0,R1,res.p,bd.p,m.p);scan<V>(m.p,o2.p,nc+1);
+  m.zero();K(wide_filter,nc,nc,R0,R1,res.p,bd_p,m.p);scan<V>(m.p,o2.p,nc+1);
   unsigned char buf0[20]={},buf1[20]={};
   dtoh_async(buf0,csr[0].off->p+U(nc)*ob,ob+12);
   dtoh_async(buf1,csr[1].off->p+U(nc)*ob,ob+12);
-  dtoh_async(&err,error.p,sizeof(V));
+  dtoh_async(&err,error_p,sizeof(V));
   dtoh_async(&no,o2.p+U(nc)*sizeof(V),sizeof(V));
   driver().synchronize_stream();
   U total[2]={0,0};V st[2][3]={};
@@ -1074,9 +1193,9 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
     if(hits)K(wide_strip_csr,nc,R0,R1,nc,res.p,side,csr[side].o(),int(csr[side].wide),csr[side].primes->p);
    }
    if(tile_q(t)>UINT32_MAX)K(wide_strip_special,nc,nc,R0,R1,res.p,tile_q(t));
-   m.zero();K(wide_filter,nc,nc,R0,R1,res.p,bd.p,m.p);scan<V>(m.p,o2.p,nc+1);
+   m.zero();K(wide_filter,nc,nc,R0,R1,res.p,bd_p,m.p);scan<V>(m.p,o2.p,nc+1);
    err=0;no=0;
-   dtoh_async(&err,error.p,sizeof(V));
+   dtoh_async(&err,error_p,sizeof(V));
    dtoh_async(&no,o2.p+U(nc)*sizeof(V),sizeof(V));
    driver().synchronize_stream();
   }
@@ -1087,33 +1206,47 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
    if(!side)captured.reset();driver().count(side?"hits1":"hits0",hits);if(hits)K(wide_strip_csr,nc,R0,R1,nc,res.p,side,csr[side].o(),int(csr[side].wide),csr[side].primes->p);
   }
   if(tile_q(t)>UINT32_MAX)K(wide_strip_special,nc,nc,R0,R1,res.p,tile_q(t));
-  m.zero();K(wide_filter,nc,nc,R0,R1,res.p,bd.p,m.p);scan<V>(m.p,o2.p,nc+1);
-  dtoh_async(&err,error.p,sizeof(V));dtoh_async(&no,o2.p+U(nc)*sizeof(V),sizeof(V));driver().synchronize_stream();
+  m.zero();K(wide_filter,nc,nc,R0,R1,res.p,bd_p,m.p);scan<V>(m.p,o2.p,nc+1);
+  dtoh_async(&err,error_p,sizeof(V));dtoh_async(&no,o2.p+U(nc)*sizeof(V),sizeof(V));driver().synchronize_stream();
  }
- rank.reset();bits.release();coarse.release();for(auto& e:ent){e.es.reset();e.trial.reset();e.recip.reset();}
+ rank.reset();bits.release();coarse.release();h2d_pack.release();for(auto& e:ent){e.es.reset();e.trial.reset();e.recip.reset();}
  if(err)throw std::logic_error("GPU limb bound overflow");driver().count("filtered",no);b.rejected=nc-no;if(!no)return b;
  const bool use_soa=!keep_rejected&&env_v("GNFS_COF_SOA",1)!=0;
- Dev<V> out_pos(no),ores(size_t(no)*R);K(wide_output,nc,nc,R0,R1,L0,L1,no,int(use_soa),m.p,o2.p,cs.p,res.p,out_pos.p,ores.p,error.p);cs.release();res.release();bd.release();
+ // Issue #25: defer intermediate filtered-CSR compaction to the final certificate stage
+ // when the nc-sized CSR fits comfortably in VRAM budget (eliminates Sync #3 + 6-8 kernels).
+ const U csr_total_bytes=csr[0].bytes()+csr[1].bytes();
+ const U defer_cap=U(env_v("GNFS_CSR_DEFER_MAX_MIB",16))*1024u*1024u;
+ const U budget_safe_cap=memory_budget_override?(pool().limit()/8):defer_cap;
+ const bool defer_csr=!driver().profile&&(csr_total_bytes<=std::min(defer_cap,budget_safe_cap));
+ Dev<V> out_pos(no),ores(size_t(no)*R),out_orig(defer_csr?no:0);
+ if(defer_csr){
+  K(wide_output_idx,nc,nc,R0,R1,L0,L1,no,int(use_soa),m.p,o2.p,cs.p,res.p,out_pos.p,ores.p,out_orig.p,error_p);
+  m.release();o2.release();
+ }else{
+  K(wide_output,nc,nc,R0,R1,L0,L1,no,int(use_soa),m.p,o2.p,cs.p,res.p,out_pos.p,ores.p,error_p);
+ }
+ cs.release();res.release();
  auto& cs_stats=compaction_stats();
  cs_stats.filtered.fetch_add(no,std::memory_order_relaxed);
  cs_stats.res_uncompressed.fetch_add(U(no)*(R0+R1)*sizeof(V),std::memory_order_relaxed);
  cs_stats.res_compressed.fetch_add(U(no)*R*sizeof(V),std::memory_order_relaxed);
- // Keep the hits of filtered candidates only (the CSR is needed just for their
- // certificates); the candidate-sized CSR and its slot-sized buffer go before the cofactor stage.
  std::array<Csr,2> filtered;
- for(int side=0;side<2;side++){
-  auto& c=csr[side];if(!c.hits){c=Csr{};continue;}
-  auto& f=filtered[side];f.wide=c.wide;f.off=std::make_unique<Dev<V>>(size_t(no+1)*(c.wide?2:1));
-  Dev<V> sizes(f.off->n);sizes.zero();
-  K(hit_sizes,nc,nc,m.p,o2.p,c.o(),int(c.wide),sizes.p,int(c.wide));
-  if(c.wide)scan<U>(sizes.p,f.o(),no+1);else scan<V>(sizes.p,f.o(),no+1);
+ if(!defer_csr){
+  for(int side=0;side<2;side++){
+   auto& c=csr[side];if(!c.hits){c=Csr{};continue;}
+   auto& f=filtered[side];f.wide=c.wide;f.off=std::make_unique<Dev<V>>(size_t(no+1)*(c.wide?2:1));
+   Dev<V> sizes(f.off->n);sizes.zero();
+   K(hit_sizes,nc,nc,m.p,o2.p,c.o(),int(c.wide),sizes.p,int(c.wide));
+   if(c.wide)scan<U>(sizes.p,f.o(),no+1);else scan<V>(sizes.p,f.o(),no+1);
+  }
  }
  // Residuals are bounded by lp^k, independent of the original N size. Residuals
  // through 128 bits run on the GPU; the host checks every published certificate.
  current_kernel_stage()="cofactor";
  Dev<V> statuses(size_t(no)*2),fac(size_t(no)*2*b.factor_stride*(fac32?1:2));fac.zero();
  // Audit mode keeps the unstaged kernel: the host re-checks every GPU rejection.
- const bool has_wide=L0>2||L1>2;
+ const bool side_has_wide[2]={L0>2,L1>2};
+ const bool has_wide=side_has_wide[0]||side_has_wide[1];
  bool use_wide=has_wide&&env_v("GNFS_GPU_WIDE_COFACTOR",1)!=0;
  const auto& policy=driver().dispatch;
  const bool bounded_cof=policy.bounded;
@@ -1129,139 +1262,388 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
   return true;
  };
  const bool staged_cof=!o.audit&&(!bounded_cof||run_gpu_cof);
- Dev<V> cof_list(staged_cof?no:0),cof_count(staged_cof?1:0),cof_chunk_count(staged_cof&&bounded_cof?1:0);
- bool run_side0_select=false;
- if(staged_cof){
-  K(cof_quick,U(no)*2,no,L0,L1,ores.p,o,b.factor_stride,statuses.p,fac.p,int(fac32),int(use_soa));
-  if(use_wide)K(cof_wide_quick,U(no)*2,no,L0,L1,ores.p,statuses.p,int(use_soa));
-  if(!bounded_cof||cof_allow_chunk()){
-   run_side0_select=true;
-   cof_count.zero();K(cof_select_side,no,no,V(0),statuses.p,cof_list.p,cof_count.p);
-  }
- }
- // Merge filtered CSR hit-count D2H with cof_select_side(0) D2H into one sync.
- bool need_sync=false;
- for(int side=0;side<2;side++){
-  if(!csr[side].hits)continue;
-  auto& f=filtered[side];
-  dtoh_async(&f.hits,f.o()+U(no)*(f.wide?8:4),f.wide?8:4);
-  need_sync=true;
- }
- V m0=0;
- if(run_side0_select){dtoh_async(&m0,cof_count.p,sizeof(V));need_sync=true;}
- if(need_sync)driver().synchronize_stream();
- current_kernel_stage()="resieve";
- for(int side=0;side<2;side++){
-  auto& c=csr[side];if(!c.hits)continue;
-  auto& f=filtered[side];
-  if(f.hits>SIZE_MAX/sizeof(V))throw std::runtime_error("filtered CSR size overflow");
-  driver().count("resieve_hits_before_filter",c.hits);driver().count("resieve_hits_after_filter",f.hits);
-  if(f.hits){f.primes=std::make_unique<Dev<V>>(static_cast<size_t>(f.hits));K(hit_compact,nc,nc,m.p,o2.p,c.o(),int(c.wide),c.primes->p,f.o(),int(c.wide),f.primes->p);}
-  c=std::move(f);
- }
- m.release();o2.release();
- current_kernel_stage()="cofactor";
- if(bounded_cof&&!run_gpu_cof){K(cof_quick,U(no)*2,no,L0,L1,ores.p,o,b.factor_stride,statuses.p,fac.p,int(fac32),int(use_soa));K(cof_pending_cpu,U(no)*2,V(no*2),statuses.p);}
- else if(o.audit){const auto& ecm64=ecm_schedule(o.ecm_b1,o.ecm_b2);K(wide_cofactor,U(no)*2,no,L0,L1,ores.p,int(use_soa),out_pos.p,o,b.factor_stride,statuses.p,fac.p,int(fac32),ecm64.powers->p,ecm64.npowers,ecm64.primes2->p,ecm64.nprimes2);if(use_wide)K(cof_wide_quick,U(no)*2,no,L0,L1,ores.p,statuses.p,int(use_soa));}
- else{
-  // Two-phase 64-bit cofactoring (Issue #6): run side 0 first, then select
-  // side 1 only for candidates whose side 0 was not definitively rejected.
-  // In bounded mode (Issue #76), launch in WDDM-safe chunks within the time
-  // budget and leave any unlaunched COF_PENDING entries for cof_pending_cpu.
-  const EcmSchedule* ecm64=nullptr;
-  for(V side=0;side<2;side++){
-   V m_side=0;
-   if(side==0){
-    if(!run_side0_select)break;
-    m_side=m0;
-   }else{
-    if(bounded_cof&&!cof_allow_chunk())break;
-    cof_count.zero();K(cof_select_side,no,no,side,statuses.p,cof_list.p,cof_count.p);
-    m_side=cof_count.get(0);
+ const bool dev_control=staged_cof&&!driver().profile&&env_v("GNFS_COF_DEV_CONTROL",1)!=0;
+ // Optional CUDA Graph capture for the device-controlled 64-bit cofactor + keep chain (Issue #25).
+ const bool use_cuda_graph=dev_control&&defer_csr&&!keep_rejected&&!bounded_cof&&!use_wide&&!driver().timing&&env_v("GNFS_CUDA_GRAPH",0)!=0&&driver().has_cuda_graphs();
+ if(dev_control){
+  if(!defer_csr){
+   // Legacy intermediate CSR sync (only when CSR exceeded defer cap or under tight budget).
+   bool need_sync=false;
+   for(int side=0;side<2;side++){
+    if(!csr[side].hits)continue;
+    auto& f=filtered[side];
+    dtoh_async(&f.hits,f.o()+U(no)*(f.wide?8:4),f.wide?8:4);
+    need_sync=true;
    }
-   driver().count(side?"pending1":"pending0",m_side);
-   if(!m_side)continue;
-   if(!ecm64)ecm64=&ecm_schedule(o.ecm_b1,o.ecm_b2);
-   if(!bounded_cof){
-    driver().launch("cof_coop",m_side,coop_threads(m_side),cof_list.p,cof_count.p,no,L0,L1,ores.p,int(use_soa),out_pos.p,o,b.factor_stride,statuses.p,fac.p,int(fac32),ecm64->powers->p,ecm64->npowers,ecm64->primes2->p,ecm64->nprimes2);
-   }else{
-    Options stage64=o;
-    if(policy.cof_brent_steps<stage64.rho)stage64.rho=V(policy.cof_brent_steps);
-    for(V off=0;off<m_side;){
-     if(!cof_allow_chunk()){driver().count("cof_budget_cpu_handoff",m_side-off);break;}
-     V chunk=V(policy.cof_chunk_size(m_side-off,false));
-     CUdeviceptr cptr=cof_count.p;
-     if(off!=0||chunk!=m_side){cof_chunk_count.upload(&chunk);cptr=cof_chunk_count.p;}
-     driver().launch("cof_coop",chunk,coop_threads(chunk),cof_list.p+U(off)*sizeof(V),cptr,no,L0,L1,ores.p,int(use_soa),out_pos.p,stage64,b.factor_stride,statuses.p,fac.p,int(fac32),ecm64->powers->p,ecm64->npowers,ecm64->primes2->p,ecm64->nprimes2);
-     ++cof_chunks;
-     off+=chunk;
-     if(off<m_side)driver().synchronize_stream();
-    }
+   if(need_sync)driver().synchronize_stream();
+   current_kernel_stage()="resieve";
+   for(int side=0;side<2;side++){
+    auto& c=csr[side];if(!c.hits)continue;
+    auto& f=filtered[side];
+    if(f.hits>SIZE_MAX/sizeof(V))throw std::runtime_error("filtered CSR size overflow");
+    if(f.hits){f.primes=std::make_unique<Dev<V>>(static_cast<size_t>(f.hits));K(hit_compact,nc,nc,m.p,o2.p,c.o(),int(c.wide),c.primes->p,f.o(),int(c.wide),f.primes->p);}
+    c=std::move(f);
    }
+   m.release();o2.release();
+   current_kernel_stage()="cofactor";
   }
-  if(!bounded_cof)K(cof_finish,U(no)*2,V(no*2),statuses.p);
- }
- cof_list.release();cof_count.release();cof_chunk_count.release();
- if(use_wide&&(!bounded_cof||run_gpu_cof)){
-  Dev<V> list(no),count(1),chunk_count(bounded_cof?1:0);
-  Dev<WideCarry> wide_carry(size_t(no)*2);wide_carry.zero();
-  V carry_skip_eligible=(std::min<V>(o.ecm_b1,100)==o.ecm_b1&&o.ecm_b2==0)?1u:0u;
-  // Cheap work on BOTH sides can expose an oversized prime before spending a
-  // full search on its partner. Unresolved cheap searches carry partial state
-  // into the full pass; only proved policy failures may reject a candidate,
-  // while finite-budget exhaustion falls back to the host.
-  for(V pass=0;pass<2;pass++){
-   Options stage=o;V partial=pass==0;
-   if(partial){stage.curves=std::min<V>(o.curves,2);stage.ecm_b1=std::min<V>(o.ecm_b1,100);stage.ecm_b2=0;stage.rho=std::min<V>(o.rho,2048);}
-   const EcmSchedule* sched=nullptr;
+  Dev<V> cof_list(no);
+  const auto& ecm64=ecm_schedule(o.ecm_b1,o.ecm_b2);
+  Options stage64=o;
+  if(bounded_cof&&policy.cof_brent_steps<stage64.rho)stage64.rho=V(policy.cof_brent_steps);
+  const V max_jobs_64=bounded_cof?V(std::min<U>(policy.cof_max_jobs,U(UINT32_MAX))):0u;
+  auto launch_cof64_chain=[&](CUdeviceptr keep_p,CUdeviceptr stats_p){
+   K(cof_quick,U(no)*2,no,L0,L1,ores.p,o,b.factor_stride,statuses.p,fac.p,int(fac32),int(use_soa));
+   if(use_wide)K(cof_wide_quick,U(no)*2,no,L0,L1,ores.p,statuses.p,int(use_soa));
    for(V side=0;side<2;side++){
     if(bounded_cof&&!cof_allow_chunk())break;
-    count.zero();K(cof_wide_select,no,no,side,statuses.p,list.p,count.p);V nwide=count.get(0);driver().count(partial?(side?"wide_cheap1":"wide_cheap0"):(side?"wide_pending1":"wide_pending0"),nwide);
-    if(nwide){
-     if(!sched)sched=&ecm_schedule(stage.ecm_b1,stage.ecm_b2);
-     // Keep the cheap screening walks unchanged; narrowing them makes more
-     // hopeless candidates reach the expensive pass. Pack only the full search.
-     V width=o.k<=4&&!partial?(nwide>=1024?4:nwide>=128?8:32):32,jobs=32/width;
-     Dev<V> ordered(width<32?nwide:0);CUdeviceptr work=list.p;
-     if(width<32){Dev<V> hist(129),offsets(129);hist.zero();K(cof_wide_hist,nwide,nwide,no,L0,L1,ores.p,int(use_soa),list.p,hist.p);scan<V>(hist.p,offsets.p,129);K(cof_wide_order,nwide,nwide,no,L0,L1,ores.p,int(use_soa),list.p,offsets.p,ordered.p);work=ordered.p;}
-     const char* kernel=width==4?"cof_wide_split4":width==8?"cof_wide_split8":"cof_wide_split";
-     if(!bounded_cof){
-      driver().launch(kernel,(nwide+jobs-1)/jobs,32,work,count.p,no,L0,L1,ores.p,int(use_soa),out_pos.p,stage,b.factor_stride,statuses.p,fac.p,int(fac32),sched->powers->p,sched->npowers,sched->primes2->p,sched->nprimes2,partial,wide_carry.p,carry_skip_eligible);
-     }else if(partial){
-      for(V off=0;off<nwide;){
-       if(!cof_allow_chunk()){driver().count("wide_cof_budget_cpu_handoff",nwide-off);break;}
-       V chunk=V(policy.cof_chunk_size(nwide-off,true));
-       CUdeviceptr cptr=count.p;
-       if(off!=0||chunk!=nwide){chunk_count.upload(&chunk);cptr=chunk_count.p;}
-       driver().launch(kernel,(chunk+jobs-1)/jobs,32,work+U(off)*sizeof(V),cptr,no,L0,L1,ores.p,int(use_soa),out_pos.p,stage,b.factor_stride,statuses.p,fac.p,int(fac32),sched->powers->p,sched->npowers,sched->primes2->p,sched->nprimes2,partial,wide_carry.p,carry_skip_eligible);
-       ++cof_chunks;
-       off+=chunk;
-       if(off<nwide)driver().synchronize_stream();
-      }
-     }else{
-      const char* sliced_kernel=width==4?"cof_wide_split4_sliced":width==8?"cof_wide_split8_sliced":"cof_wide_split_sliced";
-      V curve_slice=V(policy.wide_curves_per_slice(stage.curves));
-      U brent_slice=policy.wide_brent_steps_per_slice(stage.rho);
-      Dev<V> still_pending(1);
-      for(V off=0;off<nwide;){
-       if(!cof_allow_chunk()){driver().count("wide_cof_budget_cpu_handoff",nwide-off);break;}
-       V chunk=V(policy.cof_chunk_size(nwide-off,true));
-       CUdeviceptr cptr=count.p;
-       if(off!=0||chunk!=nwide){chunk_count.upload(&chunk);cptr=chunk_count.p;}
-       Dev<Brent128Lane> brent_ckpt(size_t(chunk)*width);
-       while(true){
-        if(!cof_allow_chunk()){driver().count("wide_cof_budget_cpu_handoff",nwide-off);break;}
-        still_pending.zero();
-        driver().launch(sliced_kernel,(chunk+jobs-1)/jobs,32,work+U(off)*sizeof(V),cptr,no,L0,L1,ores.p,int(use_soa),out_pos.p,stage,b.factor_stride,statuses.p,fac.p,int(fac32),sched->powers->p,sched->npowers,sched->primes2->p,sched->nprimes2,partial,wide_carry.p,carry_skip_eligible,curve_slice,brent_slice,brent_ckpt.p,still_pending.p);
-        ++cof_chunks;
-        V rem_pending=still_pending.get(0);
-        if(!rem_pending)break;
-       }
-       off+=chunk;
-      }
+    CUdeviceptr cnt_p=ctrl_ptr(side?20u:16u),cur_p=ctrl_ptr(side?21u:17u);
+    K(cof_select_side,no,no,side,statuses.p,cof_list.p,cnt_p);
+    V est_m=side==0?std::max<V>(1u,no/4):std::max<V>(1u,no/16);
+    V threads=coop_threads(est_m);
+    V cap_jobs=max_jobs_64?std::min<V>(no,max_jobs_64):no;
+    V blk_per_sm=std::max<V>(1u,std::min<V>(V(driver().max_threads_per_sm),1024u)/threads);
+    V max_grid=std::max<V>(1u,V(driver().sm_count)*blk_per_sm);
+    V gblocks=std::min<V>(cap_jobs,max_grid);
+    driver().launch("cof_coop_dev",gblocks,threads,cof_list.p,cnt_p,max_jobs_64,cur_p,no,L0,L1,ores.p,int(use_soa),out_pos.p,stage64,b.factor_stride,statuses.p,fac.p,int(fac32),ecm64.powers->p,ecm64.npowers,ecm64.primes2->p,ecm64.nprimes2);
+    ++cof_chunks;
+    if(bounded_cof&&max_jobs_64&&no>max_jobs_64){
+     V m_side=0;dtoh(&m_side,cnt_p,sizeof(V));
+     CUdeviceptr chunk_cnt_p=ctrl_ptr(52);
+     for(V off=max_jobs_64;off<m_side;){
+      if(!cof_allow_chunk())break;
+      V chunk=V(policy.cof_chunk_size(m_side-off,false));
+      CK(cuMemcpyHtoDAsync_v2(chunk_cnt_p,&chunk,sizeof(V),current_stream()));driver().mark_stream_dirty();
+      driver().launch("cof_coop",chunk,coop_threads(chunk),cof_list.p+U(off)*sizeof(V),chunk_cnt_p,no,L0,L1,ores.p,int(use_soa),out_pos.p,stage64,b.factor_stride,statuses.p,fac.p,int(fac32),ecm64.powers->p,ecm64.npowers,ecm64.primes2->p,ecm64.nprimes2);
+      ++cof_chunks;
+      off+=chunk;
+      if(off<m_side)driver().synchronize_stream();
      }
     }
-    K(cof_wide_skip,U(no)*2,V(no*2),statuses.p);
+   }
+   if(!bounded_cof)K(cof_finish,U(no)*2,V(no*2),statuses.p);
+   if(keep_p)K(cof_keep,no,no,statuses.p,keep_p,stats_p);
+  };
+  if(use_cuda_graph){
+   // Pre-allocate keep before capture; capture pure kernel sequence on this stream.
+   Dev<V> g_keep(no+1),koff(no+1);g_keep.zero();
+   CUdeviceptr stats_p=ctrl_ptr(40);
+   Handle graph=nullptr,exec=nullptr;
+   auto& drv=driver();
+   drv.check(drv.cuStreamBeginCapture_v2(current_stream(),2/*CU_STREAM_CAPTURE_MODE_THREAD_LOCAL*/),"cuStreamBeginCapture_v2");
+   try{
+    launch_cof64_chain(g_keep.p,stats_p);
+    drv.check(drv.cuStreamEndCapture(current_stream(),&graph),"cuStreamEndCapture");
+   }catch(...){
+    Handle abandoned=nullptr;drv.cuStreamEndCapture(current_stream(),&abandoned);if(abandoned)drv.cuGraphDestroy(abandoned);throw;
+   }
+   try{
+    drv.check(drv.cuGraphInstantiateWithFlags(&exec,graph,0),"cuGraphInstantiateWithFlags");
+    drv.check(drv.cuGraphLaunch(exec,current_stream()),"cuGraphLaunch");
+    drv.mark_stream_dirty();
+   }catch(...){
+    if(exec)drv.cuGraphExecDestroy(exec);if(graph)drv.cuGraphDestroy(graph);throw;
+   }
+   drv.cuGraphExecDestroy(exec);drv.cuGraphDestroy(graph);
+   cof_list.release();
+   // Finish certificate stage directly from g_keep.
+   current_kernel_stage()="certificate";
+   b.filtered_candidates=no;
+   cs_stats.compacted_tiles.fetch_add(1,std::memory_order_relaxed);
+   scan<V>(g_keep.p,koff.p,no+1);
+   std::array<std::unique_ptr<Dev<U>>,2> hit_dst;
+   std::array<U,2> hit_count{0,0};
+   for(int side=0;side<2;side++){
+    auto& c=csr[side];if(!c.hits)continue;
+    Dev<U> sizes(no+1);hit_dst[side]=std::make_unique<Dev<U>>(no+1);sizes.zero();
+    K(hit_sizes_idx,no,no,g_keep.p,koff.p,out_orig.p,c.o(),int(c.wide),sizes.p,1);
+    scan<U>(sizes.p,hit_dst[side]->p,no+1);
+   }
+   V nk=0;err=0;U st[5]={};
+   dtoh_async(&nk,koff.p+U(no)*sizeof(V),sizeof(V));
+   dtoh_async(st,stats_p,sizeof(st));
+   dtoh_async(&err,error_p,sizeof(V));
+   for(int side=0;side<2;side++)if(hit_dst[side])dtoh_async(&hit_count[side],hit_dst[side]->p+U(no)*sizeof(U),sizeof(U));
+   driver().synchronize_stream();
+   if(err)throw std::logic_error("GPU residual width overflow");
+   b.gpu_cofactor_sides=st[0];b.gpu_rejected_sides=st[1];
+   cs_stats.kept.fetch_add(nk,std::memory_order_relaxed);
+   if(!nk){b.hit_offsets[0].assign(1,0);b.hit_offsets[1].assign(1,0);return b;}
+   for(int side=0;side<2;side++){b.hit_offsets[side].assign(size_t(nk)+1,0);if(hit_count[side]>SIZE_MAX/sizeof(V))throw std::runtime_error("certificate size overflow");}
+   std::array<std::unique_ptr<Dev<V>>,2> hit_packed;
+   for(int side=0;side<2;side++){
+    auto& c=csr[side];
+    if(hit_count[side]){hit_packed[side]=std::make_unique<Dev<V>>(static_cast<size_t>(hit_count[side]));K(hit_compact_idx,no,no,g_keep.p,koff.p,out_orig.p,c.o(),int(c.wide),c.primes->p,hit_dst[side]->p,1,hit_packed[side]->p);b.hit_primes[side].resize(static_cast<size_t>(hit_count[side]));}
+    c=Csr{};
+   }
+   Dev<V> cpos(nk),cres(size_t(nk)*R),cstat(size_t(nk)*2),cfac(size_t(nk)*2*b.factor_stride*(fac32?1:2));
+   K(cof_compact,no,no,R,b.factor_stride,int(fac32),int(use_soa),g_keep.p,koff.p,out_pos.p,ores.p,statuses.p,fac.p,cpos.p,cres.p,cstat.p,cfac.p);
+   out_pos.release();ores.release();statuses.release();fac.release();g_keep.release();koff.release();out_orig.release();
+   std::vector<V> pos(nk);b.residuals.resize(size_t(nk)*R);b.factor_status.resize(size_t(nk)*2);
+   if(b.factor_stride){if(fac32)b.factors32.resize(size_t(nk)*2*b.factor_stride);else b.factors.resize(size_t(nk)*2*b.factor_stride);}
+   size_t d2h_total=pos.size()*sizeof(V)+b.residuals.size()*sizeof(V)+b.factor_status.size()*sizeof(V);
+   if(b.factor_stride)d2h_total+=fac32?b.factors32.size()*sizeof(V):b.factors.size()*sizeof(U);
+   for(int side=0;side<2;side++)if(hit_count[side])d2h_total+=b.hit_offsets[side].size()*sizeof(U)+size_t(hit_count[side])*sizeof(V);
+   dtoh_reserve(d2h_total);
+   for(int side=0;side<2;side++)if(hit_count[side]){dtoh_async(b.hit_offsets[side].data(),hit_dst[side]->p,b.hit_offsets[side].size()*sizeof(U));dtoh_async(b.hit_primes[side].data(),hit_packed[side]->p,size_t(hit_count[side])*sizeof(V));}
+   dtoh_async(pos.data(),cpos.p,pos.size()*sizeof(V));dtoh_async(b.residuals.data(),cres.p,b.residuals.size()*sizeof(V));dtoh_async(b.factor_status.data(),cstat.p,b.factor_status.size()*sizeof(V));
+   if(b.factor_stride){if(fac32)dtoh_async(b.factors32.data(),cfac.p,b.factors32.size()*sizeof(V));else dtoh_async(b.factors.data(),cfac.p,b.factors.size()*sizeof(U));}
+   driver().synchronize_stream();
+   b.candidates.resize(nk);for(V i=0;i<nk;i++)b.candidates[i]=point(t,pos[i]);
+   return b;
+  }
+  launch_cof64_chain(CUdeviceptr(0),CUdeviceptr(0));
+  cof_list.release();
+ }else{
+  Dev<V> cof_list(staged_cof?no:0),cof_count(staged_cof?1:0),cof_chunk_count(staged_cof&&bounded_cof?1:0);
+  bool run_side0_select=false;
+  if(staged_cof){
+   K(cof_quick,U(no)*2,no,L0,L1,ores.p,o,b.factor_stride,statuses.p,fac.p,int(fac32),int(use_soa));
+   if(use_wide)K(cof_wide_quick,U(no)*2,no,L0,L1,ores.p,statuses.p,int(use_soa));
+   if(!bounded_cof||cof_allow_chunk()){
+    run_side0_select=true;
+    cof_count.zero();K(cof_select_side,no,no,V(0),statuses.p,cof_list.p,cof_count.p);
+   }
+  }
+  // Merge filtered CSR hit-count D2H with cof_select_side(0) D2H into one sync.
+  bool need_sync=false;
+  if(!defer_csr){
+   for(int side=0;side<2;side++){
+    if(!csr[side].hits)continue;
+    auto& f=filtered[side];
+    dtoh_async(&f.hits,f.o()+U(no)*(f.wide?8:4),f.wide?8:4);
+    need_sync=true;
+   }
+  }
+  V m0=0;
+  if(run_side0_select){dtoh_async(&m0,cof_count.p,sizeof(V));need_sync=true;}
+  if(need_sync)driver().synchronize_stream();
+  if(!defer_csr){
+   current_kernel_stage()="resieve";
+   for(int side=0;side<2;side++){
+    auto& c=csr[side];if(!c.hits)continue;
+    auto& f=filtered[side];
+    if(f.hits>SIZE_MAX/sizeof(V))throw std::runtime_error("filtered CSR size overflow");
+    driver().count("resieve_hits_before_filter",c.hits);driver().count("resieve_hits_after_filter",f.hits);
+    if(f.hits){f.primes=std::make_unique<Dev<V>>(static_cast<size_t>(f.hits));K(hit_compact,nc,nc,m.p,o2.p,c.o(),int(c.wide),c.primes->p,f.o(),int(c.wide),f.primes->p);}
+    c=std::move(f);
+   }
+   m.release();o2.release();
+   current_kernel_stage()="cofactor";
+  }
+  if(bounded_cof&&!run_gpu_cof){K(cof_quick,U(no)*2,no,L0,L1,ores.p,o,b.factor_stride,statuses.p,fac.p,int(fac32),int(use_soa));K(cof_pending_cpu,U(no)*2,V(no*2),statuses.p);}
+  else if(o.audit){const auto& ecm64=ecm_schedule(o.ecm_b1,o.ecm_b2);K(wide_cofactor,U(no)*2,no,L0,L1,ores.p,int(use_soa),out_pos.p,o,b.factor_stride,statuses.p,fac.p,int(fac32),ecm64.powers->p,ecm64.npowers,ecm64.primes2->p,ecm64.nprimes2);if(use_wide)K(cof_wide_quick,U(no)*2,no,L0,L1,ores.p,statuses.p,int(use_soa));}
+  else{
+   const EcmSchedule* ecm64=nullptr;
+   for(V side=0;side<2;side++){
+    V m_side=0;
+    if(side==0){
+     if(!run_side0_select)break;
+     m_side=m0;
+    }else{
+     if(bounded_cof&&!cof_allow_chunk())break;
+     cof_count.zero();K(cof_select_side,no,no,side,statuses.p,cof_list.p,cof_count.p);
+     m_side=cof_count.get(0);
+    }
+    driver().count(side?"pending1":"pending0",m_side);
+    if(!m_side)continue;
+    if(!ecm64)ecm64=&ecm_schedule(o.ecm_b1,o.ecm_b2);
+    if(!bounded_cof){
+     driver().launch("cof_coop",m_side,coop_threads(m_side),cof_list.p,cof_count.p,no,L0,L1,ores.p,int(use_soa),out_pos.p,o,b.factor_stride,statuses.p,fac.p,int(fac32),ecm64->powers->p,ecm64->npowers,ecm64->primes2->p,ecm64->nprimes2);
+    }else{
+     Options stage64=o;
+     if(policy.cof_brent_steps<stage64.rho)stage64.rho=V(policy.cof_brent_steps);
+     for(V off=0;off<m_side;){
+      if(!cof_allow_chunk()){driver().count("cof_budget_cpu_handoff",m_side-off);break;}
+      V chunk=V(policy.cof_chunk_size(m_side-off,false));
+      CUdeviceptr cptr=cof_count.p;
+      if(off!=0||chunk!=m_side){cof_chunk_count.upload(&chunk);cptr=cof_chunk_count.p;}
+      driver().launch("cof_coop",chunk,coop_threads(chunk),cof_list.p+U(off)*sizeof(V),cptr,no,L0,L1,ores.p,int(use_soa),out_pos.p,stage64,b.factor_stride,statuses.p,fac.p,int(fac32),ecm64->powers->p,ecm64->npowers,ecm64->primes2->p,ecm64->nprimes2);
+      ++cof_chunks;
+      off+=chunk;
+      if(off<m_side)driver().synchronize_stream();
+     }
+    }
+   }
+   if(!bounded_cof)K(cof_finish,U(no)*2,V(no*2),statuses.p);
+  }
+ }
+ if(use_wide&&(!bounded_cof||run_gpu_cof)){
+  Dev<V> list(no);
+  Dev<WideCarry> wide_carry(size_t(no)*2);wide_carry.zero();
+  V carry_skip_eligible=(std::min<V>(o.ecm_b1,100)==o.ecm_b1&&o.ecm_b2==0)?1u:0u;
+  if(dev_control){
+   // Issue #25: device-controlled 128-bit cofactoring. Skips sides with L_s <= 2 statically,
+   // eliminates all 4 pre-syncs in throughput mode and 3 of 4 (1-side wide) in bounded mode.
+   const V wide_max_grid=std::max<V>(1u,V(driver().sm_count)*4u);
+   const V hist_grid=std::min<V>(V(grid(no)),256u);
+   Dev<V> ordered(o.k<=4&&no>=128?no:0),hist(o.k<=4&&no>=128?129:0),offsets(o.k<=4&&no>=128?129:0);
+   for(V pass=0;pass<2;pass++){
+    Options stage=o;V partial=pass==0;
+    if(partial){stage.curves=std::min<V>(o.curves,2);stage.ecm_b1=std::min<V>(o.ecm_b1,100);stage.ecm_b2=0;stage.rho=std::min<V>(o.rho,2048);}
+    const auto& sched=ecm_schedule(stage.ecm_b1,stage.ecm_b2);
+    for(V side=0;side<2;side++){
+     if(!side_has_wide[side])continue;
+     if(bounded_cof&&!cof_allow_chunk())break;
+     V slot=pass*2+side;
+     CUdeviceptr cnt_p=ctrl_ptr(24u+2u*slot),cur_p=ctrl_ptr(25u+2u*slot);
+     K(cof_wide_select,no,no,side,statuses.p,list.p,cnt_p);
+     if(partial){
+      V max_j=bounded_cof?V(std::min<U>(policy.wide_cof_max_jobs,U(UINT32_MAX))):0u;
+      V cap_j=max_j?std::min<V>(no,max_j):no;
+      V gb=std::min<V>(cap_j,wide_max_grid);
+      driver().launch("cof_wide_split",gb,32,list.p,cnt_p,V(1),UINT32_MAX,max_j,cur_p,no,L0,L1,ores.p,int(use_soa),out_pos.p,stage,b.factor_stride,statuses.p,fac.p,int(fac32),sched.powers->p,sched.npowers,sched.primes2->p,sched.nprimes2,partial,wide_carry.p,carry_skip_eligible);
+      ++cof_chunks;
+      if(bounded_cof&&max_j&&no>max_j){
+       V nwide=0;dtoh(&nwide,cnt_p,sizeof(V));
+       CUdeviceptr chunk_cnt_p=ctrl_ptr(52);
+       for(V off=max_j;off<nwide;){
+        if(!cof_allow_chunk())break;
+        V chunk=V(policy.cof_chunk_size(nwide-off,true));
+        CK(cuMemcpyHtoDAsync_v2(chunk_cnt_p,&chunk,sizeof(V),current_stream()));driver().mark_stream_dirty();
+        driver().launch("cof_wide_split",chunk,32,list.p+U(off)*sizeof(V),chunk_cnt_p,V(0),UINT32_MAX,V(0),CUdeviceptr(0),no,L0,L1,ores.p,int(use_soa),out_pos.p,stage,b.factor_stride,statuses.p,fac.p,int(fac32),sched.powers->p,sched.npowers,sched.primes2->p,sched.nprimes2,partial,wide_carry.p,carry_skip_eligible);
+        ++cof_chunks;
+        off+=chunk;
+        if(off<nwide)driver().synchronize_stream();
+       }
+      }
+     }else if(!bounded_cof){
+      if(o.k>4||no<128){
+       driver().launch("cof_wide_split",std::min<V>(no,wide_max_grid),32,list.p,cnt_p,V(1),UINT32_MAX,V(0),cur_p,no,L0,L1,ores.p,int(use_soa),out_pos.p,stage,b.factor_stride,statuses.p,fac.p,int(fac32),sched.powers->p,sched.npowers,sched.primes2->p,sched.nprimes2,partial,wide_carry.p,carry_skip_eligible);
+      }else{
+       hist.zero();
+       driver().launch("cof_wide_hist_dev",hist_grid,BLOCK,cnt_p,V(128),no,L0,L1,ores.p,int(use_soa),list.p,hist.p);
+       scan<V>(hist.p,offsets.p,129);
+       driver().launch("cof_wide_order_dev",hist_grid,BLOCK,cnt_p,V(128),no,L0,L1,ores.p,int(use_soa),list.p,offsets.p,ordered.p);
+       driver().launch("cof_wide_split",std::min<V>(V(127),wide_max_grid),32,list.p,cnt_p,V(1),V(128),V(0),cur_p,no,L0,L1,ores.p,int(use_soa),out_pos.p,stage,b.factor_stride,statuses.p,fac.p,int(fac32),sched.powers->p,sched.npowers,sched.primes2->p,sched.nprimes2,partial,wide_carry.p,carry_skip_eligible);
+       V hi8=no>=1024?1024u:UINT32_MAX;
+       driver().launch("cof_wide_split8",std::min<V>((std::min<V>(no,1023u)+3u)/4u,wide_max_grid),32,ordered.p,cnt_p,V(128),hi8,V(0),cur_p,no,L0,L1,ores.p,int(use_soa),out_pos.p,stage,b.factor_stride,statuses.p,fac.p,int(fac32),sched.powers->p,sched.npowers,sched.primes2->p,sched.nprimes2,partial,wide_carry.p,carry_skip_eligible);
+       if(no>=1024){
+        driver().launch("cof_wide_split4",std::min<V>((no+7u)/8u,wide_max_grid),32,ordered.p,cnt_p,V(1024),UINT32_MAX,V(0),cur_p,no,L0,L1,ores.p,int(use_soa),out_pos.p,stage,b.factor_stride,statuses.p,fac.p,int(fac32),sched.powers->p,sched.npowers,sched.primes2->p,sched.nprimes2,partial,wide_carry.p,carry_skip_eligible);
+       }
+      }
+     }else{
+      // Bounded full pass: launch chunk 0 slice 0 without pre-sync, then read {still_pending, nwide} in 1 D2H.
+      V chunk0=V(policy.cof_chunk_size(no,true));
+      V curve_slice=V(policy.wide_curves_per_slice(stage.curves));
+      U brent_slice=policy.wide_brent_steps_per_slice(stage.rho);
+      CUdeviceptr pend_p=ctrl_ptr(36),chunk_cnt_p=ctrl_ptr(52);
+      bool do_order=(o.k<=4&&no>=128);
+      if(do_order){
+       hist.zero();
+       driver().launch("cof_wide_hist_dev",hist_grid,BLOCK,cnt_p,V(128),no,L0,L1,ores.p,int(use_soa),list.p,hist.p);
+       scan<V>(hist.p,offsets.p,129);
+       driver().launch("cof_wide_order_dev",hist_grid,BLOCK,cnt_p,V(128),no,L0,L1,ores.p,int(use_soa),list.p,offsets.p,ordered.p);
+      }
+      Dev<Brent128Lane> brent_ckpt(size_t(chunk0)*32u);
+      auto launch_slice0=[&](){
+       if(!do_order){
+        driver().launch("cof_wide_split_sliced",std::min<V>(chunk0,wide_max_grid),32,list.p,cnt_p,V(1),UINT32_MAX,chunk0,cur_p,no,L0,L1,ores.p,int(use_soa),out_pos.p,stage,b.factor_stride,statuses.p,fac.p,int(fac32),sched.powers->p,sched.npowers,sched.primes2->p,sched.nprimes2,partial,wide_carry.p,carry_skip_eligible,curve_slice,brent_slice,brent_ckpt.p,pend_p);
+       }else{
+        driver().launch("cof_wide_split_sliced",std::min<V>(std::min<V>(chunk0,127u),wide_max_grid),32,list.p,cnt_p,V(1),V(128),chunk0,cur_p,no,L0,L1,ores.p,int(use_soa),out_pos.p,stage,b.factor_stride,statuses.p,fac.p,int(fac32),sched.powers->p,sched.npowers,sched.primes2->p,sched.nprimes2,partial,wide_carry.p,carry_skip_eligible,curve_slice,brent_slice,brent_ckpt.p,pend_p);
+        V hi8=no>=1024?1024u:UINT32_MAX;
+        driver().launch("cof_wide_split8_sliced",std::min<V>((chunk0+3u)/4u,wide_max_grid),32,ordered.p,cnt_p,V(128),hi8,chunk0,cur_p,no,L0,L1,ores.p,int(use_soa),out_pos.p,stage,b.factor_stride,statuses.p,fac.p,int(fac32),sched.powers->p,sched.npowers,sched.primes2->p,sched.nprimes2,partial,wide_carry.p,carry_skip_eligible,curve_slice,brent_slice,brent_ckpt.p,pend_p);
+        if(no>=1024){
+         driver().launch("cof_wide_split4_sliced",std::min<V>((chunk0+7u)/8u,wide_max_grid),32,ordered.p,cnt_p,V(1024),UINT32_MAX,chunk0,cur_p,no,L0,L1,ores.p,int(use_soa),out_pos.p,stage,b.factor_stride,statuses.p,fac.p,int(fac32),sched.powers->p,sched.npowers,sched.primes2->p,sched.nprimes2,partial,wide_carry.p,carry_skip_eligible,curve_slice,brent_slice,brent_ckpt.p,pend_p);
+        }
+       }
+      };
+      if(side==1&&side_has_wide[0]){CK(cuMemsetD8Async(pend_p,0,sizeof(V),current_stream()));driver().mark_stream_dirty();}
+      launch_slice0();
+      ++cof_chunks;
+      V rem_pending=0,nwide=0;
+      dtoh_async(&rem_pending,pend_p,sizeof(V));
+      dtoh_async(&nwide,cnt_p,sizeof(V));
+      driver().synchronize_stream();
+      if(nwide){
+       V width=o.k<=4?(nwide>=1024?4:nwide>=128?8:32):32,jobs=32/width;
+       CUdeviceptr work=width<32?ordered.p:list.p;
+       const char* sliced_kernel=width==4?"cof_wide_split4_sliced":width==8?"cof_wide_split8_sliced":"cof_wide_split_sliced";
+       V first_chunk=std::min<V>(nwide,chunk0);
+       if(rem_pending){
+        CUdeviceptr cptr=cnt_p;
+        if(first_chunk!=nwide){CK(cuMemcpyHtoDAsync_v2(chunk_cnt_p,&first_chunk,sizeof(V),current_stream()));driver().mark_stream_dirty();cptr=chunk_cnt_p;}
+        while(rem_pending){
+         if(!cof_allow_chunk())break;
+         CK(cuMemsetD8Async(pend_p,0,sizeof(V),current_stream()));driver().mark_stream_dirty();
+         driver().launch(sliced_kernel,(first_chunk+jobs-1)/jobs,32,work,cptr,V(0),UINT32_MAX,V(0),CUdeviceptr(0),no,L0,L1,ores.p,int(use_soa),out_pos.p,stage,b.factor_stride,statuses.p,fac.p,int(fac32),sched.powers->p,sched.npowers,sched.primes2->p,sched.nprimes2,partial,wide_carry.p,carry_skip_eligible,curve_slice,brent_slice,brent_ckpt.p,pend_p);
+         ++cof_chunks;
+         dtoh(&rem_pending,pend_p,sizeof(V));
+        }
+       }
+       for(V off=first_chunk;off<nwide;){
+        if(!cof_allow_chunk())break;
+        V chunk=V(policy.cof_chunk_size(nwide-off,true));
+        CK(cuMemcpyHtoDAsync_v2(chunk_cnt_p,&chunk,sizeof(V),current_stream()));driver().mark_stream_dirty();
+        while(true){
+         if(!cof_allow_chunk())break;
+         CK(cuMemsetD8Async(pend_p,0,sizeof(V),current_stream()));driver().mark_stream_dirty();
+         driver().launch(sliced_kernel,(chunk+jobs-1)/jobs,32,work+U(off)*sizeof(V),chunk_cnt_p,V(0),UINT32_MAX,V(0),CUdeviceptr(0),no,L0,L1,ores.p,int(use_soa),out_pos.p,stage,b.factor_stride,statuses.p,fac.p,int(fac32),sched.powers->p,sched.npowers,sched.primes2->p,sched.nprimes2,partial,wide_carry.p,carry_skip_eligible,curve_slice,brent_slice,brent_ckpt.p,pend_p);
+         ++cof_chunks;
+         dtoh(&rem_pending,pend_p,sizeof(V));
+         if(!rem_pending)break;
+        }
+        off+=chunk;
+       }
+      }
+     }
+     K(cof_wide_skip,U(no)*2,V(no*2),statuses.p);
+    }
+   }
+  }else{
+   Dev<V> count(1),chunk_count(bounded_cof?1:0);
+   for(V pass=0;pass<2;pass++){
+    Options stage=o;V partial=pass==0;
+    if(partial){stage.curves=std::min<V>(o.curves,2);stage.ecm_b1=std::min<V>(o.ecm_b1,100);stage.ecm_b2=0;stage.rho=std::min<V>(o.rho,2048);}
+    const EcmSchedule* sched=nullptr;
+    for(V side=0;side<2;side++){
+     if(!side_has_wide[side])continue;
+     if(bounded_cof&&!cof_allow_chunk())break;
+     count.zero();K(cof_wide_select,no,no,side,statuses.p,list.p,count.p);V nwide=count.get(0);driver().count(partial?(side?"wide_cheap1":"wide_cheap0"):(side?"wide_pending1":"wide_pending0"),nwide);
+     if(nwide){
+      if(!sched)sched=&ecm_schedule(stage.ecm_b1,stage.ecm_b2);
+      V width=o.k<=4&&!partial?(nwide>=1024?4:nwide>=128?8:32):32,jobs=32/width;
+      Dev<V> ordered(width<32?nwide:0);CUdeviceptr work=list.p;
+      if(width<32){Dev<V> hist(129),offsets(129);hist.zero();K(cof_wide_hist,nwide,nwide,no,L0,L1,ores.p,int(use_soa),list.p,hist.p);scan<V>(hist.p,offsets.p,129);K(cof_wide_order,nwide,nwide,no,L0,L1,ores.p,int(use_soa),list.p,offsets.p,ordered.p);work=ordered.p;}
+      const char* kernel=width==4?"cof_wide_split4":width==8?"cof_wide_split8":"cof_wide_split";
+      if(!bounded_cof){
+       driver().launch(kernel,(nwide+jobs-1)/jobs,32,work,count.p,V(0),UINT32_MAX,V(0),CUdeviceptr(0),no,L0,L1,ores.p,int(use_soa),out_pos.p,stage,b.factor_stride,statuses.p,fac.p,int(fac32),sched->powers->p,sched->npowers,sched->primes2->p,sched->nprimes2,partial,wide_carry.p,carry_skip_eligible);
+      }else if(partial){
+       for(V off=0;off<nwide;){
+        if(!cof_allow_chunk()){driver().count("wide_cof_budget_cpu_handoff",nwide-off);break;}
+        V chunk=V(policy.cof_chunk_size(nwide-off,true));
+        CUdeviceptr cptr=count.p;
+        if(off!=0||chunk!=nwide){chunk_count.upload(&chunk);cptr=chunk_count.p;}
+        driver().launch(kernel,(chunk+jobs-1)/jobs,32,work+U(off)*sizeof(V),cptr,V(0),UINT32_MAX,V(0),CUdeviceptr(0),no,L0,L1,ores.p,int(use_soa),out_pos.p,stage,b.factor_stride,statuses.p,fac.p,int(fac32),sched->powers->p,sched->npowers,sched->primes2->p,sched->nprimes2,partial,wide_carry.p,carry_skip_eligible);
+        ++cof_chunks;
+        off+=chunk;
+        if(off<nwide)driver().synchronize_stream();
+       }
+      }else{
+       const char* sliced_kernel=width==4?"cof_wide_split4_sliced":width==8?"cof_wide_split8_sliced":"cof_wide_split_sliced";
+       V curve_slice=V(policy.wide_curves_per_slice(stage.curves));
+       U brent_slice=policy.wide_brent_steps_per_slice(stage.rho);
+       Dev<V> still_pending(1);
+       for(V off=0;off<nwide;){
+        if(!cof_allow_chunk()){driver().count("wide_cof_budget_cpu_handoff",nwide-off);break;}
+        V chunk=V(policy.cof_chunk_size(nwide-off,true));
+        CUdeviceptr cptr=count.p;
+        if(off!=0||chunk!=nwide){chunk_count.upload(&chunk);cptr=chunk_count.p;}
+        Dev<Brent128Lane> brent_ckpt(size_t(chunk)*width);
+        while(true){
+         if(!cof_allow_chunk()){driver().count("wide_cof_budget_cpu_handoff",nwide-off);break;}
+         still_pending.zero();
+         driver().launch(sliced_kernel,(chunk+jobs-1)/jobs,32,work+U(off)*sizeof(V),cptr,V(0),UINT32_MAX,V(0),CUdeviceptr(0),no,L0,L1,ores.p,int(use_soa),out_pos.p,stage,b.factor_stride,statuses.p,fac.p,int(fac32),sched->powers->p,sched->npowers,sched->primes2->p,sched->nprimes2,partial,wide_carry.p,carry_skip_eligible,curve_slice,brent_slice,brent_ckpt.p,still_pending.p);
+         ++cof_chunks;
+         V rem_pending=still_pending.get(0);
+         if(!rem_pending)break;
+        }
+        off+=chunk;
+       }
+      }
+     }
+     K(cof_wide_skip,U(no)*2,V(no*2),statuses.p);
+    }
    }
   }
   if(bounded_cof)K(cof_pending_cpu,U(no)*2,V(no*2),statuses.p);
@@ -1281,7 +1663,8 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
   for(int side=0;side<2;side++){
    b.hit_offsets[side].assign(size_t(no)+1,0);auto& c=csr[side];if(!c.hits)continue;
    Dev<U> sizes(no+1);hit_dst[side]=std::make_unique<Dev<U>>(no+1);sizes.zero();
-   K(hit_sizes,no,no,keep.p,CUdeviceptr(0),c.o(),int(c.wide),sizes.p,1);
+   if(defer_csr)K(hit_sizes_idx,no,no,keep.p,CUdeviceptr(0),out_orig.p,c.o(),int(c.wide),sizes.p,1);
+   else K(hit_sizes,no,no,keep.p,CUdeviceptr(0),c.o(),int(c.wide),sizes.p,1);
    scan<U>(sizes.p,hit_dst[side]->p,no+1);
   }
   bool need_hit_sync=false;
@@ -1297,7 +1680,8 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
    auto& c=csr[side];
    if(hit_count[side]){
     hit_packed[side]=std::make_unique<Dev<V>>(static_cast<size_t>(hit_count[side]));
-    K(hit_compact,no,no,keep.p,CUdeviceptr(0),c.o(),int(c.wide),c.primes->p,hit_dst[side]->p,1,hit_packed[side]->p);
+    if(defer_csr)K(hit_compact_idx,no,no,keep.p,CUdeviceptr(0),out_orig.p,c.o(),int(c.wide),c.primes->p,hit_dst[side]->p,1,hit_packed[side]->p);
+    else K(hit_compact,no,no,keep.p,CUdeviceptr(0),c.o(),int(c.wide),c.primes->p,hit_dst[side]->p,1,hit_packed[side]->p);
     b.hit_primes[side].resize(static_cast<size_t>(hit_count[side]));
    }
    c=Csr{};
@@ -1324,7 +1708,7 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
    if(fac32)dtoh_async(b.factors32.data(),fac.p,b.factors32.size()*sizeof(V));
    else dtoh_async(b.factors.data(),fac.p,b.factors.size()*sizeof(U));
   }
-  dtoh_async(&err,error.p,sizeof(V));driver().synchronize_stream();
+  dtoh_async(&err,error_p,sizeof(V));driver().synchronize_stream();
   if(err)throw std::logic_error("GPU residual width overflow");
   b.candidates.resize(no);for(V i=0;i<no;i++)b.candidates[i]=point(t,pos[i]);
   U gs=0,gr=0,ok=0,ok0=0,ok1=0;
@@ -1334,8 +1718,9 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
   return b;
  }
  cs_stats.compacted_tiles.fetch_add(1,std::memory_order_relaxed);
- Dev<V> keep(no+1),koff(no+1);Dev<U> stats(5);keep.zero();stats.zero();
- K(cof_keep,no,no,statuses.p,keep.p,stats.p);scan<V>(keep.p,koff.p,no+1);
+ Dev<V> keep(no+1),koff(no+1);keep.zero();
+ CUdeviceptr stats_p=ctrl_ptr(40);
+ K(cof_keep,no,no,statuses.p,keep.p,stats_p);scan<V>(keep.p,koff.p,no+1);
  // Merge cof_keep and hit_sizes into one sync (Issue #3 / PERF-03): sizes[nk..no]
  // remain zero, so hit_dst[side][0..nk] are the exact nk+1 offsets and hit_dst[side][no]
  // equals hit_count[side].
@@ -1344,13 +1729,14 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
  for(int side=0;side<2;side++){
   auto& c=csr[side];if(!c.hits)continue;
   Dev<U> sizes(no+1);hit_dst[side]=std::make_unique<Dev<U>>(no+1);sizes.zero();
-  K(hit_sizes,no,no,keep.p,koff.p,c.o(),int(c.wide),sizes.p,1);
+  if(defer_csr)K(hit_sizes_idx,no,no,keep.p,koff.p,out_orig.p,c.o(),int(c.wide),sizes.p,1);
+  else K(hit_sizes,no,no,keep.p,koff.p,c.o(),int(c.wide),sizes.p,1);
   scan<U>(sizes.p,hit_dst[side]->p,no+1);
  }
  V nk=0;err=0;U st[5]={};
  dtoh_async(&nk,koff.p+U(no)*sizeof(V),sizeof(V));
- dtoh_async(st,stats.p,sizeof(st));
- dtoh_async(&err,error.p,sizeof(V));
+ dtoh_async(st,stats_p,sizeof(st));
+ dtoh_async(&err,error_p,sizeof(V));
  for(int side=0;side<2;side++){
   if(hit_dst[side])dtoh_async(&hit_count[side],hit_dst[side]->p+U(no)*sizeof(U),sizeof(U));
  }
@@ -1369,7 +1755,8 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
   auto& c=csr[side];
   if(hit_count[side]){
    hit_packed[side]=std::make_unique<Dev<V>>(static_cast<size_t>(hit_count[side]));
-   K(hit_compact,no,no,keep.p,koff.p,c.o(),int(c.wide),c.primes->p,hit_dst[side]->p,1,hit_packed[side]->p);
+   if(defer_csr)K(hit_compact_idx,no,no,keep.p,koff.p,out_orig.p,c.o(),int(c.wide),c.primes->p,hit_dst[side]->p,1,hit_packed[side]->p);
+   else K(hit_compact,no,no,keep.p,koff.p,c.o(),int(c.wide),c.primes->p,hit_dst[side]->p,1,hit_packed[side]->p);
    b.hit_primes[side].resize(static_cast<size_t>(hit_count[side]));
   }
   c=Csr{};
@@ -1379,7 +1766,7 @@ static WideBatch gpu_wide_chunk(Tile t,const std::array<const std::vector<FBRoot
  Dev<V> cpos(nk),cres(size_t(nk)*R),cstat(size_t(nk)*2),cfac(size_t(nk)*2*b.factor_stride*(fac32?1:2));
  const U post_bytes=(U(cpos.n)+U(cres.n)+U(cstat.n)+U(cfac.n))*sizeof(V);
  K(cof_compact,no,no,R,b.factor_stride,int(fac32),int(use_soa),keep.p,koff.p,out_pos.p,ores.p,statuses.p,fac.p,cpos.p,cres.p,cstat.p,cfac.p);
- out_pos.release();ores.release();statuses.release();fac.release();keep.release();koff.release();
+ out_pos.release();ores.release();statuses.release();fac.release();keep.release();koff.release();out_orig.release();
  U overlap_ns=U(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-overlap_start).count());
  CompactionStats::peak(cs_stats.pre_peak,pre_bytes);
  CompactionStats::peak(cs_stats.post_peak,post_bytes);

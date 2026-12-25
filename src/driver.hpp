@@ -90,10 +90,18 @@ struct Driver {
  OPT_API(cuMemPoolSetAttribute,(Handle,int,void*));
  OPT_API(cuMemPoolGetAttribute,(Handle,int,void*));
  OPT_API(cuMemPoolTrimTo,(Handle,size_t));
+ OPT_API(cuStreamBeginCapture_v2,(Handle,int));
+ OPT_API(cuStreamEndCapture,(Handle,Handle*));
+ OPT_API(cuGraphInstantiateWithFlags,(Handle*,Handle,unsigned long long));
+ OPT_API(cuGraphExecUpdate_v2,(Handle,Handle,void*));
+ OPT_API(cuGraphLaunch,(Handle,Handle));
+ OPT_API(cuGraphExecDestroy,(Handle));
+ OPT_API(cuGraphDestroy,(Handle));
 #undef OPT_API
  void check(int r,const char* n){if(r){const char* s=nullptr;cuGetErrorString(r,&s);throw CudaError(r,std::string(n)+": "+(s?s:std::to_string(r)));}}
  DispatchPolicy dispatch;std::atomic<bool> dispatch_failed{false};std::atomic<unsigned long long> dispatch_syncs{0};
- int dev=0,mem_pools_supported=0,max_shared_bytes=48*1024,max_optin_shared_bytes=48*1024;Handle ctx=nullptr,module=nullptr;std::unordered_map<std::string,Handle> kernels;std::unordered_map<Handle,unsigned> func_shared_cap;
+ int dev=0,mem_pools_supported=0,max_shared_bytes=48*1024,max_optin_shared_bytes=48*1024,sm_count=0,max_threads_per_sm=0,cof_coop_max_threads=512;Handle ctx=nullptr,module=nullptr;std::unordered_map<std::string,Handle> kernels;std::unordered_map<Handle,unsigned> func_shared_cap;
+ bool has_cuda_graphs()const{return cuStreamBeginCapture_v2&&cuStreamEndCapture&&cuGraphInstantiateWithFlags&&cuGraphLaunch&&cuGraphExecDestroy&&cuGraphDestroy;}
  unsigned max_dynamic_shared_bytes()const{int m=cuFuncSetAttribute?std::max(max_shared_bytes,max_optin_shared_bytes):max_shared_bytes;return m>0?unsigned(m):0u;}
  void ensure_dynamic_shared(Handle f,unsigned shared,const char* name){
   if(shared<=unsigned(max_shared_bytes))return;
@@ -231,9 +239,46 @@ struct Driver {
  // Profiling also runs one tile at a time (the host pipeline checks profile).
  bool profile=std::getenv("GNFS_PROFILE")!=nullptr;std::unordered_map<std::string,std::pair<double,unsigned long long>> profile_time;std::unordered_map<std::string,unsigned long long> profile_count;void count(const std::string& k,unsigned long long v){if(profile){std::lock_guard<std::mutex> l(mutex);profile_count[k]+=v;}}void peak(const std::string& k,unsigned long long v){if(profile){std::lock_guard<std::mutex> l(mutex);auto& x=profile_count[k];if(v>x)x=v;}}
  std::mutex mutex; // guards the kernel-handle cache and the profile counters across tile threads
- Handle function(const char* name){std::lock_guard<std::mutex> l(mutex);auto i=kernels.find(name);if(i!=kernels.end())return i->second;Handle f=nullptr;check(cuModuleGetFunction(&f,module,name),name);kernels.emplace(name,f);return f;}
+ // Issue #25: lock-free per-thread kernel handle cache keyed by (module, name),
+ // eliminating global mutex contention and std::string allocation on every kernel launch.
+ struct ThreadFuncCache {
+  static constexpr size_t SLOTS=128;
+  struct Entry{const char* key=nullptr;Handle func=nullptr;};
+  Handle mod=nullptr;
+  Entry entries[SLOTS]={};
+  static size_t hash_str(const char* s){size_t h=14695981039346656037ULL;for(;*s;++s){h^=static_cast<unsigned char>(*s);h*=1099511628211ULL;}return h;}
+  Handle lookup(Handle m,const char* name){
+   if(mod!=m){mod=m;std::memset(entries,0,sizeof(entries));return nullptr;}
+   size_t idx=hash_str(name)&(SLOTS-1);
+   for(size_t p=0;p<SLOTS;++p){
+    auto& e=entries[(idx+p)&(SLOTS-1)];
+    if(!e.key)return nullptr;
+    if(e.key==name||std::strcmp(e.key,name)==0)return e.func;
+   }
+   return nullptr;
+  }
+  void insert(Handle m,const char* stable_key,Handle func){
+   if(mod!=m){mod=m;std::memset(entries,0,sizeof(entries));}
+   size_t idx=hash_str(stable_key)&(SLOTS-1);
+   for(size_t p=0;p<SLOTS;++p){
+    auto& e=entries[(idx+p)&(SLOTS-1)];
+    if(!e.key||e.key==stable_key||std::strcmp(e.key,stable_key)==0){e.key=stable_key;e.func=func;return;}
+   }
+  }
+ };
+ Handle function(const char* name){
+  thread_local ThreadFuncCache tc;
+  if(Handle cached=tc.lookup(module,name))return cached;
+  std::lock_guard<std::mutex> l(mutex);
+  auto i=kernels.find(name);
+  if(i!=kernels.end()){tc.insert(module,i->first.c_str(),i->second);return i->second;}
+  Handle f=nullptr;check(cuModuleGetFunction(&f,module,name),name);
+  auto ins=kernels.emplace(name,f).first;
+  tc.insert(module,ins->first.c_str(),f);
+  return f;
+ }
  template<class... A>void launch(const char* name,unsigned blocks,unsigned threads,A... args){launch_shared(name,blocks,threads,0u,args...);}
- template<class... A>void launch_shared(const char* name,unsigned blocks,unsigned threads,unsigned shared,A... args){if(!blocks)return;if(dispatch_failed)throw std::runtime_error("GPU dispatch stopped after time-budget or driver failure; restart from committed relation shards");Handle f=function(name);if(shared>unsigned(max_shared_bytes))ensure_dynamic_shared(f,shared,name);void* params[]={static_cast<void*>(&args)...};auto t0=std::chrono::steady_clock::now();if(profile)check(cuCtxSynchronize(),"profile sync");t0=std::chrono::steady_clock::now();auto timer=active_timer();auto ticket=timer?timer->begin(current_kernel_stage(),name):Timer::none;try{check(cuLaunchKernel(f,blocks,1,1,threads,1,1,shared,current_stream(),params,nullptr),name);mark_stream_dirty();if(timer)timer->end(ticket);}catch(...){if(dispatch.bounded)dispatch_failed=true;if(timer)timer->cancel(ticket);throw;}if(dispatch.bounded&&timer&&timer->pending_count()>=192){++dispatch_syncs;synchronize_stream();}if(profile){check(cuCtxSynchronize(),name);std::lock_guard<std::mutex> l(mutex);auto& p=profile_time[name];double seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-t0).count();p.first+=seconds;p.second++;if(dispatch.bounded&&seconds>1.0){dispatch_failed=true;throw std::runtime_error("GPU profiled dispatch exceeded time budget");}}}
+ template<class... A>void launch_shared(const char* name,unsigned blocks,unsigned threads,unsigned shared,A... args){if(!blocks)return;if(dispatch_failed)throw std::runtime_error("GPU dispatch stopped after time-budget or driver failure; restart from committed relation shards");Handle f=function(name);if(shared>unsigned(max_shared_bytes))ensure_dynamic_shared(f,shared,name);void* params[]={static_cast<void*>(&args)...};std::chrono::steady_clock::time_point t0;if(profile){check(cuCtxSynchronize(),"profile sync");t0=std::chrono::steady_clock::now();}auto timer=active_timer();auto ticket=timer?timer->begin(current_kernel_stage(),name):Timer::none;try{check(cuLaunchKernel(f,blocks,1,1,threads,1,1,shared,current_stream(),params,nullptr),name);mark_stream_dirty();if(timer)timer->end(ticket);}catch(...){if(dispatch.bounded)dispatch_failed=true;if(timer)timer->cancel(ticket);throw;}if(dispatch.bounded&&timer&&timer->pending_count()>=192){++dispatch_syncs;synchronize_stream();}if(profile){check(cuCtxSynchronize(),name);std::lock_guard<std::mutex> l(mutex);auto& p=profile_time[name];double seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-t0).count();p.first+=seconds;p.second++;if(dispatch.bounded&&seconds>1.0){dispatch_failed=true;throw std::runtime_error("GPU profiled dispatch exceeded time budget");}}}
  void report(){report_timing();if(!profile)return;for(auto& kv:profile_time)fprintf(stderr,"%sprofile kernel=%s seconds=%.4f launches=%llu\n",log_stamp().c_str(),kv.first.c_str(),kv.second.first,kv.second.second);for(auto& kv:profile_count)fprintf(stderr,"%sprofile count=%s total=%llu\n",log_stamp().c_str(),kv.first.c_str(),kv.second);}
 };
 }

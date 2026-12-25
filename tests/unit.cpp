@@ -234,6 +234,48 @@ int main(){
    W128 fd=wecm128(WMont128(W128(wa*wb)),wsig,p1b.data(),V(p1b.size()),p2b.data(),V(p2b.size()));
    assert(fd==W128(wa)||fd==W128(wb));
   }
+  // Issue #94 sentinel tests: fk_floor_div_fast, fk_jump_to exact parity with naive fk_next,
+  // and fk_is_short short-vector straggler classification.
+  {
+   for(I m:{I(262147),I(1000003),I(5999993),I(1073741789)}){
+    for(I q=-2000;q<=2000;q+=397){
+     for(I r:{I(0),I(1),m/2,m-1}){
+      I num=q*m+r;
+      assert(fk_floor_div_fast(num,m)==q);
+      assert(fk_floor_div(num,m)==q);
+     }
+    }
+   }
+   auto check_jump=[](I m,I R,V w,I lo,I j0,V y_lo){
+    Tile t{1,0,0,1,lo,j0,w,4096};
+    FK f=fk_reduce(m,R,I(w));
+    I rx=-t.lo,ry=-t.j0;
+    while(ry<I(y_lo))fk_next(f,I(w),rx,ry);
+    I jx=0,jy=0;
+    fk_jump_to(f,m,t,I(y_lo),jx,jy);
+    assert(jx==rx&&jy==ry);
+   };
+   const V ws[]={128,4096,8192,16384};
+   const I ms[]={262147,524287,1000003,3141593,5999993};
+   for(V w:ws){
+    for(I m:ms){
+     for(I R:{I(1),I(2),I(w-1),I(w+1),I(m/3),I(m/2+7),I(m-1),I(m-3)}){
+      for(I lo:{I(0),-I(w/2),-I(w)+1}){
+       for(I j0:{I(0),I(1),I(2049),I(6145)}){
+        for(V y_lo:{V(0),V(1),V(1024),V(3072)}){
+         check_jump(m,R,w,lo,j0,y_lo);
+        }
+       }
+      }
+     }
+    }
+   }
+   // Degenerate bases & short-vector predicate checks.
+   assert(fk_is_short(FK{0,1,1,1},8192,1024,48));
+   assert(fk_is_short(FK{-1,1,0,1},8192,1024,48));
+   assert(fk_is_short(FK{-3,2,4000,200},8192,1024,48));   // short (-3,2) -> >48 diagonal hits
+   assert(!fk_is_short(FK{-3000,150,5500,250},8192,1024,48)); // normal well-reduced basis
+  }
  }
  std::cout<<"unit tests OK\n";
 }

@@ -91,10 +91,10 @@ int main(){
   for(V j=1;j<pending;j++)assert(boost::multiprecision::msb(numbers[order[j-1]/2])<=boost::multiprecision::msb(numbers[order[j]/2]));
   d.check(d.cuMemcpyHtoD_v2(list,order.data(),order.size()*sizeof(V)),"sorted factor work");
   Options cheap=options;cheap.curves=0;cheap.rho=0;
-  d.launch(kernel,(pending+32/width-1)/(32/width),32,list,nlist,nc,L,L,res,int(0),cs,cheap,stride,st,fac,int(0),CUdeviceptr(0),V(0),CUdeviceptr(0),V(0),V(1),CUdeviceptr(0),V(0));
+  d.launch(kernel,(pending+32/width-1)/(32/width),32,list,nlist,V(0),UINT32_MAX,V(0),CUdeviceptr(0),nc,L,L,res,int(0),cs,cheap,stride,st,fac,int(0),CUdeviceptr(0),V(0),CUdeviceptr(0),V(0),V(1),CUdeviceptr(0),V(0));
   d.check(d.cuMemcpyDtoH_v2(status.data(),st,status.size()*sizeof(V)),"partial search status");
   for(V i=0;i<nc-2;i++)assert(status[2*i]==UINT32_MAX-3);
-  d.launch(kernel,(pending+32/width-1)/(32/width),32,list,nlist,nc,L,L,res,int(0),cs,options,stride,st,fac,int(0),schedule,V(powers.size()),CUdeviceptr(0),V(0),V(0),CUdeviceptr(0),V(0));
+  d.launch(kernel,(pending+32/width-1)/(32/width),32,list,nlist,V(0),UINT32_MAX,V(0),CUdeviceptr(0),nc,L,L,res,int(0),cs,options,stride,st,fac,int(0),schedule,V(powers.size()),CUdeviceptr(0),V(0),V(0),CUdeviceptr(0),V(0));
   d.check(d.cuCtxSynchronize(),"GPU full128 factoring");
   std::vector<U> factors(U(nc)*2*stride);d.check(d.cuMemcpyDtoH_v2(status.data(),st,status.size()*sizeof(V)),"factor status");
   d.check(d.cuMemcpyDtoH_v2(factors.data(),fac,factors.size()*sizeof(U)),"prime certificates");
@@ -223,14 +223,14 @@ int main(){
     d.check(d.cuMemsetD8_v2(d_carry,0,2*sizeof(WideCarry)),"zero carry");
     d.check(d.cuMemsetD8_v2(d_wfac,0,2*Wstride*sizeof(U)),"zero wfac");
     Options ch;ch.lp=U(1)<<60;ch.k=4;ch.curves=0;ch.rho=256;
-    d.launch("cof_wide_split",1,32,d_wlist,d_wcnt,V(1),WL,WL,d_wres,int(0),d_wpos,ch,Wstride,d_wst,d_wfac,int(0),CUdeviceptr(0),V(0),CUdeviceptr(0),V(0),V(1),d_carry,V(0));
+    d.launch("cof_wide_split",1,32,d_wlist,d_wcnt,V(0),UINT32_MAX,V(0),CUdeviceptr(0),V(1),WL,WL,d_wres,int(0),d_wpos,ch,Wstride,d_wst,d_wfac,int(0),CUdeviceptr(0),V(0),CUdeviceptr(0),V(0),V(1),d_carry,V(0));
     V st0=0;WideCarry wc{};
     d.check(d.cuMemcpyDtoH_v2(&st0,d_wst,sizeof(V)),"read cheap status");
     d.check(d.cuMemcpyDtoH_v2(&wc,d_carry,sizeof(WideCarry)),"read WideCarry");
     assert(st0==UINT32_MAX-3);
     assert(wc.nf==1&&wc.output[0]==p1&&wc.top==1&&wc.stack[0]==word(Big(p2)*p3));
     Options fl;fl.lp=U(1)<<60;fl.k=4;fl.curves=8;fl.ecm_b1=2000;fl.rho=1<<20;
-    d.launch(kernel,1,32,d_wlist,d_wcnt,V(1),WL,WL,d_wres,int(0),d_wpos,fl,Wstride,d_wst,d_wfac,int(0),schedule,V(powers.size()),CUdeviceptr(0),V(0),V(0),d_carry,V(0));
+    d.launch(kernel,1,32,d_wlist,d_wcnt,V(0),UINT32_MAX,V(0),CUdeviceptr(0),V(1),WL,WL,d_wres,int(0),d_wpos,fl,Wstride,d_wst,d_wfac,int(0),schedule,V(powers.size()),CUdeviceptr(0),V(0),V(0),d_carry,V(0));
     std::vector<U> gotf(Wstride,0);
     d.check(d.cuMemcpyDtoH_v2(&st0,d_wst,sizeof(V)),"read full status");
     d.check(d.cuMemcpyDtoH_v2(gotf.data(),d_wfac,gotf.size()*sizeof(U)),"read full factors");
@@ -265,14 +265,14 @@ int main(){
     Options copt;copt.lp=U(1)<<60;copt.k=4;copt.curves=1;copt.ecm_b1=100;copt.rho=0;
     // Without curve_skip, curve 0 splits Nh cleanly.
     d.check(d.cuMemcpyHtoD_v2(d_wst,wst.data(),wst.size()*sizeof(V)),"reset curve_skip status");
-    d.launch("cof_wide_split",1,32,d_wlist,d_wcnt,V(1),WL,WL,d_hres,int(0),d_hpos,copt,Wstride,d_wst,d_wfac,int(0),d_p100,V(p100.size()),CUdeviceptr(0),V(0),V(0),CUdeviceptr(0),V(0));
+    d.launch("cof_wide_split",1,32,d_wlist,d_wcnt,V(0),UINT32_MAX,V(0),CUdeviceptr(0),V(1),WL,WL,d_hres,int(0),d_hpos,copt,Wstride,d_wst,d_wfac,int(0),d_p100,V(p100.size()),CUdeviceptr(0),V(0),V(0),CUdeviceptr(0),V(0));
     V st0=0;d.check(d.cuMemcpyDtoH_v2(&st0,d_wst,sizeof(V)),"read unskipped status");
     assert(st0==2);
     // With carry.curve_skip == 1, curve 0 is skipped -> finite budget exhausted -> UINT32_MAX (fallback).
     WideCarry skip_wc{};skip_wc.stack[0]=word(Nh);skip_wc.top=1;skip_wc.nf=0;skip_wc.curve_skip=1;skip_wc.flags=1;
     d.check(d.cuMemcpyHtoD_v2(d_carry,&skip_wc,sizeof(WideCarry)),"upload curve_skip carry");
     d.check(d.cuMemcpyHtoD_v2(d_wst,wst.data(),wst.size()*sizeof(V)),"reset curve_skip status 2");
-    d.launch("cof_wide_split",1,32,d_wlist,d_wcnt,V(1),WL,WL,d_hres,int(0),d_hpos,copt,Wstride,d_wst,d_wfac,int(0),d_p100,V(p100.size()),CUdeviceptr(0),V(0),V(0),d_carry,V(1));
+    d.launch("cof_wide_split",1,32,d_wlist,d_wcnt,V(0),UINT32_MAX,V(0),CUdeviceptr(0),V(1),WL,WL,d_hres,int(0),d_hpos,copt,Wstride,d_wst,d_wfac,int(0),d_p100,V(p100.size()),CUdeviceptr(0),V(0),V(0),d_carry,V(1));
     d.check(d.cuMemcpyDtoH_v2(&st0,d_wst,sizeof(V)),"read skipped status");
     assert(st0==UINT32_MAX);
     // Cheap pass with carry_skip_eligible=1 records curve_skip = cheap.curves when curves fail.
@@ -284,7 +284,7 @@ int main(){
     Options ch2;ch2.lp=U(1)<<60;ch2.k=4;ch2.curves=2;ch2.ecm_b1=100;ch2.rho=0;
     d.check(d.cuMemsetD8_v2(d_carry,0,2*sizeof(WideCarry)),"zero carry 2");
     d.check(d.cuMemcpyHtoD_v2(d_wst,wst.data(),wst.size()*sizeof(V)),"reset cheap skip status");
-    d.launch("cof_wide_split",1,32,d_wlist,d_wcnt,V(1),WL,WL,d_pres,int(0),d_wpos,ch2,Wstride,d_wst,d_wfac,int(0),d_p100,V(p100.size()),CUdeviceptr(0),V(0),V(1),d_carry,V(1));
+    d.launch("cof_wide_split",1,32,d_wlist,d_wcnt,V(0),UINT32_MAX,V(0),CUdeviceptr(0),V(1),WL,WL,d_pres,int(0),d_wpos,ch2,Wstride,d_wst,d_wfac,int(0),d_p100,V(p100.size()),CUdeviceptr(0),V(0),V(1),d_carry,V(1));
     WideCarry wc2{};
     d.check(d.cuMemcpyDtoH_v2(&st0,d_wst,sizeof(V)),"read cheap skip status");
     d.check(d.cuMemcpyDtoH_v2(&wc2,d_carry,sizeof(WideCarry)),"read cheap skip carry");
@@ -297,7 +297,7 @@ int main(){
      const char* kernel=width==4?"cof_wide_split4":width==8?"cof_wide_split8":"cof_wide_split";
      Options zero_opt;zero_opt.lp=U(1)<<60;zero_opt.k=4;zero_opt.curves=0;zero_opt.rho=0;
      d.check(d.cuMemcpyHtoD_v2(d_wst,wst.data(),wst.size()*sizeof(V)),"reset zero-budget status");
-     d.launch(kernel,1,32,d_wlist,d_wcnt,V(1),WL,WL,d_wres,int(0),d_wpos,zero_opt,Wstride,d_wst,d_wfac,int(0),CUdeviceptr(0),V(0),CUdeviceptr(0),V(0),V(0),CUdeviceptr(0),V(0));
+     d.launch(kernel,1,32,d_wlist,d_wcnt,V(0),UINT32_MAX,V(0),CUdeviceptr(0),V(1),WL,WL,d_wres,int(0),d_wpos,zero_opt,Wstride,d_wst,d_wfac,int(0),CUdeviceptr(0),V(0),CUdeviceptr(0),V(0),V(0),CUdeviceptr(0),V(0));
      V st0=0;d.check(d.cuMemcpyDtoH_v2(&st0,d_wst,sizeof(V)),"read zero-budget status");
      assert(st0==UINT32_MAX);
     }
@@ -305,7 +305,7 @@ int main(){
     {
      Options k1_opt;k1_opt.lp=U(1)<<60;k1_opt.k=1;k1_opt.curves=0;k1_opt.rho=0;
      d.check(d.cuMemcpyHtoD_v2(d_wst,wst.data(),wst.size()*sizeof(V)),"reset k=1 status");
-     d.launch("cof_wide_split",1,32,d_wlist,d_wcnt,V(1),WL,WL,d_wres,int(0),d_wpos,k1_opt,Wstride,d_wst,d_wfac,int(0),CUdeviceptr(0),V(0),CUdeviceptr(0),V(0),V(0),CUdeviceptr(0),V(0));
+     d.launch("cof_wide_split",1,32,d_wlist,d_wcnt,V(0),UINT32_MAX,V(0),CUdeviceptr(0),V(1),WL,WL,d_wres,int(0),d_wpos,k1_opt,Wstride,d_wst,d_wfac,int(0),CUdeviceptr(0),V(0),CUdeviceptr(0),V(0),V(0),CUdeviceptr(0),V(0));
      V st0=0;d.check(d.cuMemcpyDtoH_v2(&st0,d_wst,sizeof(V)),"read k=1 status");
      assert(st0==UINT32_MAX-1);
     }
@@ -313,7 +313,7 @@ int main(){
     {
      Options lp_opt;lp_opt.lp=200;lp_opt.k=4;lp_opt.curves=2;lp_opt.ecm_b1=options.ecm_b1;lp_opt.rho=0;
      d.check(d.cuMemcpyHtoD_v2(d_wst,wst.data(),wst.size()*sizeof(V)),"reset lp reject status");
-     d.launch("cof_wide_split",1,32,d_wlist,d_wcnt,V(1),WL,WL,d_wres,int(0),d_wpos,lp_opt,Wstride,d_wst,d_wfac,int(0),schedule,V(powers.size()),CUdeviceptr(0),V(0),V(0),CUdeviceptr(0),V(0));
+     d.launch("cof_wide_split",1,32,d_wlist,d_wcnt,V(0),UINT32_MAX,V(0),CUdeviceptr(0),V(1),WL,WL,d_wres,int(0),d_wpos,lp_opt,Wstride,d_wst,d_wfac,int(0),schedule,V(powers.size()),CUdeviceptr(0),V(0),V(0),CUdeviceptr(0),V(0));
      V st0=0;d.check(d.cuMemcpyDtoH_v2(&st0,d_wst,sizeof(V)),"read lp reject status");
      assert(st0==UINT32_MAX-1);
     }
@@ -330,7 +330,7 @@ int main(){
      // Reference single launch
      d.check(d.cuMemcpyHtoD_v2(d_wst,wst.data(),wst.size()*sizeof(V)),"reset slice ref status");
      d.check(d.cuMemsetD8_v2(d_wfac,0,2*Wstride*sizeof(U)),"zero slice ref fac");
-     d.launch("cof_wide_split",1,32,d_wlist,d_wcnt,V(1),WL,WL,d_sres,int(0),d_wpos,sopt,Wstride,d_wst,d_wfac,int(0),schedule,V(powers.size()),CUdeviceptr(0),V(0),V(0),CUdeviceptr(0),V(0));
+     d.launch("cof_wide_split",1,32,d_wlist,d_wcnt,V(0),UINT32_MAX,V(0),CUdeviceptr(0),V(1),WL,WL,d_sres,int(0),d_wpos,sopt,Wstride,d_wst,d_wfac,int(0),schedule,V(powers.size()),CUdeviceptr(0),V(0),V(0),CUdeviceptr(0),V(0));
      V ref_st=0;std::vector<U> ref_fac(Wstride,0);
      d.check(d.cuMemcpyDtoH_v2(&ref_st,d_wst,sizeof(V)),"read slice ref status");
      d.check(d.cuMemcpyDtoH_v2(ref_fac.data(),d_wfac,Wstride*sizeof(U)),"read slice ref fac");
@@ -341,7 +341,7 @@ int main(){
      V slices=0,rem=1;
      while(rem&&slices<64){
       V zero=0;d.check(d.cuMemcpyHtoD_v2(d_pend,&zero,sizeof(V)),"zero slice pending");
-      d.launch("cof_wide_split_sliced",1,32,d_wlist,d_wcnt,V(1),WL,WL,d_sres,int(0),d_wpos,sopt,Wstride,d_wst,d_wfac,int(0),schedule,V(powers.size()),CUdeviceptr(0),V(0),V(0),d_carry,V(0),V(2),U(4096),d_bckpt,d_pend);
+      d.launch("cof_wide_split_sliced",1,32,d_wlist,d_wcnt,V(0),UINT32_MAX,V(0),CUdeviceptr(0),V(1),WL,WL,d_sres,int(0),d_wpos,sopt,Wstride,d_wst,d_wfac,int(0),schedule,V(powers.size()),CUdeviceptr(0),V(0),V(0),d_carry,V(0),V(2),U(4096),d_bckpt,d_pend);
       d.check(d.cuMemcpyDtoH_v2(&rem,d_pend,sizeof(V)),"read slice pending");
       ++slices;
      }
@@ -494,7 +494,16 @@ int main(){
   // Issue #3 (PERF-03): End-to-end gpu_wide_batch equivalence across fused/resieve
   // forced fallbacks, keep_rejected=false vs true, and GNFS_SYNC_EVENT=0 vs 1.
   {
-   auto batch_equal=[](const WideBatch& a,const WideBatch& b){
+   auto batch_equal=[](const WideBatch& a,const WideBatch& b,const char* tag=""){
+    if(!(a.points==b.points&&a.rejected==b.rejected&&a.filtered_candidates==b.filtered_candidates)||
+       !(a.gpu_cofactor_sides==b.gpu_cofactor_sides&&a.gpu_rejected_sides==b.gpu_rejected_sides)){
+     std::cerr<<"batch_equal MISMATCH ["<<tag<<"]: pts="<<a.points<<"/"<<b.points
+              <<" rej="<<a.rejected<<"/"<<b.rejected
+              <<" filt="<<a.filtered_candidates<<"/"<<b.filtered_candidates
+              <<" cof_sides="<<a.gpu_cofactor_sides<<"/"<<b.gpu_cofactor_sides
+              <<" rej_sides="<<a.gpu_rejected_sides<<"/"<<b.gpu_rejected_sides
+              <<" cand="<<a.candidates.size()<<"/"<<b.candidates.size()<<"\n";
+    }
     assert(a.points==b.points&&a.rejected==b.rejected&&a.filtered_candidates==b.filtered_candidates);
     assert(a.gpu_cofactor_sides==b.gpu_cofactor_sides&&a.gpu_rejected_sides==b.gpu_rejected_sides);
     assert(a.res_limbs==b.res_limbs&&a.factor_stride==b.factor_stride&&a.factors_are_32==b.factors_are_32);
@@ -519,6 +528,50 @@ int main(){
       assert(ha==hb);
      }
     }
+   };
+   auto batch_equiv_dev=[](const WideBatch& a,const WideBatch& b,const char* tag){
+    // dev_control=1 chooses blockDim.x from estimated pending count (without host sync), so
+    // borderline composites under small rho may resolve on GPU in one mode vs FALLBACK to CPU
+    // in the other. Verify exact equivalence on every non-fallback decision, residuals, hits,
+    // and ensure every candidate dropped by one mode had a FALLBACK side in the other.
+    assert(a.points==b.points&&a.rejected==b.rejected&&a.filtered_candidates==b.filtered_candidates);
+    assert(a.res_limbs==b.res_limbs&&a.factor_stride==b.factor_stride&&a.factors_are_32==b.factors_are_32);
+    const V R=a.res_limbs[0]+a.res_limbs[1];
+    size_t ia=0,ib=0,only_a=0,only_b=0,fb_diff=0;
+    while(ia<a.candidates.size()||ib<b.candidates.size()){
+     bool has_a=ia<a.candidates.size(),has_b=ib<b.candidates.size();
+     if(has_a&&has_b&&a.candidates[ia].pos==b.candidates[ib].pos){
+      assert(a.candidates[ia].a==b.candidates[ib].a&&a.candidates[ia].b==b.candidates[ib].b);
+      for(V w=0;w<R;w++)assert(a.residuals[ia*R+w]==b.residuals[ib*R+w]);
+      for(int side=0;side<2;side++){
+       V sa=a.factor_status[2*ia+side],sb=b.factor_status[2*ib+side];
+       assert(sa!=COF_STATUS_ARITH_ERROR&&sb!=COF_STATUS_ARITH_ERROR);
+       if(sa==sb){
+        if(sa<COF_STATUS_ARITH_ERROR){
+         std::vector<U> fa,fb;
+         for(V j=0;j<sa;j++){fa.push_back(a.factor_at((2*ia+side)*a.factor_stride+j));fb.push_back(b.factor_at((2*ib+side)*b.factor_stride+j));}
+         std::sort(fa.begin(),fa.end());std::sort(fb.begin(),fb.end());
+         assert(fa==fb);
+        }
+       }else{
+        assert(sa==COF_STATUS_FALLBACK||sb==COF_STATUS_FALLBACK);
+        ++fb_diff;
+       }
+       std::vector<V> ha(a.hit_primes[side].begin()+size_t(a.hit_offsets[side][ia]),a.hit_primes[side].begin()+size_t(a.hit_offsets[side][ia+1]));
+       std::vector<V> hb(b.hit_primes[side].begin()+size_t(b.hit_offsets[side][ib]),b.hit_primes[side].begin()+size_t(b.hit_offsets[side][ib+1]));
+       std::sort(ha.begin(),ha.end());std::sort(hb.begin(),hb.end());
+       assert(ha==hb);
+      }
+      ++ia;++ib;
+     }else if(has_a&&(!has_b||a.candidates[ia].pos<b.candidates[ib].pos)){
+      assert(a.factor_status[2*ia]==COF_STATUS_FALLBACK||a.factor_status[2*ia+1]==COF_STATUS_FALLBACK);
+      ++only_a;++ia;
+     }else{
+      assert(b.factor_status[2*ib]==COF_STATUS_FALLBACK||b.factor_status[2*ib+1]==COF_STATUS_FALLBACK);
+      ++only_b;++ib;
+     }
+    }
+    (void)tag;(void)only_a;(void)only_b;(void)fb_diff;
    };
    auto build_limbs=[](Big x,V L){std::vector<V> v(L,0);if(x<0)x=-x;for(V j=0;j<L;j++){v[j]=(x&0xffffffff).convert_to<V>();x>>=32;}assert(x==0);return v;};
    auto build_alg_fb=[](V B){
@@ -559,8 +612,8 @@ int main(){
     {ScopedEnv e1("GNFS_SYNC_EVENT","1");b_keep_all=gpu_wide_batch(ft,base,extra,fo,fsp,coeff,signs,bound,id,false,true);}
     assert(!b_ev1.candidates.empty()&&b_ev1.filtered_candidates>b_ev1.candidates.size());
     assert(b_ev1.gpu_cofactor_sides>0&&b_ev1.gpu_rejected_sides>0);
-    batch_equal(b_ev1,b_ev0);
-    batch_equal(b_ev1,b_fused_fb);
+    batch_equal(b_ev1,b_ev0,"ev1_vs_ev0");
+    batch_equal(b_ev1,b_fused_fb,"ev1_vs_fused_fb");
     // Verify keep_rejected=true filtered by cof_keep predicate matches keep_rejected=false exactly.
     assert(b_keep_all.points==b_ev1.points&&b_keep_all.rejected==b_ev1.rejected&&b_keep_all.filtered_candidates==b_ev1.filtered_candidates);
     assert(b_keep_all.gpu_cofactor_sides==b_ev1.gpu_cofactor_sides&&b_keep_all.gpu_rejected_sides==b_ev1.gpu_rejected_sides);
@@ -622,7 +675,7 @@ int main(){
      }
     }
     assert(saw_18_hits);
-    batch_equal(b_norm,b_qfb);
+    batch_equal(b_norm,b_qfb,"norm_vs_qfb");
    }
    // Issue #8 (PERF-08): Side-specific (L0, L1) norm widths, specialized exact_side_list_dev_4/8/16
    // & wide_pack_4_8/4_16/8_16 kernels, register-only cof_quick, and GNFS_COF_SOA=1 vs 0 parity.
@@ -777,10 +830,10 @@ int main(){
      auto b_asym48_soa1=run_spec(4,8,fo,"1");
      auto b_asym49_soa1=run_spec(4,9,fo,"1");
      assert(!b_sym.candidates.empty());
-     batch_equal(b_sym,b_asym24_soa1);
-     batch_equal(b_sym,b_asym24_soa0);
-     batch_equal(b_sym,b_asym48_soa1);
-     batch_equal(b_sym,b_asym49_soa1);
+     batch_equal(b_sym,b_asym24_soa1,"sym_vs_asym24_soa1");
+     batch_equal(b_sym,b_asym24_soa0,"sym_vs_asym24_soa0");
+     batch_equal(b_sym,b_asym48_soa1,"sym_vs_asym48_soa1");
+     batch_equal(b_sym,b_asym49_soa1,"sym_vs_asym49_soa1");
      // 128-bit wide cofactor tile (L0=3, L1=3) with genuine >64-bit residuals: GNFS_COF_SOA=1 vs 0
      {
       Tile wt{1,0,0,1,-256,1,512,16};
@@ -808,12 +861,91 @@ int main(){
       auto b_w_soa1=run_wide("1");
       auto b_w_soa0=run_wide("0");
       assert(b_w_soa1.res_limbs[0]==3&&b_w_soa1.res_limbs[1]==3&&!b_w_soa1.candidates.empty());
-      batch_equal(b_w_soa1,b_w_soa0);
+      batch_equal(b_w_soa1,b_w_soa0,"wide_soa1_vs_soa0");
+      // Issue #25 sentinel E2E checks on 128-bit wide tile: dev_control=1 vs 0, defer_csr=64 vs 0.
+      {
+       ScopedEnv e1("GNFS_COF_DEV_CONTROL","0");
+       auto b_w_nodev=run_wide("1");
+       batch_equiv_dev(b_w_soa1,b_w_nodev,"wide_dev1_vs_dev0");
+      }
+      {
+       ScopedEnv e2("GNFS_CSR_DEFER_MAX_MIB","0");
+       auto b_w_nodefer=run_wide("1");
+       batch_equal(b_w_soa1,b_w_nodefer,"wide_defer_vs_nodefer");
+      }
+     }
+     // Issue #25 + #94 sentinel E2E checks on 64-bit tile: dev_control, defer_csr, CUDA Graph, FK coarse.
+     {
+      { ScopedEnv e("GNFS_COF_DEV_CONTROL","0"); batch_equal(b_sym,run_spec(2,4,fo,"1"),"64_dev1_vs_dev0"); }
+      { ScopedEnv e("GNFS_CSR_DEFER_MAX_MIB","0"); batch_equal(b_sym,run_spec(2,4,fo,"1"),"64_defer_vs_nodefer"); }
+      { ScopedEnv e("GNFS_FK_COARSE","0"); batch_equal(b_sym,run_spec(2,4,fo,"1"),"64_fk_coarse"); }
+      { ScopedEnv e("GNFS_CUDA_GRAPH","1"); batch_equal(b_sym,run_spec(2,4,fo,"1"),"64_cuda_graph"); }
+     }
+     // Issue #25 kernel-level sentinel tests: empty queue, work-stealing, bounded max_jobs handoff, wide self-gating.
+     {
+      std::vector<CUdeviceptr> d25_allocs;
+      auto d25_alloc=[&](size_t bytes,const void* src)->CUdeviceptr{
+       CUdeviceptr p=0;d.check(d.cuMemAlloc_v2(&p,bytes?bytes:4),"d25 alloc");
+       d25_allocs.push_back(p);
+       if(src)d.check(d.cuMemcpyHtoD_v2(p,src,bytes),"d25 upload");
+       else d.check(d.cuMemsetD8_v2(p,0,bytes?bytes:4),"d25 zero");
+       return p;
+      };
+      constexpr V n6=6,S6=4;
+      const U p1=1000003ULL,p2=1000033ULL,comp64=p1*p2;
+      std::vector<V> res6(n6*4,0),pos6(n6),st6(n6*2),list6(n6);
+      for(V k=0;k<n6;k++){
+       res6[k*4+0]=V(comp64&0xffffffffu);res6[k*4+1]=V(comp64>>32);
+       res6[k*4+2]=1u;res6[k*4+3]=0u;
+       pos6[k]=100u+k;st6[2*k]=UINT32_MAX-2;st6[2*k+1]=0u;list6[k]=2*k;
+      }
+      CUdeviceptr d_r6=d25_alloc(res6.size()*sizeof(V),res6.data());
+      CUdeviceptr d_p6=d25_alloc(pos6.size()*sizeof(V),pos6.data());
+      CUdeviceptr d_s6=d25_alloc(st6.size()*sizeof(V),st6.data());
+      CUdeviceptr d_l6=d25_alloc(list6.size()*sizeof(V),list6.data());
+      CUdeviceptr d_f6=d25_alloc(n6*2*S6*sizeof(U),nullptr);
+      V zero_v=0,cnt6=n6;
+      CUdeviceptr d_zero=d25_alloc(sizeof(V),&zero_v);
+      CUdeviceptr d_cnt6=d25_alloc(sizeof(V),&cnt6);
+      CUdeviceptr d_cur=d25_alloc(sizeof(V),&zero_v);
+      Options o6;o6.lp=U(1)<<30;o6.k=2;o6.rho=4096;o6.curves=0;o6.ecm_b1=100;
+      // 1) Empty queue (*count == 0): must leave all statuses untouched.
+      d.launch("cof_coop_dev",2,64,d_l6,d_zero,V(0),d_cur,n6,V(2),V(2),d_r6,int(0),d_p6,o6,S6,d_s6,d_f6,int(0),CUdeviceptr(0),V(0),CUdeviceptr(0),V(0));
+      std::vector<V> got_st(n6*2);
+      d.check(d.cuMemcpyDtoH_v2(got_st.data(),d_s6,got_st.size()*sizeof(V)),"read empty cof_coop_dev");
+      assert(got_st==st6);
+      // 2) Bounded max_jobs=2 with *count=6: first 2 solved, [2..5] remain COF_PENDING -> cof_pending_cpu -> UINT32_MAX.
+      d.launch("cof_coop_dev",2,64,d_l6,d_cnt6,V(2),d_cur,n6,V(2),V(2),d_r6,int(0),d_p6,o6,S6,d_s6,d_f6,int(0),CUdeviceptr(0),V(0),CUdeviceptr(0),V(0));
+      d.check(d.cuMemcpyDtoH_v2(got_st.data(),d_s6,got_st.size()*sizeof(V)),"read capped cof_coop_dev");
+      assert(got_st[0]==2&&got_st[2]==2&&got_st[4]==UINT32_MAX-2&&got_st[6]==UINT32_MAX-2&&got_st[8]==UINT32_MAX-2&&got_st[10]==UINT32_MAX-2);
+      d.launch("cof_pending_cpu",1,64,V(n6*2),d_s6);
+      d.check(d.cuMemcpyDtoH_v2(got_st.data(),d_s6,got_st.size()*sizeof(V)),"read handoff status");
+      assert(got_st[0]==2&&got_st[2]==2&&got_st[4]==UINT32_MAX&&got_st[10]==UINT32_MAX);
+      // 3) Work-stealing parity (grid=2 < count=6, max_jobs=0): all 6 solved identically.
+      d.check(d.cuMemcpyHtoD_v2(d_s6,st6.data(),st6.size()*sizeof(V)),"reset st6");
+      d.check(d.cuMemsetD8_v2(d_cur,0,sizeof(V)),"reset cur");
+      d.launch("cof_coop_dev",2,64,d_l6,d_cnt6,V(0),d_cur,n6,V(2),V(2),d_r6,int(0),d_p6,o6,S6,d_s6,d_f6,int(0),CUdeviceptr(0),V(0),CUdeviceptr(0),V(0));
+      d.check(d.cuMemcpyDtoH_v2(got_st.data(),d_s6,got_st.size()*sizeof(V)),"read worksteal st6");
+      for(V k=0;k<n6;k++)assert(got_st[2*k]==2);
+      // 4) Wide self-gating empty queue & [128, UINT32_MAX) exclusion when *count == 1.
+      V one_v=1;CUdeviceptr d_one=d25_alloc(sizeof(V),&one_v);
+      std::vector<V> wst1{UINT32_MAX-3,0u},wres1{1u,0u,1u,0u,1u,0u,0u,0u},wlist1{0u},wpos1{7u};
+      CUdeviceptr d_ws1=d25_alloc(wst1.size()*sizeof(V),wst1.data());
+      CUdeviceptr d_wr1=d25_alloc(wres1.size()*sizeof(V),wres1.data());
+      CUdeviceptr d_wl1=d25_alloc(sizeof(V),wlist1.data());
+      CUdeviceptr d_wp1=d25_alloc(sizeof(V),wpos1.data());
+      CUdeviceptr d_wf1=d25_alloc(2*S6*sizeof(U),nullptr);
+      d.launch("cof_wide_split",1,32,d_wl1,d_zero,V(1),UINT32_MAX,V(0),d_cur,V(1),V(4),V(4),d_wr1,int(0),d_wp1,o6,S6,d_ws1,d_wf1,int(0),CUdeviceptr(0),V(0),CUdeviceptr(0),V(0),V(0),CUdeviceptr(0),V(0));
+      d.launch("cof_wide_split8",1,32,d_wl1,d_one,V(128),UINT32_MAX,V(0),d_cur,V(1),V(4),V(4),d_wr1,int(0),d_wp1,o6,S6,d_ws1,d_wf1,int(0),CUdeviceptr(0),V(0),CUdeviceptr(0),V(0),V(0),CUdeviceptr(0),V(0));
+      std::vector<V> got_ws1(2);
+      d.check(d.cuMemcpyDtoH_v2(got_ws1.data(),d_ws1,got_ws1.size()*sizeof(V)),"read gated ws1");
+      assert(got_ws1==wst1);
+      for(auto ptr:d25_allocs)d.cuMemFree_v2(ptr);
      }
      (void)bnd;
     }
    }
   }
-  std::cout<<"GPU 65..128-bit ECM/Brent factorizations, WideCarry carry-over, budget-vs-reject, coop_ecm budget, asymmetric (L0,L1) checked conversion, fac32 overflow check, survivor/error compaction, PERF-03 sync/guard, and PERF-08 side-specific/template/SoA equivalence OK\n";
+  std::cout<<"GPU 65..128-bit ECM/Brent factorizations, WideCarry carry-over, budget-vs-reject, coop_ecm budget, asymmetric (L0,L1) checked conversion, fac32 overflow check, survivor/error compaction, PERF-03 sync/guard, PERF-08 side-specific/template/SoA, and Issue #25/#94 device-control/FK equivalence OK\n";
  }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }
