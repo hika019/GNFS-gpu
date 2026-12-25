@@ -4,6 +4,7 @@ from datetime import datetime
 import gzip
 import io
 import json
+import math
 import os
 import random
 from pathlib import Path
@@ -20,6 +21,7 @@ from tools.finish import (cado_command, checked_shard, prepare, prime32,
                           read_job, run_cado)
 from tools.tune import relation_stats
 from tools import gnfs as cli
+from tools import feedback
 from tools import finish
 from tools import msieve
 from tools import tune
@@ -2016,6 +2018,442 @@ store.import_bundle('a.gz')
         self.assertEqual(metrics_w['run_mode'], 'warm')
         self.assertEqual(metrics_w['fb_cache']['hits'], 1)
         self.assertEqual(metrics_w['fb_cache']['misses'], 0)
+
+
+class FeedbackTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        self.rels = self.root / 'rels'
+        self.rels.mkdir()
+        self.work = self.root / 'work'
+        self.work.mkdir()
+        self.poly = self.root / 'job.poly'
+        self.poly.write_text('n: 10763\nY0: -13\nY1: 2\nc0: -5\nc1: 3\nc2: -1\nc3: 5\n')
+        self.manifest_v2 = (
+            'GNFS029 10763 degree=3 m=5388 Y0=-13 Y1=2 skew_log2=0 '
+            'coefficients=-5,3,-1,5, '
+            '100 300 2 64 16 4096 0 0 0 1 16 0 0 1000 4 100 0 raw-v2\n'
+        )
+        (self.rels / 'manifest.txt').write_text(self.manifest_v2)
+
+    def test_parse_msieve_filter_log_real_r1136_insufficient_and_sufficient(self):
+        insufficient_log = (
+            '[2026-12-25 10:47:30.986+09:00] Msieve v. 1.54 (SVN 1136)\n'
+            '[2026-12-25 10:47:30.986+09:00] added 32770 free relations\n'
+            '[2026-12-25 10:47:30.986+09:00] found 0 duplicates and 4386870 unique relations\n'
+            '[2026-12-25 10:47:30.986+09:00] keeping 5282332 ideals with weight <= 200, target excess is 25199\n'
+            '[2026-12-25 10:47:30.986+09:00] commencing in-memory singleton removal\n'
+            '[2026-12-25 10:47:30.986+09:00] begin with 4386870 relations and 5282332 unique ideals\n'
+            '[2026-12-25 10:47:30.986+09:00] reduce to 789602 relations and 884653 ideals in 39 passes\n'
+            '[2026-12-25 10:47:30.986+09:00] max relations containing the same ideal: 62\n'
+            '[2026-12-25 10:47:30.986+09:00] filtering wants 1000000 more relations\n'
+        )
+        parsed = feedback.parse_msieve_filter_log(insufficient_log)
+        self.assertEqual(parsed['free_relations'], 32770)
+        self.assertEqual(parsed['msieve_duplicates'], 0)
+        self.assertEqual(parsed['unique_relations_including_free'], 4386870)
+        self.assertEqual(parsed['target_excess'], 25199)
+        self.assertEqual(parsed['singletons'], 4386870 - 789602)
+        self.assertEqual(parsed['purge_relations'], 789602)
+        self.assertEqual(parsed['purge_ideals'], 884653)
+        self.assertEqual(parsed['purge_excess'], 789602 - 884653)
+        self.assertEqual(parsed['recommended_more'], 1000000)
+        self.assertTrue(parsed['needs_more_relations'])
+
+        # msieve.parse_output exposes the parsed filter snapshot fields cleanly.
+        _, msieve_parsed = msieve.parse_output(insufficient_log)
+        self.assertEqual(msieve_parsed['requested_additional'], 1000000)
+        self.assertEqual(msieve_parsed['recommended_more'], 1000000)
+        self.assertEqual(msieve_parsed['singletons'], 4386870 - 789602)
+        self.assertEqual(msieve_parsed['purge_relations'], 789602)
+        self.assertEqual(msieve_parsed['purge_ideals'], 884653)
+        self.assertEqual(msieve_parsed['purge_excess'], -95051)
+        self.assertTrue(msieve_parsed['needs_more_relations'])
+
+        sufficient_log = (
+            '[2026-12-25 10:52:38.803+09:00] added 33044 free relations\n'
+            '[2026-12-25 10:52:38.803+09:00] found 0 duplicates and 5809399 unique relations\n'
+            '[2026-12-25 10:52:38.803+09:00] keeping 5911978 ideals with weight <= 200, target excess is 35418\n'
+            '[2026-12-25 10:52:38.804+09:00] begin with 5809399 relations and 5911978 unique ideals\n'
+            '[2026-12-25 10:52:38.804+09:00] reduce to 2728815 relations and 2350385 ideals in 16 passes\n'
+            '[2026-12-25 10:52:38.804+09:00] removing 755618 relations and 586945 ideals in 168673 cliques\n'
+            '[2026-12-25 10:52:39.618+09:00] begin with 1973197 relations and 2350385 unique ideals\n'
+            '[2026-12-25 10:52:39.618+09:00] reduce to 1810876 relations and 1588206 ideals in 11 passes\n'
+            '[2026-12-25 10:52:39.618+09:00] removing 590926 relations and 422253 ideals in 168673 cliques\n'
+            '[2026-12-25 10:52:40.030+09:00] begin with 1219950 relations and 1588206 unique ideals\n'
+            '[2026-12-25 10:52:40.030+09:00] reduce to 1079700 relations and 1011754 ideals in 9 passes\n'
+            '[2026-12-25 10:52:40.030+09:00] removing 144282 relations and 117421 ideals in 26861 cliques\n'
+            '[2026-12-25 10:52:48.127+09:00] begin with 935418 relations and 1011754 unique ideals\n'
+            '[2026-12-25 10:52:48.127+09:00] reduce to 921753 relations and 880361 ideals in 7 passes\n'
+            '[2026-12-25 10:52:48.127+09:00] found 238475 cycles, need 234529\n'
+            '[2026-12-25 10:52:48.127+09:00] weight of 234529 cycles is about 21590259 (92.06/cycle)\n'
+            '[2026-12-25 10:53:35.799+09:00] matrix is 234256 x 234481 (83.9 MB) with weight 22662691 (96.65/col)\n'
+        )
+        ok = feedback.parse_msieve_filter_log(sufficient_log)
+        self.assertEqual(ok['free_relations'], 33044)
+        self.assertEqual(ok['singletons'], (5809399 - 2728815) + (1973197 - 1810876) +
+                         (1219950 - 1079700) + (935418 - 921753))
+        self.assertEqual(ok['cliques'], 168673 + 168673 + 26861)
+        self.assertEqual(ok['purge_relations'], 921753)
+        self.assertEqual(ok['purge_ideals'], 880361)
+        self.assertEqual(ok['purge_excess'], 41392)
+        self.assertEqual(ok['cycles_found'], 238475)
+        self.assertEqual(ok['cycles_needed'], 234529)
+        self.assertEqual(ok['estimated_matrix_nnz'], 21590259)
+        self.assertEqual((ok['matrix_rows'], ok['matrix_cols'], ok['matrix_nnz']),
+                         (234256, 234481, 22662691))
+        self.assertFalse(ok['needs_more_relations'])
+
+        # Alternative log phrasings are also handled cleanly.
+        alt = feedback.parse_msieve_filter_log(
+            'after singleton removal: 120000 relations, 145000 ideals\n'
+            'need at least 250000 more relations\n'
+        )
+        self.assertEqual(alt['purge_relations'], 120000)
+        self.assertEqual(alt['purge_ideals'], 145000)
+        self.assertEqual(alt['purge_excess'], -25000)
+        self.assertEqual(alt['recommended_more'], 250000)
+        self.assertTrue(alt['needs_more_relations'])
+
+    def test_compute_next_collection_plan_dup_rates_slope_clamping_and_no_drop_invariant(self):
+        # Safety invariant: dropping verified relations is strictly prohibited.
+        with self.assertRaisesRegex(ValueError, 'drop_relations_allowed'):
+            feedback.FeedbackPolicy(drop_relations_allowed=True)
+        with self.assertRaisesRegex(ValueError, 'drop_relations_allowed'):
+            feedback.CollectionPlan(
+                round_index=1, policy_mode='adaptive', additional_raw_relations=100,
+                next_raw_target=200, estimated_additional_distinct=100,
+                effective_duplicate_rate=0.0, effective_unique_yield=1.0,
+                strategy='test', drop_relations_allowed=True,
+            )
+
+        policy = feedback.FeedbackPolicy(mode='adaptive', safety_margin=1.12)
+        # Rising duplicate rates (0%, 28%, 45%) inflate required raw relations accordingly.
+        for dup_rate in (0.0, 0.28, 0.45):
+            raw = 2_000_000
+            dups = int(raw * dup_rate)
+            distinct = raw - dups
+            snap = feedback.FilteringSnapshot(
+                round_index=1, backend='msieve', dedup_mode='exact',
+                raw_reports=raw, distinct_relations=distinct, duplicate_relations=dups,
+                msieve_recommended_more=500_000, purge_excess=-100_000,
+                tiles_collected=1000, needs_more=True,
+            )
+            plan = feedback.compute_next_collection_plan(
+                [snap], current_raw_target=raw, min_batch_relations=10_000,
+                max_overshoot_ratio=1.5, policy=policy,
+            )
+            expected_raw = math.ceil((500_000 * 1.12) / (1.0 - dup_rate))
+            self.assertFalse(plan.drop_relations_allowed)
+            self.assertAlmostEqual(plan.effective_duplicate_rate, dup_rate, places=6)
+            self.assertEqual(plan.additional_raw_relations, expected_raw)
+            self.assertEqual(plan.strategy, 'msieve_recommended_more')
+
+        # Extreme duplicate rate (95%) is floored at unique_yield = 0.15 and clamped by overshoot.
+        extreme = feedback.FilteringSnapshot(
+            round_index=1, backend='msieve', dedup_mode='exact',
+            raw_reports=1_000_000, distinct_relations=50_000, duplicate_relations=950_000,
+            msieve_recommended_more=400_000, tiles_collected=500, needs_more=True,
+        )
+        clamped = feedback.compute_next_collection_plan(
+            [extreme], current_raw_target=1_000_000, min_batch_relations=10_000,
+            max_overshoot_ratio=1.5, policy=policy,
+        )
+        self.assertAlmostEqual(clamped.effective_unique_yield, 0.15, places=6)
+        self.assertTrue(clamped.clamped_max)
+        self.assertEqual(clamped.additional_raw_relations, 1_500_000)
+        self.assertFalse(clamped.drop_relations_allowed)
+
+        # Two consecutive snapshots with rising dup rate and improving purge excess use
+        # marginal dup rate + linear excess slope to avoid Msieve's 1M overshoot.
+        r1 = feedback.FilteringSnapshot(
+            round_index=1, backend='msieve', dedup_mode='exact',
+            raw_reports=1_000_000, distinct_relations=900_000, duplicate_relations=100_000,
+            purge_relations=300_000, purge_ideals=420_000, purge_excess=-120_000,
+            msieve_recommended_more=1_000_000, tiles_collected=1000, needs_more=True,
+        )
+        # Round 2 adds 500k raw -> 300k distinct (marginal dup rate = 40% vs cumulative 20%),
+        # excess improves from -120k to -40k (+80k over 300k distinct -> slope = 4/15).
+        r2 = feedback.FilteringSnapshot(
+            round_index=2, backend='msieve', dedup_mode='exact',
+            raw_reports=1_500_000, distinct_relations=1_200_000, duplicate_relations=300_000,
+            purge_relations=520_000, purge_ideals=560_000, purge_excess=-40_000,
+            msieve_recommended_more=1_000_000, tiles_collected=1500, needs_more=True,
+        )
+        slope_plan = feedback.compute_next_collection_plan(
+            [r1, r2], current_raw_target=1_500_000, min_batch_relations=10_000,
+            max_overshoot_ratio=1.5, policy=policy,
+        )
+        self.assertEqual(slope_plan.strategy, 'excess_slope_extrapolation')
+        self.assertAlmostEqual(slope_plan.effective_duplicate_rate, 0.40, places=6)
+        self.assertAlmostEqual(slope_plan.excess_slope, 80_000 / 300_000, places=6)
+        # gap = 40,000 / (80,000 / 300,000) = 150,000 distinct -> ceil(150,000 * 1.12 / 0.60).
+        self.assertEqual(slope_plan.estimated_additional_distinct, 150_000)
+        self.assertEqual(slope_plan.additional_raw_relations,
+                         math.ceil((150_000 * 1.12) / (1.0 - 0.40)))
+        self.assertFalse(slope_plan.clamped_min)
+        self.assertFalse(slope_plan.clamped_max)
+        self.assertFalse(slope_plan.drop_relations_allowed)
+
+        # Min-batch floor clamping works cleanly.
+        tiny = feedback.FilteringSnapshot(
+            round_index=1, backend='msieve', dedup_mode='exact',
+            raw_reports=100_000, distinct_relations=95_000, duplicate_relations=5_000,
+            msieve_recommended_more=500, tiles_collected=100, needs_more=True,
+        )
+        min_plan = feedback.compute_next_collection_plan(
+            [tiny], current_raw_target=100_000, min_batch_relations=20_000,
+            max_overshoot_ratio=1.5, policy=policy,
+        )
+        self.assertTrue(min_plan.clamped_min)
+        self.assertEqual(min_plan.additional_raw_relations, 20_000)
+
+        # Sufficient snapshot requests 0 additional relations.
+        done_snap = feedback.FilteringSnapshot(
+            round_index=3, backend='msieve', dedup_mode='exact',
+            raw_reports=1_780_000, distinct_relations=1_368_000, duplicate_relations=412_000,
+            purge_excess=12_000, needs_more=False,
+        )
+        done_plan = feedback.compute_next_collection_plan([r1, r2, done_snap], 1_780_000, policy=policy)
+        self.assertEqual(done_plan.additional_raw_relations, 0)
+        self.assertEqual(done_plan.strategy, 'sufficient')
+
+    def test_feedback_store_atomic_persistence_crash_recovery_and_resume(self):
+        policy = feedback.FeedbackPolicy(mode='adaptive', safety_margin=1.12)
+        store = feedback.FeedbackStore(self.work, manifest=self.manifest_v2.strip(), policy=policy)
+        snap1 = feedback.FilteringSnapshot(
+            round_index=1, backend='msieve', dedup_mode='exact',
+            raw_reports=50_000, distinct_relations=40_000, duplicate_relations=10_000,
+            free_relations=500, singletons=12_000, cliques=0,
+            purge_relations=20_000, purge_ideals=28_000, purge_excess=-8_000,
+            msieve_recommended_more=30_000, tiles_collected=50, needs_more=True,
+        )
+        with patch('tools.feedback.os.fsync', wraps=os.fsync) as fsync_mock:
+            store.record_snapshot(snap1)
+            plan1 = feedback.compute_next_collection_plan([snap1], 50_000, policy=policy)
+            store.record_decision(plan1)
+        self.assertGreaterEqual(fsync_mock.call_count, 2)
+        saved_bytes = (self.work / 'filtering_feedback.json').read_bytes()
+
+        # Simulate interrupted crash leaving a truncated temp file and failing rename.
+        truncated = self.work / '.filtering_feedback.json.crash.tmp'
+        truncated.write_text('{"schema_version": 1, "snapshots": [')
+        snap2 = feedback.FilteringSnapshot(
+            round_index=2, backend='msieve', dedup_mode='exact',
+            raw_reports=90_000, distinct_relations=68_000, duplicate_relations=22_000,
+            purge_excess=1_500, needs_more=False,
+        )
+        with patch('tools.feedback._atomic_replace', side_effect=OSError('simulated power loss')):
+            with self.assertRaisesRegex(OSError, 'simulated power loss'):
+                store.record_snapshot(snap2)
+        self.assertEqual((self.work / 'filtering_feedback.json').read_bytes(), saved_bytes)
+
+        # Fresh FeedbackStore recovers committed history cleanly, ignoring truncated tmp.
+        reloaded = feedback.FeedbackStore(self.work, manifest=self.manifest_v2.strip())
+        self.assertEqual(len(reloaded.snapshots), 1)
+        self.assertEqual(len(reloaded.decisions), 1)
+        self.assertEqual(reloaded.snapshots[0].to_dict(), snap1.to_dict())
+        self.assertEqual(reloaded.decisions[0].to_dict(), plan1.to_dict())
+        self.assertEqual(reloaded.next_round_index(), 2)
+
+        # Manifest mismatch is rejected.
+        with self.assertRaisesRegex(ValueError, 'different job'):
+            feedback.FeedbackStore(self.work, manifest='different manifest raw-v2')
+
+        # Corrupted ledger attempting drop_relations_allowed=True is rejected.
+        bad_payload = json.loads(saved_bytes.decode('utf-8'))
+        bad_payload['policy']['drop_relations_allowed'] = True
+        (self.work / 'filtering_feedback.json').write_text(json.dumps(bad_payload))
+        with self.assertRaisesRegex(ValueError, 'drop_relations_allowed'):
+            feedback.FeedbackStore(self.work, manifest=self.manifest_v2.strip())
+
+    def test_heuristic_legacy_vs_exact_shard_detection(self):
+        # Explicit shard header dedup=geometric flags heuristic_legacy even with raw-v2 manifest.
+        geom_dir = self.root / 'geom'
+        geom_dir.mkdir()
+        (geom_dir / 'tile-0.rels').write_text(
+            '# GNFS-GPU tile 0 q=0 root=0 a0=1 b0=0 a1=0 b1=1 lo=-32 j0=1 w=64 h=16 dedup=exact\n'
+            '2,1:3,3:25\n# Total 1 reports [0s/r, 1r/sq]\n'
+        )
+        self.assertEqual(
+            feedback.detect_dedup_mode(manifest=self.manifest_v2, relation_dir=geom_dir),
+            'exact',
+        )
+        (geom_dir / 'tile-1.rels').write_text(
+            '# GNFS-GPU tile 1 q=1 root=0 a0=1 b0=0 a1=0 b1=1 lo=-32 j0=1 w=64 h=16 dedup=geometric\n'
+            '3,1:7:2,5,d\n# Total 1 reports [0s/r, 1r/sq]\n'
+        )
+        self.assertEqual(
+            feedback.detect_dedup_mode(manifest=self.manifest_v2, relation_dir=geom_dir),
+            'heuristic_legacy',
+        )
+
+        # Without explicit dedup= shard header, manifest suffix distinguishes raw-v2 vs raw-v1.
+        untagged = self.root / 'untagged'
+        untagged.mkdir()
+        (untagged / 'tile-0.rels').write_text(
+            '# GNFS-GPU tile 0 q=0 root=0 a0=1 b0=0 a1=0 b1=1 lo=-32 j0=1 w=64 h=16\n'
+            '2,1:3,3:25\n# Total 1 reports [0s/r, 1r/sq]\n'
+        )
+        self.assertEqual(
+            feedback.detect_dedup_mode(manifest=self.manifest_v2, relation_dir=untagged),
+            'exact',
+        )
+        self.assertEqual(
+            feedback.detect_dedup_mode(
+                manifest=self.manifest_v2.replace(' raw-v2', ' raw-v1'),
+                relation_dir=untagged,
+            ),
+            'heuristic_legacy',
+        )
+
+    def test_adaptive_vs_legacy_ab_comparison_and_resume_consistency(self):
+        # Simulate a realistic multi-round insufficient-relations scenario with rising
+        # duplicate rate and improving purge excess, comparing --feedback-policy legacy
+        # (and GNFS_FEEDBACK_POLICY=legacy) vs --feedback-policy adaptive, plus crash/resume.
+        executable = self.root / 'msieve.exe'
+        executable.write_bytes(b'fixture')
+
+        def run_simulation(name, extra_cli=(), env_override=None, stop_after_first_filter=False):
+            sim_rels = self.root / f'rels_{name}'
+            sim_work = self.root / f'work_{name}'
+            sim_rels.mkdir(exist_ok=True)
+            sim_work.mkdir(exist_ok=True)
+            (sim_rels / 'manifest.txt').write_text(self.manifest_v2)
+            # Initial sample: 10 tiles, 1000 raw / 900 distinct (10% dup).
+            state = {'tiles': 10}
+
+            def metrics_for_tiles(tiles):
+                # 100 raw reports per tile; marginal dup rate rises from 10% -> 30% -> 40%.
+                raw = tiles * 100
+                t1 = min(tiles, 10)
+                t2 = max(0, min(tiles - 10, 30))
+                t3 = max(0, tiles - 40)
+                distinct = int(t1 * 90 + t2 * 70 + t3 * 60)
+                dups = raw - distinct
+                # Excess becomes >= 0 once distinct >= 3600 (tiles >= 50).
+                # Linear slope: +0.5 excess per distinct relation above 900.
+                purge_ideals = 5000
+                purge_excess = int(-1350 + 0.5 * (distinct - 900))
+                purge_relations = purge_ideals + purge_excess
+                return raw, distinct, dups, purge_relations, purge_ideals, purge_excess
+
+            filter_rounds = []
+
+            def fake_prepare(*args, **kwargs):
+                raw, *_ = metrics_for_tiles(state['tiles'])
+                return raw, state['tiles'] + 1
+
+            def fake_collect(args, job, target, relation_count=0):
+                state['tiles'] = max(state['tiles'], target)
+                return {'fb_cache': 'hit', 'fb_setup_seconds': 0.01}
+
+            def fake_post(work, job, exe, threads, lock):
+                raw, distinct, dups, p_rels, p_ideals, p_excess = metrics_for_tiles(state['tiles'])
+                filter_rounds.append((state['tiles'], raw, distinct, p_excess))
+                needs_more = p_excess < 0
+                summary_path = work / 'filtering.json'
+                prev = json.loads(summary_path.read_text()) if summary_path.exists() else {}
+                prev_filters = list((prev.get('phases') or {}).get('filter') or [])
+                prev_filters.append({'exit_code': 0, 'seconds': 0.2})
+                summary = {
+                    'backend': 'msieve',
+                    'raw_reports': raw,
+                    'distinct_relations': distinct,
+                    'duplicate_relations': dups,
+                    'free_relations': 50,
+                    'singletons': max(0, distinct - max(0, p_rels)),
+                    'cliques': 0 if needs_more else 120,
+                    'purge_relations': p_rels,
+                    'purge_ideals': p_ideals,
+                    'purge_excess': p_excess,
+                    'requested_additional': 2700 if needs_more else None,
+                    'recommended_more': 2700 if needs_more else None,
+                    'needs_more_relations': needs_more,
+                    'needs_more_rounds': sum(1 for r in filter_rounds if r[3] < 0),
+                    'phases': {'filter': prev_filters} if needs_more else {
+                        'filter': prev_filters, 'la': [{'seconds': 0.1}], 'sqrt': [{'seconds': 0.05}],
+                    },
+                    'matrix': None if needs_more else {'rows': 400, 'cols': 464, 'nnz': 4800, 'excess': 64},
+                    'matrix_rows': None if needs_more else 400,
+                    'matrix_cols': None if needs_more else 464,
+                    'matrix_nnz': None if needs_more else 4800,
+                    'product_verified': not needs_more,
+                }
+                summary_path.write_text(json.dumps(summary))
+                if needs_more:
+                    return (None, True)
+                return ([47, 229], False)
+
+            base_opts = [
+                '--poly-file', str(self.poly), '--relation-dir', str(sim_rels),
+                '--work-dir', str(sim_work), '--threads', '1', '--tiles-per-round', '5',
+                *extra_cli,
+            ]
+            if stop_after_first_filter:
+                opts = base_opts + ['--filter-only']
+            else:
+                opts = base_opts + ['--gpu-binary', 'backend']
+
+            env_ctx = patch.dict(os.environ, env_override, clear=False) if env_override else patch.dict(os.environ, {}, clear=False)
+            with env_ctx, \
+                 patch('tools.finish.relation_target', return_value=1), \
+                 patch('tools.finish.prepare', side_effect=fake_prepare), \
+                 patch('tools.finish.next_tile_index', side_effect=lambda _: state['tiles']), \
+                 patch('tools.finish.tile_count', side_effect=lambda _: state['tiles']), \
+                 patch('tools.finish.collect', side_effect=fake_collect), \
+                 patch('tools.msieve.postprocess', side_effect=fake_post):
+                rc = finish.main(opts, msieve_executable=executable, auto_tiles=True)
+                if stop_after_first_filter:
+                    self.assertEqual(rc, 1)
+                    # Resume with GPU collection from the persisted feedback ledger!
+                    rc = finish.main(base_opts + ['--gpu-binary', 'backend'],
+                                     msieve_executable=executable, auto_tiles=True)
+            self.assertEqual(rc, 0)
+            return {
+                'filter_rounds': filter_rounds,
+                'final_tiles': state['tiles'],
+                'filtering': json.loads((sim_work / 'filtering.json').read_text()),
+                'feedback': json.loads((sim_work / 'filtering_feedback.json').read_text()),
+                'factors': json.loads((sim_work / 'factors.json').read_text()),
+            }
+
+        legacy_res = run_simulation('legacy', env_override={'GNFS_FEEDBACK_POLICY': 'legacy'})
+        adaptive_res = run_simulation('adaptive', extra_cli=['--feedback-policy', 'adaptive'])
+        resumed_res = run_simulation('resumed', extra_cli=['--feedback-policy', 'adaptive'],
+                                     stop_after_first_filter=True)
+
+        # Identical verified factorization result across legacy, adaptive, and crash/resume.
+        self.assertEqual(legacy_res['factors']['factors'], ['47', '229'])
+        self.assertEqual(adaptive_res['factors']['factors'], ['47', '229'])
+        self.assertEqual(resumed_res['factors']['factors'], ['47', '229'])
+
+        # Adaptive finishes in strictly fewer filtering rounds than legacy fixed-step retries
+        # (legacy: 10->15->20->25->30->35->40->45->50 = 9 filter rounds; adaptive: <= 3 rounds).
+        self.assertGreaterEqual(len(legacy_res['filter_rounds']), 8)
+        self.assertLessEqual(len(adaptive_res['filter_rounds']), 3)
+        self.assertLess(len(adaptive_res['filter_rounds']), len(legacy_res['filter_rounds']))
+        # Controlled collection volume (no runaway overshoot).
+        self.assertLessEqual(adaptive_res['final_tiles'], 75)
+
+        # Schema, dedup_mode, and no-drop invariants hold in both filtering.json and ledger.
+        for res in (legacy_res, adaptive_res, resumed_res):
+            fb = res['filtering']['feedback']
+            self.assertEqual(fb['schema_version'], 1)
+            self.assertFalse(fb['policy']['drop_relations_allowed'])
+            self.assertEqual(fb['snapshots'], res['feedback']['snapshots'])
+            self.assertEqual(fb['decisions'], res['feedback']['decisions'])
+            self.assertTrue(all(s['dedup_mode'] == 'exact' for s in fb['snapshots']))
+            self.assertTrue(all(not d['drop_relations_allowed'] for d in fb['decisions']))
+
+        # Resume continues cleanly from persisted round 1 snapshot without losing history.
+        self.assertGreaterEqual(len(resumed_res['feedback']['snapshots']), 2)
+        self.assertEqual(
+            [s['round_index'] for s in resumed_res['feedback']['snapshots']],
+            list(range(1, len(resumed_res['feedback']['snapshots']) + 1)),
+        )
 
 
 if __name__ == '__main__':

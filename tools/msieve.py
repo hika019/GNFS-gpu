@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import time
 
+from .feedback import parse_msieve_filter_log
 from .finish import _replace_file, atomic_json, log_message
 from .bench import peak_rss
 
@@ -478,6 +479,14 @@ def parse_output(text):
         matches = re.findall(pattern, text)
         if matches:
             result[key] = int(matches[-1])
+    parsed_filter = parse_msieve_filter_log(text)
+    for key in ('singletons', 'cliques', 'purge_relations', 'purge_ideals',
+                'purge_excess', 'target_excess', 'recommended_more',
+                'matrix_rows', 'matrix_cols', 'matrix_nnz'):
+        if parsed_filter.get(key) is not None:
+            result[key] = parsed_filter[key]
+    if 'requested_additional' not in result and parsed_filter.get('recommended_more'):
+        result['requested_additional'] = parsed_filter['recommended_more']
     result['needs_more_relations'] = bool(result.get('requested_additional'))
     matrices = re.findall(r'matrix is (\d+) x (\d+).*?with weight (\d+)', text)
     if matrices:
@@ -485,6 +494,9 @@ def parse_output(text):
                               for r, c, w in matrices]
         result['matrix'] = result['matrices'][-1]
         result['excess'] = result['matrix']['excess']
+        result['matrix_rows'] = result['matrix']['rows']
+        result['matrix_cols'] = result['matrix']['cols']
+        result['matrix_nnz'] = result['matrix']['nnz']
     factors = [int(m[1]) for m in re.finditer(r'^p(?:rp)?\d+(?: factor)?:\s*(\d+)\s*$', text, re.M)]
     return factors, result
 
@@ -575,7 +587,9 @@ def postprocess(work, job, executable, threads, lock=None, prepare_only=False):
         if summary.get('backend') != 'msieve':
             summary = dict(backend='msieve', identity=identity, phases={}, needs_more_rounds=0)
         if summary.get('identity') != identity:
-            for key in ('matrix', 'matrices', 'excess', 'requested_additional'):
+            for key in ('matrix', 'matrices', 'excess', 'requested_additional', 'recommended_more',
+                        'singletons', 'cliques', 'purge_relations', 'purge_ideals', 'purge_excess',
+                        'target_excess', 'matrix_rows', 'matrix_cols', 'matrix_nnz'):
                 summary.pop(key, None)
         summary.update(counts, identity=identity, product_verified=False)
         if not state['phases'].get('filter'):

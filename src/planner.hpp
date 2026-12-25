@@ -17,7 +17,7 @@
 namespace gnfs {
 
 inline const char* help_text() {
-  return "usage: gnfs N [--cpu] [--plan] [--degree d] [--B n] [--lp n] [--k n] [--width n] [--height n] [--tiles n (0=unlimited)] [--relations-target n (new raw reports, 0=unlimited)] [--log-every n (default=10, 0=no progress)] [--gpu-dispatch-profile auto|bounded|throughput] [--gpu-memory-budget-mib n] [--host-memory-budget-mib n] [--gpu-inflight n (tiles in flight on the GPU, default=6)] [--q n | --q-min n --q-max n] [--q-tiles n] [--checkpoint file] [--fb-cache dir|off] [--la-every n] [--dependencies n (0=all)] [--poly c0,c1,...,c(d-1),m | --poly-file cado.poly] [--poly-keep n] [--audit] [--all] [--auto-q] [--relation-dir directory (implies --sieve-only)] [--exact-audit] [--write-poly file]\n";
+  return "usage: gnfs N [--cpu] [--plan] [--degree d] [--B n] [--lp n] [--k n] [--width n] [--height n] [--tiles n (0=unlimited)] [--relations-target n (new raw reports, 0=unlimited)] [--log-every n (default=10, 0=no progress)] [--gpu-dispatch-profile auto|bounded|throughput] [--pipeline-mode tile|staged] [--stage-queue-cap n (default=8)] [--gpu-memory-budget-mib n] [--host-memory-budget-mib n] [--gpu-inflight n (tiles in flight on the GPU, default=6)] [--q n | --q-min n --q-max n] [--q-tiles n] [--checkpoint file] [--fb-cache dir|off] [--la-every n] [--dependencies n (0=all)] [--poly c0,c1,...,c(d-1),m | --poly-file cado.poly] [--poly-keep n] [--audit] [--all] [--auto-q] [--relation-dir directory (implies --sieve-only)] [--exact-audit] [--write-poly file]\n";
 }
 
 inline void help() { std::cerr << log_stamp() << help_text(); }
@@ -83,6 +83,10 @@ struct PlanConfig {
   std::string fb_cache_opt;
   bool fb_cache_set = false;
   std::string gpu_dispatch_profile = "auto";
+  std::string pipeline_mode = "tile";
+  bool pipeline_mode_set = false;
+  U stage_queue_cap = 8;
+  bool stage_queue_cap_set = false;
 
   std::string settings_json() const {
     std::ostringstream out;
@@ -226,6 +230,13 @@ inline PlanConfig parse_plan(int argc, const char* const* argv) {
         cfg.gpu_dispatch_profile = value;
         continue;
       }
+      if (a == "--pipeline-mode") {
+        if (value != "tile" && value != "staged")
+          throw std::runtime_error("--pipeline-mode must be tile or staged");
+        cfg.pipeline_mode = value;
+        cfg.pipeline_mode_set = true;
+        continue;
+      }
       if (a == "--poly") {
         cfg.poly = value;
         continue;
@@ -282,6 +293,11 @@ inline PlanConfig parse_plan(int argc, const char* const* argv) {
       } else if (a == "--gpu-inflight") {
         if (!x) throw std::runtime_error("--gpu-inflight must be positive");
         cfg.gpu_inflight = x;
+      } else if (a == "--stage-queue-cap") {
+        if (!x || x > 65536)
+          throw std::runtime_error("--stage-queue-cap must be in 1..65536");
+        cfg.stage_queue_cap = x;
+        cfg.stage_queue_cap_set = true;
       } else if (a == "--poly-attempts")
         cfg.attempts = x;
       else if (a == "--poly-primes")
@@ -353,6 +369,29 @@ inline PlanConfig parse_plan(int argc, const char* const* argv) {
           throw std::runtime_error("GNFS_HOST_MEMORY_BUDGET_MIB is out of range");
         cfg.host_memory_mib = x;
         cfg.host_memory_set = true;
+      }
+    }
+  }
+  if (!cfg.pipeline_mode_set) {
+    if (const char* env_mode = std::getenv("GNFS_PIPELINE_MODE")) {
+      std::string ev(env_mode);
+      if (!ev.empty()) {
+        if (ev != "tile" && ev != "staged")
+          throw std::runtime_error("GNFS_PIPELINE_MODE must be tile or staged");
+        cfg.pipeline_mode = ev;
+        cfg.pipeline_mode_set = true;
+      }
+    }
+  }
+  if (!cfg.stage_queue_cap_set) {
+    if (const char* env_cap = std::getenv("GNFS_STAGE_QUEUE_CAP")) {
+      std::string ev(env_cap);
+      if (!ev.empty()) {
+        U x = argnum(ev);
+        if (!x || x > 65536)
+          throw std::runtime_error("GNFS_STAGE_QUEUE_CAP must be in 1..65536");
+        cfg.stage_queue_cap = x;
+        cfg.stage_queue_cap_set = true;
       }
     }
   }
