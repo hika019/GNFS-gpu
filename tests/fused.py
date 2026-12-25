@@ -44,7 +44,15 @@ with tempfile.TemporaryDirectory(prefix='gnfs-fused-') as temp:
                     ('segments-spill', {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_SEGMENT_BITS': '3', 'GNFS_FUSED_BUCKET_CAP': '1', 'GNFS_FUSED_SPILL_CAP': '100000'}),
                     ('rare', {'GNFS_FUSED_SIEVE': '1', 'GNFS_FK_MIN': '64'}),
                     ('rare-segments-spill', {'GNFS_FUSED_SIEVE': '1', 'GNFS_FK_MIN': '64', 'GNFS_FUSED_SEGMENT_BITS': '4', 'GNFS_FUSED_BUCKET_CAP': '1', 'GNFS_FUSED_SPILL_CAP': '100000'}),
-                    ('bucket-overflow', {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_BUCKET_CAP': '1', 'GNFS_FUSED_SPILL_CAP': '1'}),
+                    ('bucket-overflow', {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_BUCKET_CAP': '1', 'GNFS_FUSED_SPILL_CAP': '1', 'GNFS_FUSED_LOCAL_RESCUE': '0'}),
+                    ('local-rescue', {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_BUCKET_CAP': '1', 'GNFS_FUSED_SPILL_CAP': '1', 'GNFS_SIEVE_BITMAP_AUDIT': '1'}),
+                    ('local-rescue-band', {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_ROW_BAND': '4', 'GNFS_FUSED_BUCKET_CAP': '1', 'GNFS_FUSED_SPILL_CAP': '1', 'GNFS_SIEVE_BITMAP_AUDIT': '1'}),
+                    ('row-band-5', {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_ROW_BAND': '5', 'GNFS_SIEVE_BITMAP_AUDIT': '1'}),
+                    ('row-band-4', {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_ROW_BAND': '4', 'GNFS_SIEVE_BITMAP_AUDIT': '1'}),
+                    ('packed', {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_PACKED_BUCKET': '1', 'GNFS_SIEVE_BITMAP_AUDIT': '1'}),
+                    ('packed-band-4', {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_PACKED_BUCKET': '1', 'GNFS_FUSED_ROW_BAND': '4', 'GNFS_SIEVE_BITMAP_AUDIT': '1'}),
+                    ('score16', {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_SCORE16': '1', 'GNFS_SIEVE_BITMAP_AUDIT': '1'}),
+                    ('score16-packed', {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_SCORE16': '1', 'GNFS_FUSED_PACKED_BUCKET': '1', 'GNFS_SIEVE_BITMAP_AUDIT': '1'}),
                     ('list-overflow', {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_LIST_CAP': '1'}),
                     # Resieve: walk instead of the side-0 capture, count+scan+emit, one inline
                     # slot (almost every hit queued), and captured primes of spilled records.
@@ -81,8 +89,18 @@ with tempfile.TemporaryDirectory(prefix='gnfs-fused-') as temp:
                 expected = rows
             assert rows == expected, (case, name)
             counts = {k: int(v) for k, v in re.findall(r'profile count=(\w+) total=(\d+)', result.stderr)}
-            if name == 'bitmap-audit':
-                assert result.stderr.count('sieve_bitmap_audit width=63 height=15 matched_words=30 points=945') == 3, result.stderr
+            if flags.get('GNFS_SIEVE_BITMAP_AUDIT') == '1':
+                assert result.stderr.count('sieve_bitmap_audit width=63 height=15 matched_words=30 points=945') == 3, (name, result.stderr)
+            if name == 'row-band-5':
+                assert counts.get('fused_row_bands') == 9, counts
+            if name == 'row-band-4':
+                assert counts.get('fused_row_bands') == 12, counts
+            if name in ('packed', 'packed-band-4', 'score16-packed'):
+                assert counts.get('fused_packed_tiles') == 3, (name, counts)
+            if name in ('score16', 'score16-packed'):
+                assert counts.get('fused_score16_tiles') == 3, (name, counts)
+            if name.startswith('local-rescue'):
+                assert counts.get('fused_local_rescues', 0) > 0 and 'fused_bucket_fallback' not in counts, (name, counts)
             assert 'resieve_fallback' not in counts or name.startswith(('queue-cap', 'resieve-queue', 'resieve-slots', 'hit-cap')), (name, counts)
             inplace_queued += counts.get('resieve_inplace_queued', 0)
             before = counts.get('resieve_hits_before_filter', 0)
@@ -231,6 +249,98 @@ with tempfile.TemporaryDirectory(prefix='gnfs-fused-') as temp:
         if reference is None:
             reference = rows
         assert rows == reference, (name, len(rows), len(reference))
+    # Issue #14: row-band localized scoring (256/512), 2-pass packed bucket, local band
+    # overflow rescue (CAP=4, SPILL=16), and 16-bit saturated scores across both profiled
+    # and 1-sync non-profiled paths with exact bitmap parity against unfused scoring.
+    env_fast = {k: v for k, v in env.items() if k != 'GNFS_PROFILE'}
+    band_ref = None
+    band_variants = [
+        ('unfused', env, {'GNFS_FUSED_SIEVE': '0'}),
+        ('full-fused', env, {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_ROW_BAND': '0', 'GNFS_SIEVE_BITMAP_AUDIT': '1'}),
+        ('band-256', env, {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_ROW_BAND': '256', 'GNFS_SIEVE_BITMAP_AUDIT': '1'}),
+        ('band-512', env, {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_ROW_BAND': '512', 'GNFS_SIEVE_BITMAP_AUDIT': '1'}),
+        ('band-256-fast', env_fast, {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_ROW_BAND': '256', 'GNFS_SIEVE_BITMAP_AUDIT': '1'}),
+        ('packed-band-512', env, {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_PACKED_BUCKET': '1', 'GNFS_FUSED_ROW_BAND': '512', 'GNFS_SIEVE_BITMAP_AUDIT': '1'}),
+        ('rescue-cap4-spill16', env, {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_ROW_BAND': '256', 'GNFS_FUSED_BUCKET_CAP': '4', 'GNFS_FUSED_SPILL_CAP': '16', 'GNFS_SIEVE_BITMAP_AUDIT': '1'}),
+        ('rescue-cap4-spill16-fast', env_fast, {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_ROW_BAND': '256', 'GNFS_FUSED_BUCKET_CAP': '4', 'GNFS_FUSED_SPILL_CAP': '16', 'GNFS_SIEVE_BITMAP_AUDIT': '1'}),
+        ('score16-band-512', env, {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_SCORE16': '1', 'GNFS_FUSED_ROW_BAND': '512', 'GNFS_SIEVE_BITMAP_AUDIT': '1'}),
+    ]
+    for name, base_env, flags in band_variants:
+        directory = root / f'band-{name}'
+        cmd = [str(binary), '1000000016000000063', '--q-min', '10000', '--q-max', '20000',
+               '--B', '10000', '--lp', '20000', '--k', '1', '--width', '4096', '--height', '1024',
+               '--tiles', '1', '--sieve-only', '--relation-dir', str(directory)]
+        result = subprocess.run(cmd, env=dict(base_env, **flags), capture_output=True, text=True, timeout=180)
+        assert result.returncode == 0, (name, result.stderr)
+        rows = [line for line in (directory / 'tile-0.rels').read_text().splitlines() if not line.startswith('#')]
+        if band_ref is None:
+            band_ref = rows
+        assert rows == band_ref, (name, len(rows), len(band_ref))
+        if flags.get('GNFS_SIEVE_BITMAP_AUDIT') == '1':
+            assert 'sieve_bitmap_audit width=4096 height=1024 matched_words=131072 points=4194304' in result.stderr, (name, result.stderr)
+        if base_env is env and name != 'unfused':
+            counts = {k: int(v) for k, v in re.findall(r'profile count=(\w+) total=(\d+)', result.stderr)}
+            assert counts.get('fused_tiles') == 1 and 'fused_bucket_fallback' not in counts, (name, counts)
+            if name == 'full-fused':
+                assert counts.get('fused_row_bands') == 1, counts
+            elif name == 'band-256':
+                assert counts.get('fused_row_bands') == 4, counts
+            elif name in ('band-512', 'packed-band-512', 'score16-band-512'):
+                assert counts.get('fused_row_bands') == 2, (name, counts)
+            if name == 'packed-band-512':
+                assert counts.get('fused_packed_tiles') == 1, counts
+            if name == 'rescue-cap4-spill16':
+                assert counts.get('fused_local_rescues', 0) > 0 and 'fused_bucket_fallback' not in counts, counts
+            if name == 'score16-band-512':
+                assert counts.get('fused_score16_tiles') == 1, counts
+    print('Issue #14 row-band (256/512) / 2-pass packed / local rescue (cap=4,spill=16) / score16 exact parity OK')
+
+    # Issue #14: 16K width with 16-bit scores (32 KiB shared) and 64 KiB opt-in dynamic shared memory.
+    wide16k_ref = None
+    max_dyn_shared = 0
+    for name, base_env, flags in [
+        ('unfused', env, {'GNFS_FUSED_SIEVE': '0'}),
+        ('score16', env, {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_SCORE16': '1', 'GNFS_SIEVE_BITMAP_AUDIT': '1'}),
+        ('score16-fast', env_fast, {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_SCORE16': '1', 'GNFS_SIEVE_BITMAP_AUDIT': '1'}),
+    ]:
+        directory = root / f'wide16k-{name}'
+        cmd = [str(binary), '10763', '--poly-file', str(root / '0.poly'), '--B', '100', '--lp', '300',
+               '--width', '16384', '--height', '4', '--tiles', '1', '--audit', '--sieve-only', '--relation-dir', str(directory)]
+        result = subprocess.run(cmd, env=dict(base_env, **flags), capture_output=True, text=True, timeout=120)
+        assert result.returncode == 0, (name, result.stderr)
+        m_sh = re.search(r'max_dynamic_shared=(\d+)', result.stderr)
+        if m_sh:
+            max_dyn_shared = max(max_dyn_shared, int(m_sh.group(1)))
+        rows = [line for line in (directory / 'tile-0.rels').read_text().splitlines() if not line.startswith('#')]
+        if wide16k_ref is None:
+            wide16k_ref = rows
+        assert rows == wide16k_ref, (name, len(rows), len(wide16k_ref))
+        if flags.get('GNFS_SIEVE_BITMAP_AUDIT') == '1':
+            assert 'sieve_bitmap_audit width=16384 height=4 matched_words=2048 points=65536' in result.stderr, (name, result.stderr)
+        if name == 'score16':
+            counts = {k: int(v) for k, v in re.findall(r'profile count=(\w+) total=(\d+)', result.stderr)}
+            assert counts.get('fused_tiles') == 1 and counts.get('fused_score16_tiles') == 1, counts
+    if max_dyn_shared >= 65536:
+        for name, base_env, flags in [
+            ('optin64k-bits14', env, {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_SEGMENT_BITS': '14', 'GNFS_SIEVE_BITMAP_AUDIT': '1'}),
+            ('optin64k-flag', env, {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_OPTIN_64K': '1', 'GNFS_SIEVE_BITMAP_AUDIT': '1'}),
+            ('optin64k-fast', env_fast, {'GNFS_FUSED_SIEVE': '1', 'GNFS_FUSED_SEGMENT_BITS': '14', 'GNFS_SIEVE_BITMAP_AUDIT': '1'}),
+        ]:
+            directory = root / f'wide16k-{name}'
+            cmd = [str(binary), '10763', '--poly-file', str(root / '0.poly'), '--B', '100', '--lp', '300',
+                   '--width', '16384', '--height', '4', '--tiles', '1', '--audit', '--sieve-only', '--relation-dir', str(directory)]
+            result = subprocess.run(cmd, env=dict(base_env, **flags), capture_output=True, text=True, timeout=120)
+            assert result.returncode == 0, (name, result.stderr)
+            rows = [line for line in (directory / 'tile-0.rels').read_text().splitlines() if not line.startswith('#')]
+            assert rows == wide16k_ref, (name, len(rows), len(wide16k_ref))
+            assert 'sieve_bitmap_audit width=16384 height=4 matched_words=2048 points=65536' in result.stderr, (name, result.stderr)
+            if base_env is env:
+                counts = {k: int(v) for k, v in re.findall(r'profile count=(\w+) total=(\d+)', result.stderr)}
+                assert counts.get('fused_tiles') == 1 and counts.get('fused_optin_64k_tiles') == 1, (name, counts)
+        print(f'Issue #14 16K 64 KiB opt-in shared memory (max_dynamic_shared={max_dyn_shared}) exact parity OK')
+    else:
+        print(f'Issue #14 16K 64 KiB opt-in skipped (GPU max_dynamic_shared={max_dyn_shared} < 65536)')
+
 assert blocks > 1, 'the in-place CSR never used more than one block'
 assert filter_reduced, 'no CSR shrank after residual filtering'
-print('fused gates / exact norms / odd row widths / 16K segments / wide>2^21 / spill / rare / both overflow fallbacks / resieve queue OK')
+print('fused gates / exact norms / odd row widths / 16K segments / 64K opt-in / score16 / row-band / packed / local rescue / wide>2^21 / spill / rare / both overflow fallbacks / resieve queue OK')

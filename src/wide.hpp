@@ -35,6 +35,7 @@ struct WideBatch {
 WideBatch gpu_wide_batch(Tile t,const std::array<const std::vector<FBRoot>*,2>& base,const std::array<std::vector<FBRoot>,2>& extra,Options o,WideSpec spec,const std::vector<V>& coeff,const std::vector<V>& signs,const std::vector<V>& bound,const std::shared_ptr<const FactorBaseIdentity>& identity,bool reuse_entries,bool keep_rejected=false);
 // Device-pool ledger in bytes/counts since process start (relaxed counters, no device sync).
 struct GpuMemoryStats { U requested_live, requested_peak, bucket_live, bucket_peak, cached_free, reserved, reserved_peak, allocs, cache_hits, trims, h2d_bytes, d2h_bytes; };
+GpuMemoryStats gpu_memory_snapshot();
 GpuMemoryStats gpu_memory_stats();
 void configure_gpu_memory(U bytes);
 void configure_gpu_dispatch(const std::string& profile);
