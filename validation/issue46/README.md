@@ -30,17 +30,23 @@ boundedの追加同期を正しく扱うことを確認する。
 既存の`inflight_gpu / memory_gpu / native_wide_e2e / cpu_e2e / nvrtc_smoke`、
 `kernel_timing_unit / wddm_unit / bench_unit`も成功した。
 
-## 残る受入条件
+## 31分間の WDDM 混在受入試験と強制終了再開検証（2026-12-25 JST）
 
-- 新profileでの30分以上の高密度候補・長い反復・同時負荷とSystem event照会。
-- 実際のtimeout/driver reset後の新プロセス再開。
-- GPU ECM/Brentのcheckpoint可能な短いdispatchへの移行と性能評価。
-- 極端なFK root密度、未実装のGPU Krylov/Mksol等への制約適用。
+既定 WDDM TDR 設定を一切変更せず（`tdr_settings_changed=false`）、RTX 4090 / Windows 11 上で `bounded` プロファイルの 31 分間連続混在ストレス試験（`s3-solo` 60 秒 → `wide-solo` 60 秒 → `mixed` 1,860 秒）および強制終了からの安全再開試験を実施し、全受入条件を満たした（詳細 JSON: `validation/issue46/wddm-31m-bounded.json`）。
 
-CPU引継ぎはworkloadによって性能が下がる。点数上限だけでは全入力のkernel時間を
-保証できない。TDR設定やレジストリは変更しない。Issue #46を自動Closeしない。
+- **実装制約**: 128-bit 補因子分解を `Brent128Lane` チェックポイント付き `cof_wide_split{,8,4}_sliced`（既定 `wide_curves=4` / `wide_brent_steps=65536`）で短時間分割、64-bit `cof_brent_steps` 制限、FK タスク分割（`fk_max_tasks=2^20`）、および GF(2) SpMV / Krylov 向け `SpMvDispatchBudget` + チェックポイント可能チャンク実行を実装。既定 `bounded` は `timing=guarded` で全 launch イベント計測のオーバーヘッドを排除しつつ、`GNFS_KERNEL_TIMING=1` 時は全件計測 + `cuEventSynchronize` 維持 + `pending >= 192` 同期で動作する。
+- **31 分間混在ストレス結果（2026-12-25 13:07:55〜13:41:08 UTC）**:
+  - `application_stress_passed=true`、`no_driver_events_in_queried_window=true`（Windows System イベントログ `Display`/`nvlddmkm` 0 件）。
+  - `mixed_seconds=1869.71 s`（31.16 分）、完了ラン数 `2,680` 件（`mixed/s3` 121 件・`mixed/wide128` 2,467 件・`s3-solo` 5 件・`wide-solo` 87 件）、全終了コード 0、全証明書 SHA-256 一致、128-bit 既知証明書全件一致。
+  - 計測カーネル総数 `27,321,871` launch / サンプル欠落 `0` 件。
+  - 全カーネル最悪 `max_ms = 90.487 ms`（上限 1,000 ms）、最悪 `p99_upper_ms = 90.487 ms`（上限 250 ms、`mixed/wide128: cof_wide_split_sliced`）。`wide128` 単独の `cof_wide_split_sliced` 最大時間は `36.269 ms`（`throughput` 非分割 `cof_wide_split` の `356.68 ms` から −89.8%）。`mixed/s3` の最悪 `p99_upper_ms` は `2.434 ms`（`max_ms = 48.730 ms`）。
+- **性能差（既定 `auto(bounded)` vs `throughput`、3 回中央値、warm キャッシュ）**:
+  - RSA-110（4K×2K, 4,000 タイル）: `auto` `8.31 s` vs `throughput` `8.40 s`（−1.1%、全 427,618 件 SHA-256 一致）。
+  - RSA-129 S3-8K（1,760 タイル）: `auto` `7.28 s` vs `throughput` `7.17 s`（+1.5%、全 259,741 件 SHA-256 一致）。
+- **強制終了からの安全再開試験（RSA-129 S3-8K, 200 タイル）**:
+  - 36 シャード確定後にプロセスを強制終了し、新プロセスで同一 `--relation-dir` から再開。既存 36/36 シャードの SHA-256・`mtime` はすべて不変、最終 200 タイル 29,410 件の正規化関係集合は中断なし参照ランと SHA-256 完全一致（`ecfe7bd5f06c...`）。
 
-## 長時間試験前の修正と比較条件
+## 過去の途中中断記録（2026-12-07 JST）
 
 最初のhelperはNより前にprofile引数を置いたため、GPU初期化前に終了した。
 `tools/wddm_stress.py`の引数順を修正し、unit testでNが先頭にあることを確認した。

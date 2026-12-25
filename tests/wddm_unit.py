@@ -142,5 +142,81 @@ class WddmTest(unittest.TestCase):
             self.assertEqual(report['mixed']['power.draw']['mean'],150)
             self.assertEqual(report['mixed']['utilization.gpu']['mean'],95)
 
+    def test_report_cof_wide_split_checkpoints_and_driver_events(self):
+        phase=dict(name='mixed',start_utc='2026-12-02T00:00:00+00:00',end_utc='2026-12-02T00:31:00+00:00')
+        status=dict(phases=[phase],end_utc=phase['end_utc'],failed=False,deadline_reached=False)
+        records=[
+            dict(kind='s3',phase='mixed',wall_seconds=1.2,exit_code=0,gpu_dispatch_profile='bounded',
+                 certificate_matches=True,expected_certificate_present=True,complete_samples=True,
+                 gpu_timing_samples=10,gpu_timing_extra_syncs=1,
+                 kernel_times=[
+                     dict(stage='sieve',kernel='bucket_walk',launches=10,samples=10,dropped=0,
+                          sample_ms=120.0,max_ms=18.0,p99_upper_ms=18.0),
+                 ]),
+            dict(kind='wide128',phase='mixed',wall_seconds=2.5,exit_code=0,gpu_dispatch_profile='bounded',
+                 certificate_matches=True,expected_certificate_present=True,complete_samples=True,
+                 gpu_timing_samples=12,gpu_timing_extra_syncs=2,
+                 kernel_times=[
+                     dict(stage='cofactor',kernel='cof_wide_split',launches=12,samples=12,dropped=0,
+                          sample_ms=960.0,max_ms=110.0,p99_upper_ms=95.0),
+                 ]),
+            dict(kind='wide128',phase='mixed',wall_seconds=2.8,exit_code=0,gpu_dispatch_profile='bounded',
+                 certificate_matches=True,expected_certificate_present=True,complete_samples=True,
+                 gpu_timing_samples=16,gpu_timing_extra_syncs=3,
+                 kernel_times=[
+                     dict(stage='cofactor',kernel='cof_wide_split',launches=16,samples=16,dropped=0,
+                          sample_ms=1440.0,max_ms=145.0,p99_upper_ms=140.0),
+                 ]),
+        ]
+        summary=wddm_report.summarize(status,records)
+        self.assertTrue(summary['checks']['dispatch_budget_met'])
+        self.assertTrue(summary['application_stress_passed'])
+        wide_k=summary['groups']['mixed/wide128']['kernels']['cofactor/cof_wide_split']
+        self.assertEqual(wide_k['launches'],28)
+        self.assertEqual(wide_k['samples'],28)
+        self.assertEqual(wide_k['dropped'],0)
+        self.assertEqual(wide_k['max_ms'],145.0)
+        self.assertEqual(wide_k['worst_run_p99_upper_ms'],140.0)
+        self.assertEqual(wide_k['samples_over_250_ms_lower_bound'],0)
+
+        # Exceeding p99_upper_ms > 250 on any cof_wide_split checkpoint run fails dispatch_budget_met.
+        records[2]['kernel_times'][0]['p99_upper_ms']=255.0
+        bad_summary=wddm_report.summarize(status,records)
+        self.assertFalse(bad_summary['checks']['dispatch_budget_met'])
+        self.assertFalse(bad_summary['application_stress_passed'])
+        records[2]['kernel_times'][0]['p99_upper_ms']=140.0
+
+        # End-to-end wddm_report.main() driver_events checks: clean passes, non-empty/unavailable/truncated fails.
+        with tempfile.TemporaryDirectory() as temp:
+            run_dir=Path(temp)/'run'
+            run_dir.mkdir()
+            (run_dir/'status.json').write_text(json.dumps(status),encoding='utf-8')
+            (run_dir/'runs.jsonl').write_text(''.join(json.dumps(r)+'\n' for r in records),encoding='utf-8')
+            (run_dir/'gpu.csv').write_text(
+                'timestamp, power.draw [W], utilization.gpu [%]\n'
+                '2026/12/02 00:05:00.000, 180 W, 85 %\n',
+                encoding='utf-8',
+            )
+            out_path=Path(temp)/'report.json'
+            def run_main_with_events(driver_events_obj):
+                (run_dir/'driver-events.json').write_text(json.dumps(driver_events_obj),encoding='utf-8')
+                with patch.object(sys,'argv',['wddm_report','--run-dir',str(run_dir),
+                                              '--gpu-utc-offset-hours','0','--out',str(out_path)]):
+                    wddm_report.main()
+                return json.loads(out_path.read_text(encoding='utf-8'))
+
+            clean=run_main_with_events(dict(available=True,events=[],truncated=False))
+            self.assertTrue(clean['application_stress_passed'])
+            self.assertTrue(clean['no_driver_events_in_queried_window'])
+
+            non_empty=run_main_with_events(dict(available=True,events=[dict(id=4101,provider='Display')],truncated=False))
+            self.assertFalse(non_empty['no_driver_events_in_queried_window'])
+
+            unavailable=run_main_with_events(dict(available=False,events=[],truncated=False))
+            self.assertFalse(unavailable['no_driver_events_in_queried_window'])
+
+            truncated=run_main_with_events(dict(available=True,events=[],truncated=True))
+            self.assertFalse(truncated['no_driver_events_in_queried_window'])
+
 
 if __name__=='__main__':unittest.main()

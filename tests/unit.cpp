@@ -19,6 +19,45 @@ int main(){
   Options automatic=capped;automatic.mfb0=automatic.mfb1=0;
   assert(cofactor_margin(capped)==cofactor_margin(automatic));
   Side impossible{};impossible.rem=U(1)<<51;classify(impossible,capped);assert(impossible.status==2);
+  // Issue #11: Side-specific calibrated cofactor margin must not inflate the stricter side.
+  Options asym{};asym.k=2;asym.lpb0=24;asym.lpb1=28;asym.mfb0=48;asym.mfb1=56;asym.slack=16;
+  auto b0=side_margin_breakdown(asym,0),b1=side_margin_breakdown(asym,1);
+  assert(b0.quantization_margin==32&&b0.fp_error_margin==16&&b0.uncounted_power_margin==80&&b0.slack==16);
+  assert(b0.total()==side_cofactor_margin(asym,0)&&b1.total()==side_cofactor_margin(asym,1));
+  assert(b0.total()<b1.total());
+  assert(cofactor_margin(asym)==b1.total());
+  // Exact ceiling of 64*ln(2)*mfb must be strictly <= 45*mfb for large mfb and >= floor(64*ln(2)*mfb).
+  assert(mfb_weight_upper(56)>=U(64.0*std::log(2.0)*56.0)&&mfb_weight_upper(56)<=45ULL*56ULL);
+  assert(mfb_weight_upper(112)>=U(64.0*std::log(2.0)*112.0)&&mfb_weight_upper(112)<45ULL*112ULL);
+  // Tight mfb cap on side 0 only reduces side 0 margin, leaving side 1 untouched.
+  Options tight0=asym;tight0.mfb0=36;
+  assert(side_cofactor_margin(tight0,0)<side_cofactor_margin(asym,0));
+  assert(side_cofactor_margin(tight0,1)==side_cofactor_margin(asym,1));
+  // Issue #91: 32-bit fast fk_reduce matches 64-bit Euclidean reference and basis invariant at normal and boundary moduli.
+  auto fk_reduce_ref64=[](I m,I R,I w){
+   I a0=-m,a1=0,b0=R,b1=1;
+   while(true){
+    if(b0<w){if(b0>0){I k=(1-w-a0+b0-1)/b0;a0+=k*b0;a1+=k*b1;}break;}
+    I k=(-a0)/b0;a0+=k*b0;a1+=k*b1;
+    if(a0>-w){if(a0<0){I d=-a0,k2=(b0-w+d)/d;b0+=k2*a0;b1+=k2*a1;}break;}
+    k=b0/(-a0);b0+=k*a0;b1+=k*a1;
+   }
+   return FK{a0,a1,b0,b1};
+  };
+  for(I m:{I(4099),I(262147),I(1000003),I(1073741823),I(1073741824),I(2147483647),I(3000000019LL)}){
+   for(I w:{I(256),I(4096),I(8192)}){
+    if(m<w)continue;
+    for(I R:{I(0),I(1),I(w-1),I(w),I(m-1),I(m/3+7),I((m*7)/11)}){
+     FK f=fk_reduce(m,R,w),ref=fk_reduce_ref64(m,R,w);
+     assert(f.a0==ref.a0&&f.a1==ref.a1&&f.b0==ref.b0&&f.b1==ref.b1);
+     if(f.a0<0&&f.b0>0){assert(-w<f.a0&&f.b0<w&&f.b0-f.a0>=w);}
+     else{assert(f.a0<=0&&f.b0>=0&&f.b0-f.a0>=w);}
+     assert(f.a1>=0&&f.b1>=0);
+     assert(f.b0*f.a1-f.a0*f.b1==m);
+     assert((f.a0-R*f.a1)%m==0&&(f.b0-R*f.b1)%m==0);
+    }
+   }
+  }
  }
  std::mt19937_64 rng(42);
  for(int i=0;i<10000;i++){

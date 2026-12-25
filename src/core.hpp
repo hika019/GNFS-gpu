@@ -95,7 +95,18 @@ HD inline U floor_sum(U n,U m,U a,U b){U ans=0;while(n){if(a>=m){ans+=(n*(n-1)/2
 // point (in increasing y) is p+a, p+b or p+a+b: O(1) per hit instead of O(1) per row.
 // Degenerate bases (b0 == 0 or a0 == 0) keep a single column and step by b or a.
 struct FK{I a0,a1,b0,b1;};
-HD inline FK fk_reduce(I m,I R,I w){I a0=-m,a1=0,b0=R,b1=1;
+HD inline FK fk_reduce(I m,I R,I w){
+ if(m<=1073741823&&w<=1073741823){
+  int a0=-int(m),a1=0,b0=int(R),b1=1,wi=int(w);
+  while(true){
+   if(b0<wi){if(b0>0){int k=(1-wi-a0+b0-1)/b0;a0+=k*b0;a1+=k*b1;}break;}
+   int k=(-a0)/b0;a0+=k*b0;a1+=k*b1;
+   if(a0>-wi){if(a0<0){int d=-a0,k2=(b0-wi+d)/d;b0+=k2*a0;b1+=k2*a1;}break;}
+   k=b0/(-a0);b0+=k*a0;b1+=k*a1;
+  }
+  return {I(a0),I(a1),I(b0),I(b1)};
+ }
+ I a0=-m,a1=0,b0=R,b1=1;
  while(true){
   if(b0<w){if(b0>0){I k=(1-w-a0+b0-1)/b0;a0+=k*b0;a1+=k*b1;}break;}
   I k=(-a0)/b0;a0+=k*b0;a1+=k*b1;
@@ -121,8 +132,27 @@ HD inline bool times(I a,I b,I &r){U x=mag(a),y=mag(b);if(y&&x>U(INT64_MAX)/y)re
 HD inline bool plus(I a,I b,I &r){if((b>0&&a>INT64_MAX-b)||(b<0&&a<INT64_MIN-b))return false;r=a+b;return true;}
 HD inline bool norm(Poly f,Candidate c,int side,I &n){I a=c.a,b=c.b,v,tmp,bp=1;if(!side){return times(f.m,b,tmp)&&plus(a,-tmp,n);}v=f.c[3];for(int k=2;k>=0;--k){if(!times(bp,b,bp)||!times(v,a,v)||!times(f.c[k],bp,tmp)||!plus(v,tmp,v))return false;}n=v;return true;}
 HD inline V weight(U p){return V(64.0*log(double(p))+0.5);}
-HD inline U cofactor_margin(Options o){U a=U(o.k)*weight(side_options(o,0).lp),b=U(o.k)*weight(side_options(o,1).lp);if(o.mfb0&&U(45)*o.mfb0<a)a=U(45)*o.mfb0;if(o.mfb1&&U(45)*o.mfb1<b)b=U(45)*o.mfb1;return (a>b?a:b)+o.slack+128;}
-HD inline bool keep(Poly f,Tile t,V pos,V s0,V s1,Options o){Candidate c=point(t,pos);if(c.b<=0||gcd(mag(c.a),mag(c.b))!=1)return false;I a,b;if(!norm(f,c,0,a)||!norm(f,c,1,b))return true; if(!a||!b)return false;if(o.all)return true;double margin=64.0*o.k*log(double(o.lp))+o.slack+64;return double(s0)+margin>=64.0*log(double(mag(a)))&&double(s1)+margin>=64.0*log(double(mag(b)));}
+struct SideMarginBreakdown {
+ U cofactor_bound;
+ U quantization_margin;
+ U fp_error_margin;
+ U uncounted_power_margin;
+ U slack;
+ HD U total()const{return cofactor_bound+quantization_margin+fp_error_margin+uncounted_power_margin+slack;}
+};
+HD inline U mfb_weight_upper(V mfb){return (U(mfb)*4436142ULL+99999ULL)/100000ULL;}
+HD inline SideMarginBreakdown side_margin_breakdown(Options o,int side){
+ Options so=side_options(o,side);
+ U bound=U(o.k)*weight(so.lp);
+ V mfb=side?o.mfb1:o.mfb0;
+ if(mfb){U cap=mfb_weight_upper(mfb);if(cap<bound)bound=cap;}
+ // Calibrated conservative safety budget per side:
+ // 32 (weight quantization rounding) + 16 (FP/scale boundary) + 80 (uncounted prime powers > powerlimit) = 128.
+ return {bound,32,16,80,U(o.slack)};
+}
+HD inline U side_cofactor_margin(Options o,int side){return side_margin_breakdown(o,side).total();}
+HD inline U cofactor_margin(Options o){U m0=side_cofactor_margin(o,0),m1=side_cofactor_margin(o,1);return m0>m1?m0:m1;}
+HD inline bool keep(Poly f,Tile t,V pos,V s0,V s1,Options o){Candidate c=point(t,pos);if(c.b<=0||gcd(mag(c.a),mag(c.b))!=1)return false;I a,b;if(!norm(f,c,0,a)||!norm(f,c,1,b))return true; if(!a||!b)return false;if(o.all)return true;double m0=64.0*o.k*log(double(side_options(o,0).lp))+o.slack+64,m1=64.0*o.k*log(double(side_options(o,1).lp))+o.slack+64;return double(s0)+m0>=64.0*log(double(mag(a)))&&double(s1)+m1>=64.0*log(double(mag(b)));}
 HD inline void init(Side &s,Poly f,Candidate c,int side){s.n=s.rem=0;s.size=s.small=0;s.status=0;I n;if(!norm(f,c,side,n)){s.status=4;return;}s.n=s.rem=mag(n);if(!s.n)s.status=2;}
 HD inline void strip(Side &s,U p){if(s.status||p<2)return;while(s.rem%p==0){if(s.size==MAXF){s.status=3;return;}s.factors[s.size++]=p;s.rem/=p;}s.small=s.size;}
 HD inline bool append(Side &s,U p,Options o){if(p>o.lp||s.size-s.small>=o.k){s.status=2;return false;}if(s.size==MAXF){s.status=3;return false;}s.factors[s.size++]=p;return true;}

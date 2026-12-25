@@ -317,6 +317,39 @@ int main(){
      V st0=0;d.check(d.cuMemcpyDtoH_v2(&st0,d_wst,sizeof(V)),"read lp reject status");
      assert(st0==UINT32_MAX-1);
     }
+    // (d) Issue #46: Checkpointed multi-slice cof_wide_split_sliced matches monolithic cof_wide_split bit-identically.
+    {
+     Big Nslice=Big(p2)*p3;
+     std::vector<V> sres(2*WL,0);
+     {Big tmp=Nslice;for(V j=0;j<WL;j++){sres[j]=(tmp&0xffffffff).convert_to<V>();tmp>>=32;}}
+     sres[WL]=1;
+     CUdeviceptr d_sres=allocate(sres.size()*sizeof(V),sres.data());
+     CUdeviceptr d_bckpt=allocate(32*sizeof(Brent128Lane),nullptr);
+     CUdeviceptr d_pend=allocate(sizeof(V),nullptr);
+     Options sopt;sopt.lp=U(1)<<40;sopt.k=4;sopt.curves=4;sopt.ecm_b1=100;sopt.rho=65536;
+     // Reference single launch
+     d.check(d.cuMemcpyHtoD_v2(d_wst,wst.data(),wst.size()*sizeof(V)),"reset slice ref status");
+     d.check(d.cuMemsetD8_v2(d_wfac,0,2*Wstride*sizeof(U)),"zero slice ref fac");
+     d.launch("cof_wide_split",1,32,d_wlist,d_wcnt,V(1),WL,WL,d_sres,int(0),d_wpos,sopt,Wstride,d_wst,d_wfac,int(0),schedule,V(powers.size()),CUdeviceptr(0),V(0),V(0),CUdeviceptr(0),V(0));
+     V ref_st=0;std::vector<U> ref_fac(Wstride,0);
+     d.check(d.cuMemcpyDtoH_v2(&ref_st,d_wst,sizeof(V)),"read slice ref status");
+     d.check(d.cuMemcpyDtoH_v2(ref_fac.data(),d_wfac,Wstride*sizeof(U)),"read slice ref fac");
+     // Multi-slice checkpointed launch (2 curves/slice, 4096 Brent steps/slice)
+     d.check(d.cuMemcpyHtoD_v2(d_wst,wst.data(),wst.size()*sizeof(V)),"reset slice status");
+     d.check(d.cuMemsetD8_v2(d_wfac,0,2*Wstride*sizeof(U)),"zero slice fac");
+     d.check(d.cuMemsetD8_v2(d_carry,0,2*sizeof(WideCarry)),"zero slice carry");
+     V slices=0,rem=1;
+     while(rem&&slices<64){
+      V zero=0;d.check(d.cuMemcpyHtoD_v2(d_pend,&zero,sizeof(V)),"zero slice pending");
+      d.launch("cof_wide_split_sliced",1,32,d_wlist,d_wcnt,V(1),WL,WL,d_sres,int(0),d_wpos,sopt,Wstride,d_wst,d_wfac,int(0),schedule,V(powers.size()),CUdeviceptr(0),V(0),V(0),d_carry,V(0),V(2),U(4096),d_bckpt,d_pend);
+      d.check(d.cuMemcpyDtoH_v2(&rem,d_pend,sizeof(V)),"read slice pending");
+      ++slices;
+     }
+     V got_st=0;std::vector<U> got_fac(Wstride,0);
+     d.check(d.cuMemcpyDtoH_v2(&got_st,d_wst,sizeof(V)),"read slice status");
+     d.check(d.cuMemcpyDtoH_v2(got_fac.data(),d_wfac,Wstride*sizeof(U)),"read slice fac");
+     assert(slices>=2&&rem==0&&got_st==ref_st&&got_fac==ref_fac);
+    }
    }
    // 4) coop_ecm / cof_coop respects o.curves == 0 (no rogue lane curves) and o.curves > blockDim.x waves.
    {

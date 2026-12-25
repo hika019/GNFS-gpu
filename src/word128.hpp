@@ -101,10 +101,13 @@ HD inline bool wprime128(const WMont128& m){
  return true;
 }
 struct WXZ { W128 x,z; };
-// Compact cheap -> full cofactorization carry-over state for 65..128-bit sides (Issue #5).
+// Compact cheap -> full and bounded-slice cofactorization carry-over state for 65..128-bit sides (Issues #5, #46).
+// flags bit 0: carry state valid; bit 1: Brent128Lane checkpoint active for stack[top-1].
 constexpr int WIDE_CARRY_MAX=8;
 struct WideCarry { W128 stack[WIDE_CARRY_MAX]; U output[WIDE_CARRY_MAX]; V top,nf,curve_skip,flags; };
 static_assert(sizeof(WideCarry)==208,"WideCarry ABI");
+struct Brent128Lane { W128 x,y,c; U r,k_pos,used; V phase,dead; };
+static_assert(sizeof(Brent128Lane)==80,"Brent128Lane ABI");
 HD inline WXZ wdbl128(WXZ p,W128 a,const WMont128& m){W128 u=m.plus(p.x,p.z),v=m.minus(p.x,p.z);u=m.prod(u,u);v=m.prod(v,v);W128 d=m.minus(u,v);return {m.prod(u,v),m.prod(d,m.plus(v,m.prod(a,d)))};}
 HD inline WXZ wadd128(WXZ p,WXZ q,WXZ d,const WMont128& m){W128 a=m.prod(m.plus(p.x,p.z),m.minus(q.x,q.z)),b=m.prod(m.minus(p.x,p.z),m.plus(q.x,q.z)),s=m.plus(a,b),t=m.minus(a,b);return {m.prod(d.z,m.prod(s,s)),m.prod(d.x,m.prod(t,t))};}
 HD inline WXZ wladder128(WXZ p,U k,W128 a,const WMont128& m){if(k==1)return p;if(!k)return {m.one,W128()};WXZ x=p,y=wdbl128(p,a,m);int bit=63;while(bit>0&&!(k&(U(1)<<bit)))--bit;for(--bit;bit>=0;--bit){WXZ z=wadd128(x,y,p,m);if(k&(U(1)<<bit)){x=z;y=wdbl128(y,a,m);}else{y=z;x=wdbl128(x,a,m);}}return x;}

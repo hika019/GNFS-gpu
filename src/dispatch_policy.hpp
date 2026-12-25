@@ -7,13 +7,17 @@
 namespace gnfs {
 struct DispatchPolicy {
  bool bounded=false;uint64_t max_points=uint64_t(1)<<25;
- // Bounded-mode GPU cofactoring caps (Issue #76): keep individual launches
+ // Bounded-mode GPU cofactoring caps (Issue #76 / #46): keep individual launches
  // small for WDDM TDR safety and bound per-tile wall-clock spend; any
  // remaining unresolved candidates are handed off to CPU (never dropped).
  uint64_t cof_max_jobs=4096;
  uint64_t wide_cof_max_jobs=256;
  double cof_time_budget_ms=250.0;
  uint64_t cof_max_chunks=64;
+ uint64_t wide_cof_max_curves=4;          // max 128-bit ECM curves per single bounded launch slice
+ uint64_t wide_cof_brent_steps=65536;     // max 128-bit Brent steps per single bounded launch slice
+ uint64_t cof_brent_steps=131072;         // max 64-bit Brent steps cap for bounded launch slice
+ uint64_t fk_max_tasks=uint64_t(1)<<20;   // max FK/bucket_walk tasks per single bounded launch
  static DispatchPolicy select(const std::string& profile,bool watchdog){
   if(profile=="auto")return {watchdog};
   if(profile=="bounded")return {true};
@@ -32,6 +36,18 @@ struct DispatchPolicy {
  void set_cof_max_chunks(const std::string& value){
   cof_max_chunks=parse_uint_range(value,0,1024,"GNFS_DISPATCH_COF_MAX_CHUNKS");
  }
+ void set_wide_cof_max_curves(const std::string& value){
+  wide_cof_max_curves=parse_uint_range(value,1,1024,"GNFS_DISPATCH_WIDE_CURVES");
+ }
+ void set_wide_cof_brent_steps(const std::string& value){
+  wide_cof_brent_steps=parse_uint_range(value,1024,16777216,"GNFS_DISPATCH_WIDE_BRENT_STEPS");
+ }
+ void set_cof_brent_steps(const std::string& value){
+  cof_brent_steps=parse_uint_range(value,1024,16777216,"GNFS_DISPATCH_COF_BRENT_STEPS");
+ }
+ void set_fk_max_tasks(const std::string& value){
+  fk_max_tasks=parse_uint_range(value,1024,16777216,"GNFS_DISPATCH_FK_MAX_TASKS");
+ }
  void set_cof_time_budget_ms(const std::string& value){
   if(value.empty())throw std::invalid_argument("GNFS_DISPATCH_COF_BUDGET_MS must be a finite number in 0..10000");
   size_t pos=0;double ms=0.0;
@@ -45,6 +61,18 @@ struct DispatchPolicy {
   if(!bounded)return remaining;
   uint64_t cap=wide?wide_cof_max_jobs:cof_max_jobs;
   return std::min<uint64_t>(remaining,cap);
+ }
+ uint64_t wide_curves_per_slice(uint64_t remaining_curves)const{
+  if(!bounded)return remaining_curves;
+  return std::min<uint64_t>(remaining_curves,wide_cof_max_curves);
+ }
+ uint64_t wide_brent_steps_per_slice(uint64_t remaining_steps)const{
+  if(!bounded)return remaining_steps;
+  return std::min<uint64_t>(remaining_steps,wide_cof_brent_steps);
+ }
+ uint64_t fk_task_chunk_size(uint64_t remaining_tasks)const{
+  if(!bounded)return remaining_tasks;
+  return std::min<uint64_t>(remaining_tasks,fk_max_tasks);
  }
  bool can_launch_cof_chunk(double elapsed_ms,uint64_t chunks_launched)const{
   if(!bounded)return true;

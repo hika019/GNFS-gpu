@@ -153,5 +153,175 @@ int main(){
    assert(chunks<=max_chunks);
   }
  }
- std::cout<<"bounded cofactor policy and two-phase short-circuit OK\n";
+ // Issue #46 (ARCH-22): WDDM bounded slice/chunk controls & multi-slice 128-bit cofactor simulation.
+ {
+  auto p=gnfs::DispatchPolicy::select("bounded",false);
+  assert(p.wide_cof_max_curves==4);
+  assert(p.wide_cof_brent_steps==65536);
+  assert(p.cof_brent_steps==131072);
+  assert(p.fk_max_tasks==(uint64_t(1)<<20));
+
+  // Query helpers in bounded mode.
+  assert(p.wide_curves_per_slice(16)==4);
+  assert(p.wide_curves_per_slice(4)==4);
+  assert(p.wide_curves_per_slice(2)==2);
+  assert(p.wide_curves_per_slice(0)==0);
+  assert(p.wide_brent_steps_per_slice(200000)==65536);
+  assert(p.wide_brent_steps_per_slice(65536)==65536);
+  assert(p.wide_brent_steps_per_slice(1000)==1000);
+  assert(p.wide_brent_steps_per_slice(0)==0);
+  assert(p.fk_task_chunk_size(uint64_t(1)<<22)==(uint64_t(1)<<20));
+  assert(p.fk_task_chunk_size(512)==512);
+  assert(p.fk_task_chunk_size(0)==0);
+
+  // Setters with valid boundary and interior values.
+  p.set_wide_cof_max_curves("1");assert(p.wide_cof_max_curves==1&&p.wide_curves_per_slice(10)==1);
+  p.set_wide_cof_max_curves("1024");assert(p.wide_cof_max_curves==1024&&p.wide_curves_per_slice(2000)==1024);
+  p.set_wide_cof_max_curves("3");assert(p.wide_cof_max_curves==3&&p.wide_curves_per_slice(8)==3);
+  p.set_wide_cof_brent_steps("1024");assert(p.wide_cof_brent_steps==1024&&p.wide_brent_steps_per_slice(5000)==1024);
+  p.set_wide_cof_brent_steps("16777216");assert(p.wide_cof_brent_steps==16777216);
+  p.set_wide_cof_brent_steps("32768");assert(p.wide_cof_brent_steps==32768&&p.wide_brent_steps_per_slice(100000)==32768);
+  p.set_cof_brent_steps("1024");assert(p.cof_brent_steps==1024);
+  p.set_cof_brent_steps("16777216");assert(p.cof_brent_steps==16777216);
+  p.set_cof_brent_steps("65536");assert(p.cof_brent_steps==65536);
+  p.set_fk_max_tasks("1024");assert(p.fk_max_tasks==1024&&p.fk_task_chunk_size(5000)==1024);
+  p.set_fk_max_tasks("16777216");assert(p.fk_max_tasks==16777216);
+  p.set_fk_max_tasks("4096");assert(p.fk_max_tasks==4096&&p.fk_task_chunk_size(10000)==4096);
+
+  // Throughput mode ignores all bounded caps.
+  auto tp=gnfs::DispatchPolicy::select("throughput",true);
+  assert(!tp.bounded);
+  assert(tp.wide_curves_per_slice(5000)==5000);
+  assert(tp.wide_brent_steps_per_slice(50000000)==50000000);
+  assert(tp.fk_task_chunk_size(50000000)==50000000);
+
+  // Invalid range rejections for every new setter (including env name in diagnostic).
+  auto expect_invalid=[](auto fn,const char* env_name){
+   bool threw=false;
+   try{fn();}catch(const std::invalid_argument& e){
+    threw=std::string(e.what()).find(env_name)!=std::string::npos;
+   }
+   assert(threw);
+  };
+  for(const auto& bad:{"","0","1025","-1","4x","99999999999999999999999999"}){
+   expect_invalid([&]{p.set_wide_cof_max_curves(bad);},"GNFS_DISPATCH_WIDE_CURVES");
+  }
+  for(const auto& bad:{"","0","1023","16777217","-1","abc","99999999999999999999999999"}){
+   expect_invalid([&]{p.set_wide_cof_brent_steps(bad);},"GNFS_DISPATCH_WIDE_BRENT_STEPS");
+   expect_invalid([&]{p.set_cof_brent_steps(bad);},"GNFS_DISPATCH_COF_BRENT_STEPS");
+   expect_invalid([&]{p.set_fk_max_tasks(bad);},"GNFS_DISPATCH_FK_MAX_TASKS");
+  }
+
+  // Multi-slice checkpointed 128-bit cofactoring simulation.
+  // Each job runs Brent slices (wide_brent_steps_per_slice) then ECM curve slices
+  // (wide_curves_per_slice). If budget/chunks exhaust mid-slice, unresolved WPEND jobs
+  // MUST hand off safely to CPU (never false-rejected).
+  enum State : uint32_t { DONE=1, REJ=UINT32_MAX-1, CPU=UINT32_MAX, WPEND=UINT32_MAX-3 };
+  struct WideJobSpec {
+   bool needs_cpu_immediately;
+   uint64_t brent_split_at; // UINT64_MAX if Brent does not split
+   uint64_t ecm_split_at;   // UINT64_MAX if ECM does not split (true reject)
+   State expected_full;
+  };
+  const uint64_t kTotalBrent=262144;
+  const uint64_t kTotalCurves=12;
+  const std::vector<WideJobSpec> specs={
+   {false, 40000,      UINT64_MAX, DONE}, // splits in Brent slice 1
+   {false, 190000,     UINT64_MAX, DONE}, // splits in Brent slice 3
+   {false, UINT64_MAX, 5,          DONE}, // splits in ECM slice 2
+   {false, UINT64_MAX, UINT64_MAX, REJ }, // true reject only after all Brent + ECM slices finish
+   {false, UINT64_MAX, 11,         DONE}, // splits on final ECM curve
+   {true,  UINT64_MAX, UINT64_MAX, CPU }, // >128-bit or unrepresentable -> immediate CPU fallback
+  };
+  auto run_wide_sim=[&](const gnfs::DispatchPolicy& pol,double ms_per_slice,
+                        uint64_t& chunks_used,uint64_t& brent_slices,uint64_t& ecm_slices){
+   std::vector<uint32_t> state(specs.size(),WPEND);
+   std::vector<uint64_t> brent_done(specs.size(),0);
+   std::vector<uint64_t> curves_done(specs.size(),0);
+   chunks_used=0;brent_slices=0;ecm_slices=0;
+   double elapsed_ms=0.0;
+   if(pol.gpu_cofactor_enabled()){
+    // Phase 1: checkpointed 128-bit Brent slices.
+    uint64_t brent_rem=kTotalBrent;
+    while(brent_rem>0&&pol.can_launch_cof_chunk(elapsed_ms,chunks_used)){
+     bool any_pending=false;
+     for(size_t i=0;i<specs.size();++i)if(state[i]==WPEND)any_pending=true;
+     if(!any_pending)break;
+     uint64_t step=pol.wide_brent_steps_per_slice(brent_rem);
+     for(size_t i=0;i<specs.size();++i){
+      if(state[i]!=WPEND)continue;
+      if(specs[i].needs_cpu_immediately){state[i]=CPU;continue;}
+      brent_done[i]+=step;
+      if(specs[i].brent_split_at<=brent_done[i])state[i]=DONE;
+     }
+     brent_rem-=step;
+     ++chunks_used;++brent_slices;elapsed_ms+=ms_per_slice;
+    }
+    // Phase 2: checkpointed 128-bit ECM curve slices.
+    uint64_t curves_rem=kTotalCurves;
+    while(curves_rem>0&&pol.can_launch_cof_chunk(elapsed_ms,chunks_used)){
+     bool any_pending=false;
+     for(size_t i=0;i<specs.size();++i)if(state[i]==WPEND)any_pending=true;
+     if(!any_pending)break;
+     uint64_t batch=pol.wide_curves_per_slice(curves_rem);
+     for(size_t i=0;i<specs.size();++i){
+      if(state[i]!=WPEND)continue;
+      if(specs[i].needs_cpu_immediately){state[i]=CPU;continue;}
+      curves_done[i]+=batch;
+      if(specs[i].ecm_split_at<curves_done[i])state[i]=DONE;
+      else if(curves_done[i]>=kTotalCurves)state[i]=REJ;
+     }
+     curves_rem-=batch;
+     ++chunks_used;++ecm_slices;elapsed_ms+=ms_per_slice;
+    }
+   }
+   // Finalize: any remaining WPEND jobs hand off to CPU (NEVER rejected).
+   for(auto& s:state)if(s==WPEND)s=CPU;
+   return state;
+  };
+
+  // Case A: Sufficient budget completes all 4 Brent slices + 3 ECM slices with exact outcomes.
+  {
+   auto pol=gnfs::DispatchPolicy::select("bounded",false);
+   pol.set_wide_cof_brent_steps("65536");
+   pol.set_wide_cof_max_curves("4");
+   pol.set_cof_max_chunks("32");
+   pol.set_cof_time_budget_ms("250");
+   uint64_t chunks=0,bs=0,es=0;
+   auto st=run_wide_sim(pol,10.0,chunks,bs,es);
+   assert(bs==4&&es==3&&chunks==7);
+   for(size_t i=0;i<specs.size();++i)assert(st[i]==specs[i].expected_full);
+  }
+  // Case B: Chunk-cap cutoff at every boundary 0..7 produces ZERO false rejections.
+  for(uint64_t cap=0;cap<=7;++cap){
+   auto pol=gnfs::DispatchPolicy::select("bounded",false);
+   pol.set_wide_cof_brent_steps("65536");
+   pol.set_wide_cof_max_curves("4");
+   pol.set_cof_max_chunks(std::to_string(cap));
+   pol.set_cof_time_budget_ms("1000");
+   uint64_t chunks=0,bs=0,es=0;
+   auto st=run_wide_sim(pol,1.0,chunks,bs,es);
+   assert(chunks==cap);
+   for(size_t i=0;i<specs.size();++i){
+    assert(st[i]!=WPEND);
+    if(specs[i].expected_full!=REJ)assert(st[i]!=REJ); // zero false rejections!
+   }
+   if(cap<7)assert(st[3]==CPU); // unfinished reject job safely falls back to CPU
+   else assert(st[3]==REJ);
+  }
+  // Case C: Time-budget cutoff mid-slice hands off remaining WPEND jobs to CPU safely.
+  {
+   auto pol=gnfs::DispatchPolicy::select("bounded",false);
+   pol.set_wide_cof_brent_steps("65536");
+   pol.set_wide_cof_max_curves("4");
+   pol.set_cof_max_chunks("64");
+   pol.set_cof_time_budget_ms("25.0");
+   uint64_t chunks=0,bs=0,es=0;
+   auto st=run_wide_sim(pol,10.0,chunks,bs,es);
+   assert(chunks==3&&bs==3&&es==0); // launches at 0, 10, 20 ms; stops at 30 >= 25 ms
+   assert(st[0]==DONE&&st[1]==DONE);
+   assert(st[2]==CPU&&st[3]==CPU&&st[4]==CPU&&st[5]==CPU);
+  }
+ }
+ std::cout<<"bounded cofactor policy, WDDM slice controls and two-phase short-circuit OK\n";
 }

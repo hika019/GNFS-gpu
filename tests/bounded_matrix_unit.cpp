@@ -778,6 +778,267 @@ void test_early_diagnostics_and_corruption_rejection() {
   }
 }
 
+void test_wddm_bounded_spmv_and_krylov_chunking() {
+  std::cout << "[test] WDDM bounded SpMV/Krylov dispatch chunking and mid-step checkpointing...\n";
+
+  // 1) Invalid SpMvDispatchBudget parameter rejection.
+  {
+    SpMvDispatchBudget bad;
+    bad.bounded = true;
+    bad.max_nnz_per_dispatch = 0;
+    expect_throw<std::invalid_argument>([&] { bad.validate(); });
+
+    bad = SpMvDispatchBudget{};
+    bad.bounded = true;
+    bad.max_rows_per_dispatch = 0;
+    expect_throw<std::invalid_argument>([&] { bad.validate(); });
+
+    bad = SpMvDispatchBudget{};
+    bad.bounded = true;
+    bad.target_slice_ms = 0.0;
+    expect_throw<std::invalid_argument>([&] { bad.validate(); });
+
+    bad = SpMvDispatchBudget{};
+    bad.bounded = true;
+    bad.target_slice_ms = 300.0;
+    bad.observed_limit_ms = 250.0;
+    expect_throw<std::invalid_argument>([&] { bad.validate(); });
+  }
+
+  // 2) Chunk planning invariants: unbounded, row-capped, nnz-capped, and ultra-dense mega-row.
+  {
+    constexpr uint64_t kRows = 256;
+    constexpr uint64_t kCols = 2048;
+    std::vector<std::vector<uint64_t>> rows(static_cast<size_t>(kRows));
+    for (uint64_t r = 0; r < kRows; ++r) {
+      if (r == 5) {
+        // Ultra-dense mega-row: 1500 nonzeros (far exceeds max_nnz_per_dispatch = 200).
+        rows[static_cast<size_t>(r)].reserve(1500);
+        for (uint64_t c = 0; c < 1500; ++c) {
+          rows[static_cast<size_t>(r)].push_back(c);
+        }
+      } else if (r == 6) {
+        // Empty row right after mega-row to verify mega-row stays a strict singleton chunk.
+      } else {
+        for (uint64_t k = 0; k < 12; ++k) {
+          rows[static_cast<size_t>(r)].push_back((r * 7 + k * 53) % kCols);
+        }
+        std::sort(rows[static_cast<size_t>(r)].begin(), rows[static_cast<size_t>(r)].end());
+        rows[static_cast<size_t>(r)].erase(
+            std::unique(rows[static_cast<size_t>(r)].begin(), rows[static_cast<size_t>(r)].end()),
+            rows[static_cast<size_t>(r)].end());
+      }
+    }
+    BoundedGF2Matrix mega_mat = BoundedGF2Matrix::from_rows(kCols, rows, 64u);
+
+    // 2a) Unbounded: single chunk covering the entire matrix.
+    SpMvDispatchBudget unb;
+    unb.bounded = false;
+    const auto unb_chunks = plan_spmv_dispatch_chunks(mega_mat, unb);
+    REQUIRE(unb_chunks.size() == 1);
+    REQUIRE(unb_chunks[0].row_begin == 0);
+    REQUIRE(unb_chunks[0].row_end == kRows);
+    REQUIRE(unb_chunks[0].nnz == mega_mat.nnz());
+    REQUIRE(unb_chunks[0].chunk_index == 0);
+
+    // 2b) Row-capped + nnz-capped with mega-row singleton progress guarantee.
+    SpMvDispatchBudget b;
+    b.bounded = true;
+    b.max_nnz_per_dispatch = 200;
+    b.max_rows_per_dispatch = 20;
+    const auto chunks = plan_spmv_dispatch_chunks(mega_mat, b);
+    REQUIRE(chunks.size() >= 15);
+    uint64_t cursor_row = 0;
+    uint64_t cursor_byte = 0;
+    uint64_t sum_nnz = 0;
+    bool found_mega_singleton = false;
+    for (size_t i = 0; i < chunks.size(); ++i) {
+      const auto& ch = chunks[i];
+      REQUIRE(ch.chunk_index == static_cast<uint64_t>(i));
+      REQUIRE(ch.row_begin == cursor_row);
+      REQUIRE(ch.row_end > ch.row_begin);
+      REQUIRE(ch.num_rows() <= b.max_rows_per_dispatch);
+      REQUIRE(ch.encoded_byte_begin == cursor_byte);
+      REQUIRE(ch.encoded_byte_end >= ch.encoded_byte_begin);
+      if (ch.row_begin == 5) {
+        REQUIRE(ch.row_end == 6);
+        REQUIRE(ch.nnz == 1500);
+        found_mega_singleton = true;
+      } else {
+        REQUIRE(ch.nnz <= b.max_nnz_per_dispatch);
+      }
+      cursor_row = ch.row_end;
+      cursor_byte = ch.encoded_byte_end;
+      sum_nnz += ch.nnz;
+    }
+    REQUIRE(found_mega_singleton);
+    REQUIRE(cursor_row == kRows);
+    REQUIRE(cursor_byte == static_cast<uint64_t>(mega_mat.block().encoded_data().size()));
+    REQUIRE(sum_nnz == mega_mat.nnz());
+
+    // Sparse overload matches BoundedGF2Matrix chunk boundaries identically.
+    const auto sparse_chunks = plan_spmv_dispatch_chunks(mega_mat.to_sparse(), b);
+    REQUIRE(sparse_chunks.size() == chunks.size());
+    for (size_t i = 0; i < chunks.size(); ++i) {
+      REQUIRE(sparse_chunks[i].row_begin == chunks[i].row_begin);
+      REQUIRE(sparse_chunks[i].row_end == chunks[i].row_end);
+      REQUIRE(sparse_chunks[i].nnz == chunks[i].nnz);
+      REQUIRE(sparse_chunks[i].chunk_index == chunks[i].chunk_index);
+    }
+
+    // Chunked SpMV on mega-row matrix is bit-identical to unchunked SpMV.
+    DeterministicRng rng(0x55AA1234ULL);
+    BlockVector64 x(kCols, 0);
+    for (size_t i = 0; i < x.size(); ++i) x[i] = rng.next();
+    MemoryBudgets mb;
+    mb.vram_budget_bytes = 16ULL * kMiB;
+    mb.host_ram_budget_bytes = 64ULL * kMiB;
+    BlockVector64 y_ref, y_chunked;
+    (void)execute_spmv(mega_mat, x, mb, y_ref);
+    const SpMvChunkedReport rep = spmv_chunked(mega_mat, x, b, y_chunked);
+    REQUIRE(rep.completed && !rep.stopped_early);
+    REQUIRE(rep.chunks_executed == chunks.size());
+    REQUIRE(y_chunked == y_ref);
+  }
+
+  // 3) Bit-identical spmv_chunked across ALL 4 memory routes + mid-step checkpoint/resume.
+  {
+    constexpr uint64_t kDim = 2048;
+    BitPackedVector kv;
+    GF2SparseMatrix sparse =
+        build_gnfs_like_matrix(kDim, kDim, 16, 256, 20, 0x46A22ULL, kv);
+    BoundedGF2Matrix mat = BoundedGF2Matrix::from_sparse(sparse, 64u);
+
+    DeterministicRng rng(0x11223344ULL);
+    BlockVector64 x(kDim, 0);
+    for (size_t i = 0; i < x.size(); ++i) x[i] = rng.next();
+    x.set_lane(0u, kv);
+    x.set_lane(63u, kv);
+
+    const uint64_t work_bytes = uint64_t(4) * kDim * sizeof(uint64_t);
+    const uint64_t comp_bytes = mat.compressed_bytes();
+    REQUIRE(comp_bytes > uint64_t(8) * kKiB);
+
+    MemoryBudgets b_incore;
+    b_incore.vram_budget_bytes = 16ULL * kMiB;
+    b_incore.host_ram_budget_bytes = 64ULL * kMiB;
+    b_incore.disk_budget_bytes = 64ULL * kMiB;
+
+    MemoryBudgets b_ooc;
+    b_ooc.vram_reserve_fraction = 0.0;
+    b_ooc.vram_budget_bytes = work_bytes + comp_bytes / uint64_t(2);
+    b_ooc.host_ram_budget_bytes = 64ULL * kMiB;
+    b_ooc.disk_budget_bytes = 64ULL * kMiB;
+    b_ooc.pcie_bandwidth_gbps = 50.0;
+    b_ooc.cpu_bandwidth_gbps = 20.0;
+
+    MemoryBudgets b_cpu = b_ooc;
+    b_cpu.pcie_bandwidth_gbps = 20.0;
+    b_cpu.cpu_bandwidth_gbps = 80.0;
+
+    MemoryBudgets b_ext;
+    b_ext.vram_reserve_fraction = 0.0;
+    b_ext.host_reserve_fraction = 0.0;
+    b_ext.vram_budget_bytes = work_bytes / uint64_t(2);
+    b_ext.host_ram_budget_bytes = work_bytes + comp_bytes / uint64_t(2);
+    b_ext.disk_budget_bytes = 64ULL * kMiB;
+
+    BlockVector64 y_ref;
+    (void)execute_spmv(mat, x, b_incore, y_ref);
+    REQUIRE(y_ref.lane_is_zero(0u));
+    REQUIRE(y_ref.lane_is_zero(63u));
+
+    SpMvDispatchBudget db;
+    db.bounded = true;
+    db.max_nnz_per_dispatch = 6000;
+    db.max_rows_per_dispatch = 256;
+    db.target_slice_ms = 250.0;
+    db.observed_limit_ms = 1000.0;
+
+    struct RouteCase {
+      MemoryBudgets mb;
+      RouteKind expected;
+    };
+    const std::vector<RouteCase> routes = {
+        {b_incore, RouteKind::InCoreCompressed},
+        {b_ooc, RouteKind::OutOfCoreDoubleBuffered},
+        {b_cpu, RouteKind::CpuRamResident},
+        {b_ext, RouteKind::ExternalStorageFallback},
+    };
+    for (const auto& rc : routes) {
+      BlockVector64 y_route;
+      const SpMvChunkedReport rep = spmv_chunked(mat, x, rc.mb, db, y_route);
+      REQUIRE(rep.route == rc.expected);
+      REQUIRE(rep.chunks_planned >= 8);
+      REQUIRE(rep.chunks_executed == rep.chunks_planned);
+      REQUIRE(rep.completed && !rep.stopped_early);
+      REQUIRE(y_route == y_ref);
+    }
+
+    // Mid-step checkpoint and resume on a single Krylov step.
+    SpMvChunkedCheckpoint step_ckpt;
+    BlockVector64 y_step_resumed;
+    uint64_t total_executed = 0;
+    uint64_t pauses = 0;
+    while (!step_ckpt.completed) {
+      uint64_t batch_count = 0;
+      const SpMvChunkedReport seg = krylov_step_bounded(
+          mat, x, b_incore, db, y_step_resumed, &step_ckpt,
+          [&](const SpMvChunkTelemetry&, const SpMvChunkedCheckpoint&) {
+            ++batch_count;
+            return batch_count < 3;  // pause every 3 chunks
+          });
+      total_executed += seg.chunks_executed;
+      if (!seg.completed) {
+        REQUIRE(seg.stopped_early);
+        REQUIRE(step_ckpt.rows_completed > 0 && step_ckpt.rows_completed < kDim);
+        ++pauses;
+      }
+    }
+    REQUIRE(pauses >= 2);
+    REQUIRE(total_executed == step_ckpt.total_chunks);
+    REQUIRE(step_ckpt.rows_completed == kDim);
+    REQUIRE(step_ckpt.nnz_completed == mat.nnz());
+    REQUIRE(y_step_resumed == y_ref);
+
+    // Multi-step Krylov progression (v_5 = A^5 * x) with mid-step checkpointing every 2 chunks!
+    constexpr uint64_t kKrylovSteps = 5;
+    BlockVector64 v_ref = x;
+    for (uint64_t s = 0; s < kKrylovSteps; ++s) {
+      BlockVector64 nxt;
+      (void)execute_spmv(mat, v_ref, b_incore, nxt);
+      v_ref = std::move(nxt);
+    }
+    REQUIRE(v_ref.lane_is_zero(0u));
+    REQUIRE(v_ref.lane_is_zero(63u));
+
+    KrylovCheckpoint kckpt;
+    BlockVector64 v_resumed;
+    uint64_t resume_calls = 0;
+    uint64_t krylov_chunks_total = 0;
+    while (!kckpt.completed) {
+      ++resume_calls;
+      uint64_t chunks_this_call = 0;
+      const SpMvChunkedReport krep = krylov_advance_bounded(
+          mat, x, kKrylovSteps, b_ooc, db, v_resumed, &kckpt,
+          [&](const SpMvChunkTelemetry&, const SpMvChunkedCheckpoint&) {
+            ++chunks_this_call;
+            return chunks_this_call < 2;  // pause every 2 chunks across step boundaries
+          });
+      krylov_chunks_total += krep.chunks_executed;
+      if (!kckpt.completed) {
+        REQUIRE(krep.stopped_early);
+      }
+    }
+    REQUIRE(resume_calls >= kKrylovSteps * 2);
+    REQUIRE(kckpt.step_index == kKrylovSteps);
+    REQUIRE(krylov_chunks_total == kKrylovSteps * step_ckpt.total_chunks);
+    REQUIRE(v_resumed == v_ref);
+    REQUIRE(v_resumed.lane_is_zero(0u));
+    REQUIRE(v_resumed.lane_is_zero(63u));
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -787,6 +1048,7 @@ int main() {
   test_scaled_budget_benchmark_comparison();
   test_factor_base_partitioner();
   test_early_diagnostics_and_corruption_rejection();
+  test_wddm_bounded_spmv_and_krylov_chunking();
   std::cout << "bounded_matrix_unit: ALL TESTS PASSED\n";
   return 0;
 }

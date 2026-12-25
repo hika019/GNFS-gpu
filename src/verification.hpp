@@ -74,19 +74,19 @@ inline WideBatch cpu_wide_chunk(Tile t, const std::array<std::vector<Entry>, 2>&
       }
   std::vector<Candidate> cs;
   std::vector<V> norms, n(R), neg(Lm), tmp(Lm);
-  U margin = cofactor_margin(o);
+  U margin0 = side_cofactor_margin(o, 0), margin1 = side_cofactor_margin(o, 1);
   for (V i = 0; i < out.points; i++) {
     auto c = point(t, i);
     if (c.b == 0 || gcd(mag(c.a), mag(c.b)) != 1) continue;
     if (!wnorm(n.data(), neg.data(), tmp.data(), l.co.data(), l.sg.data(), 1, L0, c.a, c.b))
       throw std::logic_error("CPU limb overflow");
-    if (wzero(n.data(), L0) || (!o.all && score[0][i] + margin < 44 * wfloorbits(n.data(), L0)))
+    if (wzero(n.data(), L0) || (!o.all && score[0][i] + margin0 < 44 * wfloorbits(n.data(), L0)))
       continue;
     if (!wnorm(n.data() + L0, neg.data(), tmp.data(), l.co.data() + U(2) * L0, l.sg.data() + 2,
                l.spec.degree, L1, c.a, c.b))
       throw std::logic_error("CPU limb overflow");
     if (wzero(n.data() + L0, L1) ||
-        (!o.all && U(score[1][i]) + margin + (tile_q(t) > UINT32_MAX ? weight(tile_q(t)) : 0) <
+        (!o.all && U(score[1][i]) + margin1 + (tile_q(t) > UINT32_MAX ? weight(tile_q(t)) : 0) <
                        44 * wfloorbits(n.data() + L0, L1)))
       continue;
     cs.push_back(c);

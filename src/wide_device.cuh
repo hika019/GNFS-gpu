@@ -69,8 +69,8 @@ extern "C" __global__ void walk(const DeviceEntry* es,V ne,Tile t,V chunk,U base
 // Thread id = chunk*ne + entry: chunk 0 runs FK for eligible entries; entries that are
 // not eligible (divisor > 1, unusual tile origin) walk rows [chunk*64, +64) exactly
 // as in walk, so no single thread ever owns a full-height row loop.
-extern "C" __global__ void walk_fk(const DeviceEntry* es,V ne,Tile t,U count,V* score,HitOut h){
- U id=U(blockIdx.x)*blockDim.x+threadIdx.x;if(id>=count)return;Entry e=es[id%ne].get(t);V chunk=V(id/ne);bool ok=fk_ok(e,t);if(ok&&chunk)return;
+extern "C" __global__ void walk_fk(const DeviceEntry* es,V ne,Tile t,U base,U count,V* score,HitOut h){
+ U id=U(blockIdx.x)*blockDim.x+threadIdx.x;if(id>=count)return;id+=base;Entry e=es[id%ne].get(t);V chunk=V(id/ne);bool ok=fk_ok(e,t);if(ok&&chunk)return;
  auto act=[&](V pos){if(!h.mode)atomicAdd(score+pos,e.weight);else hit_at(h,pos,e.p);};
  if(ok){I w=t.w,ht=t.h;FK f=fk_reduce(I(e.mod),I(mul(e.slope,e.rowcoef,e.mod)),w);I x=-t.lo,y=-t.j0;while(y<0)fk_next(f,w,x,y);while(y<ht){act(V(y)*t.w+V(x));fk_next(f,w,x,y);}return;}
  V y0=chunk*64;if(y0>=t.h)return;V y1=t.h-y0<64?t.h:y0+64;for(V y=y0;y<y1;y++){Row r=row(e,t,y);for(V k=0;k<r.count;k++)act(y*t.w+r.first+k*r.step);}
@@ -82,8 +82,8 @@ extern "C" __global__ void walk_fk(const DeviceEntry* es,V ne,Tile t,U count,V* 
 // row_sieve then owns one row in shared memory: the dense congruences (mod < w) and
 // the row's bucket are accumulated with shared atomics and the row is added to global
 // memory once, coalesced.  Weights are < 2048 (64*ln(2^32) < 1420) and w <= 2^21.
-extern "C" __global__ void fk_scatter(const DeviceEntry* es,V ne,Tile t,U count,V* buckets,V* bcount,V cap,V* score){
- U id=U(blockIdx.x)*blockDim.x+threadIdx.x;if(id>=count)return;Entry e=es[id%ne].get(t);V chunk=V(id/ne);bool ok=fk_ok(e,t);if(ok&&chunk)return;
+extern "C" __global__ void fk_scatter(const DeviceEntry* es,V ne,Tile t,U base,U count,V* buckets,V* bcount,V cap,V* score){
+ U id=U(blockIdx.x)*blockDim.x+threadIdx.x;if(id>=count)return;id+=base;Entry e=es[id%ne].get(t);V chunk=V(id/ne);bool ok=fk_ok(e,t);if(ok&&chunk)return;
  auto act=[&](V y,V x){V k=atomicAdd(bcount+y,1u);if(k<cap)buckets[U(y)*cap+k]=(x<<11)|e.weight;else atomicAdd(score+U(y)*t.w+x,e.weight);};
  if(ok){I w=t.w,h=t.h;FK f=fk_reduce(I(e.mod),I(mul(e.slope,e.rowcoef,e.mod)),w);I x=-t.lo,y=-t.j0;while(y<0)fk_next(f,w,x,y);while(y<h){act(V(y),V(x));fk_next(f,w,x,y);}return;}
  V y0=chunk*64;if(y0>=t.h)return;V y1=t.h-y0<64?t.h:y0+64;for(V y=y0;y<y1;y++){Row r=row(e,t,y);for(V k=0;k<r.count;k++)atomicAdd(score+U(y)*t.w+r.first+k*r.step,e.weight);}
@@ -175,11 +175,11 @@ static_assert(sizeof(DeviceWideSpec)==12,"DeviceWideSpec ABI");
 __device__ inline V spec_limbs(DeviceWideSpec sp,int side){return side?sp.limbs:(sp.limbs0?sp.limbs0:sp.limbs);}
 // Exact multi-limb survivor test of point i (the reference semantics); survivors set
 // bit i of the zeroed candidate bitmap.
-__device__ inline void exact_mark(V i,Tile t,DeviceWideSpec sp,const V* co,const V* signs,const V* s0,const V* s1,V bias0,V bias1,Options o,U margin,V* bits,V* error){Candidate c=point(t,i);if(c.b==0)return;V R0=spec_limbs(sp,0),R1=spec_limbs(sp,1);V n[WMAX],neg[WMAX],tmp[WMAX];
+__device__ inline void exact_mark(V i,Tile t,DeviceWideSpec sp,const V* co,const V* signs,const V* s0,const V* s1,V bias0,V bias1,Options o,U margin0,U margin1,V* bits,V* error){Candidate c=point(t,i);if(c.b==0)return;V R0=spec_limbs(sp,0),R1=spec_limbs(sp,1);V n[WMAX],neg[WMAX],tmp[WMAX];
  if(!wnorm(n,neg,tmp,co,signs,1,R0,c.a,c.b)){atomicExch(error,1);return;}
- if(wzero(n,R0)||(!o.all&&s0[i]+bias0+margin<44*wfloorbits(n,R0)))return;
+ if(wzero(n,R0)||(!o.all&&s0[i]+bias0+margin0<44*wfloorbits(n,R0)))return;
  if(!wnorm(n,neg,tmp,co+U(2)*R0,signs+2,sp.degree,R1,c.a,c.b)){atomicExch(error,1);return;}
- if(wzero(n,R1)||(!o.all&&s1[i]+bias1+margin<44*wfloorbits(n,R1)))return;
+ if(wzero(n,R1)||(!o.all&&s1[i]+bias1+margin1<44*wfloorbits(n,R1)))return;
  if(gcd(mag(c.a),mag(c.b))==1)atomicOr(bits+(i>>5),1u<<(i&31));}
 // margin = k*weight(lp)+slack+128, computed once on the host.
 // Float version of surely_above for the prefilter (consumer GPUs run FP64 at 1/64
@@ -266,18 +266,18 @@ extern "C" __global__ void exact_side_list_dev(const V* state,const V* prev_stat
   if(!wzero(n,L)&&U(V(scores[k]+bias))+margin>=44*wfloorbits(n,L))atomicOr(bits+(i>>5),1u<<(i&31));
  }
 }
-extern "C" __global__ void wide_mark(Tile t,DeviceWideSpec sp,const V* co,const V* signs,const double* dco,const V* s0,const V* s1,V bias0,V bias1,Options o,U margin,V* bits,V* error){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=t.w*t.h)return;Candidate c=point(t,i);if(c.b==0)return;
- if(!o.all&&mag(c.a)<(U(1)<<53)&&mag(c.b)<(U(1)<<53)){double fa=double(c.a),fb=double(c.b);if(surely_above(dco,1,fa,fb,s0[i]+bias0+margin)||surely_above(dco+2,sp.degree,fa,fb,s1[i]+bias1+margin))return;}
- exact_mark(i,t,sp,co,signs,s0,s1,bias0,bias1,o,margin,bits,error);}
+extern "C" __global__ void wide_mark(Tile t,DeviceWideSpec sp,const V* co,const V* signs,const double* dco,const V* s0,const V* s1,V bias0,V bias1,Options o,U margin0,U margin1,V* bits,V* error){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=t.w*t.h)return;Candidate c=point(t,i);if(c.b==0)return;
+ if(!o.all&&mag(c.a)<(U(1)<<53)&&mag(c.b)<(U(1)<<53)){double fa=double(c.a),fb=double(c.b);if(surely_above(dco,1,fa,fb,s0[i]+bias0+margin0)||surely_above(dco+2,sp.degree,fa,fb,s1[i]+bias1+margin1))return;}
+ exact_mark(i,t,sp,co,signs,s0,s1,bias0,bias1,o,margin0,margin1,bits,error);}
 // Two-kernel form of wide_mark: a light kernel (no limb arrays, full occupancy) runs
 // the conservative double test on every point and appends the few points it cannot
 // reject; the exact test then runs on that list only.  Same marks as wide_mark; on
 // list overflow the host reruns wide_mark.
-extern "C" __global__ void pre_mark(Tile t,V degree,const double* dco,const float* fco,const V* s0,const V* s1,V bias0,V bias1,U margin,V* list,V* count,V cap,int shift0,int shift1){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=t.w*t.h)return;Candidate c=point(t,i);if(c.b==0)return;
- {float fa=i64f(c.a),fb=i64f(c.b);if(surely_above_f(fco+2,degree,ldexpf(fa,-shift1),ldexpf(fb,-shift1),shift1,s1[i]+bias1+margin))return;if(surely_above_f(fco,1,ldexpf(fa,-shift0),ldexpf(fb,-shift0),shift0,s0[i]+bias0+margin))return;}
- if(mag(c.a)<(U(1)<<53)&&mag(c.b)<(U(1)<<53)){double fa=double(c.a),fb=double(c.b);if(surely_above(dco,1,fa,fb,s0[i]+bias0+margin)||surely_above(dco+2,degree,fa,fb,s1[i]+bias1+margin))return;}
+extern "C" __global__ void pre_mark(Tile t,V degree,const double* dco,const float* fco,const V* s0,const V* s1,V bias0,V bias1,U margin0,U margin1,V* list,V* count,V cap,int shift0,int shift1){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=t.w*t.h)return;Candidate c=point(t,i);if(c.b==0)return;
+ {float fa=i64f(c.a),fb=i64f(c.b);if(surely_above_f(fco+2,degree,ldexpf(fa,-shift1),ldexpf(fb,-shift1),shift1,s1[i]+bias1+margin1))return;if(surely_above_f(fco,1,ldexpf(fa,-shift0),ldexpf(fb,-shift0),shift0,s0[i]+bias0+margin0))return;}
+ if(mag(c.a)<(U(1)<<53)&&mag(c.b)<(U(1)<<53)){double fa=double(c.a),fb=double(c.b);if(surely_above(dco,1,fa,fb,s0[i]+bias0+margin0)||surely_above(dco+2,degree,fa,fb,s1[i]+bias1+margin1))return;}
  V k=atomicAdd(count,1u);if(k<cap)list[k]=i;}
-extern "C" __global__ void wide_mark_list(const V* list,V m,Tile t,DeviceWideSpec sp,const V* co,const V* signs,const V* s0,const V* s1,V bias0,V bias1,Options o,U margin,V* bits,V* error){V k=blockIdx.x*blockDim.x+threadIdx.x;if(k>=m)return;exact_mark(list[k],t,sp,co,signs,s0,s1,bias0,bias1,o,margin,bits,error);}
+extern "C" __global__ void wide_mark_list(const V* list,V m,Tile t,DeviceWideSpec sp,const V* co,const V* signs,const V* s0,const V* s1,V bias0,V bias1,Options o,U margin0,U margin1,V* bits,V* error){V k=blockIdx.x*blockDim.x+threadIdx.x;if(k>=m)return;exact_mark(list[k],t,sp,co,signs,s0,s1,bias0,bias1,o,margin0,margin1,bits,error);}
 // Two-stage single-score mark kernels (Issue #14 / MEM-02, verified in proofs/Mem02.lean):
 // side=1 sets passing bits into `bits`; side=0 reuses the same score buffer and
 // monotonically clears failing bits with atomicAnd, cutting unfused score VRAM by 48.4%.
