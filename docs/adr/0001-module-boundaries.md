@@ -69,3 +69,37 @@ Planner ──> Execution Runtime ──> Algorithm Backend ──> Mathematical
 - 良い点: #41のような順序依存の前提を契約として排除できる。CPU参照の独立性を保ったままbackendを差し替えられる。
 - 代償: 一部でデータの受け渡し（コピー）が増える可能性がある。hot pathで影響がある場合は #44 で測り、契約を保ったまま最適化する。
 - 未決: Relation Storeを自前で持つか、Msieve等の後段の入力形式に寄せるかは #42 の評価後に決める。
+
+## 実装済みモジュール構成（Bazel 境界）
+
+Issue #31 の実装として、`src/main.cpp` の責務をヘッダ単位および Bazel `cc_library` ターゲット単位で分離し、依存の向きをビルド時に強制している。
+
+| ADR-0001 責務 | 主なファイル | Bazel ターゲット |
+|---|---|---|
+| Planner | `src/planner.hpp` | `:planner` |
+| Mathematical Core | `src/math_core.hpp`, `src/core.hpp`, `src/cofactor128.hpp`, `src/limbs.hpp` | `:math_core`, `:core` |
+| Execution Runtime | `src/main.cpp`, `src/tile_reorder.hpp`, `src/verify_pool.hpp` | `:gnfs_native` / `:gnfs_cpu` |
+| Algorithm Backend | `src/gpu.cpp`, `src/device_source.hpp`, `src/memory_pool.hpp`, `cpu_wide` | `:gpu_kernels` |
+| Verification | `src/verification.hpp`, `src/verify_helpers.hpp` | `:verification`, `:verify_helpers` |
+| Relation Store | `src/journal.hpp`, `src/shard_writer.hpp`, `src/fb_cache.hpp` | `:relation_store` |
+
+```mermaid
+flowchart LR
+    P["Planner (:planner / src/planner.hpp)"]
+    ER["Execution Runtime (:gnfs_native, :gnfs_cpu / src/main.cpp)"]
+    AB["Algorithm Backend (:gpu_kernels / src/gpu.cpp)"]
+    MC["Mathematical Core (:math_core, :core / src/math_core.hpp)"]
+    VF["Verification (:verification / src/verification.hpp)"]
+    RS["Relation Store (:relation_store / src/journal.hpp)"]
+
+    P --> MC
+    ER --> P
+    ER --> AB
+    ER --> VF
+    ER --> RS
+    AB --> MC
+    VF --> MC
+    RS --> VF
+```
+
+各モジュールの単体テストは `tests/modules_unit.cpp`（`//:modules_unit`）で独立に検証する。
