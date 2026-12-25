@@ -322,11 +322,46 @@ cc_library(
     deps = [":core", "@boost.multiprecision"],
 )
 
+cc_library(
+    name = "math_core",
+    hdrs = ["src/math_core.hpp"],
+    copts = CXX17,
+    deps = [":core", "@boost.multiprecision"],
+)
+
+cc_library(
+    name = "planner",
+    hdrs = ["src/planner.hpp"],
+    copts = CXX17,
+    deps = [":math_core"],
+)
+
+cc_library(
+    name = "verification",
+    hdrs = ["src/verification.hpp"],
+    copts = CXX17,
+    deps = [":math_core", ":verify_helpers"],
+)
+
+cc_library(
+    name = "relation_store",
+    hdrs = ["src/journal.hpp"],
+    copts = CXX17,
+    deps = [":verification", ":core"],
+)
+
+cc_test(
+    name = "modules_unit",
+    srcs = ["tests/modules_unit.cpp"],
+    copts = CXX17 + ["-UNDEBUG"],
+    deps = [":planner", ":verification", ":relation_store", ":core", "@boost.multiprecision"],
+)
+
 cc_binary(
     name = "gnfs_native",
     copts = CXX17,
     srcs = ["src/main.cpp"],
-    deps = [":core", ":gpu_kernels", ":verify_helpers", "@boost.multiprecision"],
+    deps = [":planner", ":verification", ":relation_store", ":core", ":gpu_kernels", "@boost.multiprecision"],
 )
 
 alias(name = "cuda", actual = ":gnfs")
@@ -336,7 +371,7 @@ cc_binary(
     copts = CXX17,
     srcs = ["src/main.cpp"],
     local_defines = ["CPU_ONLY"],
-    deps = [":core", ":verify_helpers", "@boost.multiprecision"],
+    deps = [":planner", ":verification", ":relation_store", ":core", "@boost.multiprecision"],
 )
 
 alias(name = "cpu", actual = ":gnfs_cpu")
@@ -557,7 +592,7 @@ cc_library(
     srcs = ["src/main.cpp"],
     local_defines = ["main=gnfs_collect_main"],
     copts = CXX17,
-    deps = [":core", ":gpu_kernels", ":verify_helpers", "@boost.multiprecision"],
+    deps = [":planner", ":verification", ":relation_store", ":core", ":gpu_kernels", "@boost.multiprecision"],
 )
 cc_binary(
     name = "memory_stress",

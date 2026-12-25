@@ -56,6 +56,8 @@ Driver::Driver(){
  if(timing)if(auto v=std::getenv("GNFS_KERNEL_SAMPLE_EVERY")){std::string s(v);if(s.empty()||s.find_first_not_of("0123456789")!=std::string::npos)throw std::runtime_error("GNFS_KERNEL_SAMPLE_EVERY must be positive");auto n=std::stoull(s);if(!n||n>UINT32_MAX)throw std::runtime_error("GNFS_KERNEL_SAMPLE_EVERY is out of range");sample_every=unsigned(n);}
  check(cuInit(0),"cuInit");int ordinal=0;if(auto v=std::getenv("GNFS_GPU_DEVICE")){std::string s(v);if(s.empty()||s.find_first_not_of("0123456789")!=std::string::npos)throw std::runtime_error("GNFS_GPU_DEVICE must be a nonnegative integer");size_t at=0;unsigned long x=std::stoul(s,&at);if(at!=s.size()||x>INT_MAX)throw std::runtime_error("GNFS_GPU_DEVICE is out of range");ordinal=int(x);}check(cuDeviceGet(&dev,ordinal),"cuDeviceGet");int major=0,minor=0;check(cuDeviceGetAttribute(&major,75,dev),"compute major");check(cuDeviceGetAttribute(&minor,76,dev),"compute minor");
  int watchdog=0;check(cuDeviceGetAttribute(&watchdog,17,dev),"kernel execution timeout attribute");
+ int mps=0;int mps_r=cuDeviceGetAttribute(&mps,115/*CU_DEVICE_ATTRIBUTE_MEMORY_POOLS_SUPPORTED*/,dev);
+ mem_pools_supported=(mps_r==0)?mps:0;
  dispatch=DispatchPolicy::select(dispatch_profile,watchdog!=0);
  if(dispatch.bounded){
   if(auto value=std::getenv("GNFS_DISPATCH_MAX_POINTS"))dispatch.set_point_limit(value);
@@ -98,20 +100,129 @@ struct PoolBackend {
  bool complete(Event e){int r=driver().cuEventQuery(e);if(r==600)return false;driver().check(r,"pool cuEventQuery");return true;}
  [[noreturn]] void exhausted(const char* message){throw CudaError(2,message);}
 };
+enum class PoolMode { Event, Async, Legacy };
+static PoolMode parse_pool_mode(){
+ const char* v=std::getenv("GNFS_GPU_POOL_MODE");
+ if(!v||!*v||std::strcmp(v,"event")==0)return PoolMode::Event;
+ if(std::strcmp(v,"async")==0)return PoolMode::Async;
+ if(std::strcmp(v,"legacy")==0)return PoolMode::Legacy;
+ throw std::runtime_error(std::string("unknown GNFS_GPU_POOL_MODE: ")+v+" (expected event, async, or legacy)");
+}
+static const char* pool_mode_name(PoolMode m){
+ switch(m){case PoolMode::Event:return "event";case PoolMode::Async:return "async";case PoolMode::Legacy:return "legacy";}
+ return "event";
+}
+static size_t pool_cache_cap(size_t budget,PoolMode mode){
+ constexpr size_t mib=1024u*1024u;
+ if(mode==PoolMode::Legacy)return budget;
+ if(const char* v=std::getenv("GNFS_GPU_CACHE_LIMIT_MIB")){
+  std::string s(v);
+  if(!s.empty()){
+   if(s.find_first_not_of("0123456789")!=std::string::npos)throw std::runtime_error("GNFS_GPU_CACHE_LIMIT_MIB must be a nonnegative integer");
+   unsigned long long x=std::stoull(s);
+   if(x>SIZE_MAX/mib)return budget;
+   return std::min(budget,size_t(x)*mib);
+  }
+ }
+ size_t adaptive=std::clamp(budget/8,size_t(256)*mib,size_t(2048)*mib);
+ return std::min(budget,adaptive);
+}
+class AsyncDriverPool {
+ struct Block {CUdeviceptr ptr;size_t size,requested;Handle stream;std::string purpose;};
+ Handle mempool=nullptr;size_t budget=0,cache_limit=0;std::mutex mutex;
+ std::map<CUdeviceptr,Block> live;PoolStats stats;
+ using Key=std::pair<Handle,std::string>;std::map<Key,PoolStats> groups;
+ PoolStats& group(Handle s,const std::string& p){return groups[{s,p}];}
+ static void add_live(PoolStats& s,size_t n,size_t size){s.requested+=n;s.live+=size;s.requested_peak=std::max(s.requested_peak,s.requested);s.live_peak=std::max(s.live_peak,s.live);s.padding_peak=std::max(s.padding_peak,s.live-s.requested);}
+ void trim_locked(){if(mempool){driver().cuMemPoolTrimTo(mempool,0);++stats.evictions;}}
+public:
+ struct DriverPoolStats {uint64_t reserved_current=0,reserved_high=0,used_current=0,used_high=0;};
+ AsyncDriverPool(size_t limit,size_t cache):budget(limit),cache_limit(std::min(limit,cache)){
+  if(!limit)throw std::invalid_argument("GPU memory budget must be positive");
+  auto& d=driver();
+  if(!d.has_async_mempool())throw std::runtime_error("CUDA stream-ordered memory pools are not supported on this device/driver");
+  d.check(d.cuDeviceGetDefaultMemPool(&mempool,d.dev),"cuDeviceGetDefaultMemPool");
+  uint64_t threshold=uint64_t(cache_limit);
+  d.check(d.cuMemPoolSetAttribute(mempool,4/*CU_MEMPOOL_ATTR_RELEASE_THRESHOLD*/,&threshold),"cuMemPoolSetAttribute");
+ }
+ CUdeviceptr get(size_t n,Handle stream,bool,const std::string& purpose){
+  std::lock_guard<std::mutex> lock(mutex);
+  size_t size=n?n:256;
+  if(size>budget||stats.reserved>budget-size){++stats.budget_retries;trim_locked();}
+  if(size>budget||stats.reserved>budget-size)throw CudaError(2,"GPU memory budget exhausted; reduce --gpu-inflight or increase --gpu-memory-budget-mib");
+  CUdeviceptr ptr=0;
+  int r=driver().cuMemAllocAsync(&ptr,size,stream);
+  if(r==2){++stats.ooms;trim_locked();r=driver().cuMemAllocAsync(&ptr,size,stream);if(r==2)throw CudaError(2,"CUDA allocation exhausted");}
+  driver().check(r,"cuMemAllocAsync");
+  if(auto* pb=driver().active_pinned())pb->dirty=true;
+  try{live.emplace(ptr,Block{ptr,size,n,stream,purpose});}catch(...){driver().cuMemFreeAsync(ptr,stream);throw;}
+  stats.reserved+=size;stats.reserved_peak=std::max(stats.reserved_peak,stats.reserved);++stats.allocs;
+  auto& g=group(stream,purpose);g.reserved+=size;g.reserved_peak=std::max(g.reserved_peak,g.reserved);++g.allocs;add_live(g,n,size);add_live(stats,n,size);
+  return ptr;
+ }
+ void put(CUdeviceptr ptr,bool done=false) noexcept {
+  std::lock_guard<std::mutex> lock(mutex);
+  auto i=live.find(ptr);if(i==live.end())std::terminate();
+  Block b=i->second;live.erase(i);
+  auto& g=group(b.stream,b.purpose);g.requested-=b.requested;g.live-=b.size;g.reserved-=b.size;
+  stats.requested-=b.requested;stats.live-=b.size;stats.reserved-=b.size;
+  Handle free_stream=(done&&current_stream())?current_stream():b.stream;
+  driver().cuMemFreeAsync(ptr,free_stream);
+  if(free_stream==current_stream()){if(auto* pb=driver().active_pinned())pb->dirty=true;}
+ }
+ void completed(Handle){}
+ void trim(){std::lock_guard<std::mutex> lock(mutex);trim_locked();}
+ PoolStats snapshot(){std::lock_guard<std::mutex> lock(mutex);return stats;}
+ std::map<Key,PoolStats> breakdown(){std::lock_guard<std::mutex> lock(mutex);return groups;}
+ DriverPoolStats driver_stats()const{
+  DriverPoolStats ds;
+  if(!mempool||!driver().cuMemPoolGetAttribute)return ds;
+  auto& d=driver();
+  d.cuMemPoolGetAttribute(mempool,5/*CU_MEMPOOL_ATTR_RESERVED_MEM_CURRENT*/,&ds.reserved_current);
+  d.cuMemPoolGetAttribute(mempool,6/*CU_MEMPOOL_ATTR_RESERVED_MEM_HIGH*/,&ds.reserved_high);
+  d.cuMemPoolGetAttribute(mempool,7/*CU_MEMPOOL_ATTR_USED_MEM_CURRENT*/,&ds.used_current);
+  d.cuMemPoolGetAttribute(mempool,8/*CU_MEMPOOL_ATTR_USED_MEM_HIGH*/,&ds.used_high);
+  return ds;
+ }
+ size_t limit()const{return budget;}
+ size_t cache_cap()const{return cache_limit;}
+};
 static size_t memory_budget_override=0;
 void configure_gpu_memory(U bytes){if(bytes>SIZE_MAX)throw std::runtime_error("GPU memory budget exceeds address space");memory_budget_override=size_t(bytes);}
-static size_t pool_budget(){size_t available=0,total=0;CK(cuMemGetInfo_v2(&available,&total));
- size_t automatic=available-available/5;size_t limit=memory_budget_override?std::min(memory_budget_override,automatic):automatic;
- std::cerr<<log_stamp()<<"gpu_pool budget_bytes="<<limit<<" available_bytes="<<available<<" total_bytes="<<total<<" requested_budget_bytes="<<memory_budget_override<<"\n";return limit;}
 struct Pool {
- PoolBackend backend;BoundedPool<PoolBackend> storage{backend,pool_budget(),256u*1024*1024};
- static size_t bucket(size_t n){return memory_class(n);}
- CUdeviceptr get(size_t bytes,bool shared=false,const char* purpose=nullptr){return storage.get(bytes,current_stream(),shared,purpose?purpose:current_kernel_stage());}
- void put(CUdeviceptr p,size_t,bool done=false) noexcept{storage.put(p,done);}
- void trim(){storage.trim();}
- void completed(){storage.completed(current_stream());}
+ PoolBackend backend;
+ PoolMode mode;
+ size_t budget_bytes=0,cache_cap_bytes=0;
+ std::unique_ptr<BoundedPool<PoolBackend>> bounded;
+ std::unique_ptr<AsyncDriverPool> async_pool;
+ Pool():mode(parse_pool_mode()){
+  size_t available=0,total=0;CK(cuMemGetInfo_v2(&available,&total));
+  size_t automatic=available-available/5;
+  budget_bytes=memory_budget_override?std::min(memory_budget_override,automatic):automatic;
+  cache_cap_bytes=pool_cache_cap(budget_bytes,mode);
+  std::cerr<<log_stamp()<<"gpu_pool budget_bytes="<<budget_bytes<<" available_bytes="<<available<<" total_bytes="<<total<<" requested_budget_bytes="<<memory_budget_override<<" pool_mode="<<pool_mode_name(mode)<<" mem_pools_supported="<<driver().mem_pools_supported<<" cache_limit_bytes="<<cache_cap_bytes<<"\n";
+  if(mode==PoolMode::Async){
+   async_pool=std::make_unique<AsyncDriverPool>(budget_bytes,cache_cap_bytes);
+  }else if(mode==PoolMode::Legacy){
+   PoolPolicy legacy_policy;legacy_policy.pow2_classes=true;legacy_policy.allow_cross_stream=false;legacy_policy.trim_on_completed=false;legacy_policy.trim_on_get=false;
+   bounded=std::make_unique<BoundedPool<PoolBackend>>(backend,budget_bytes,cache_cap_bytes,legacy_policy);
+  }else{
+   bounded=std::make_unique<BoundedPool<PoolBackend>>(backend,budget_bytes,cache_cap_bytes);
+  }
+ }
+ static size_t bucket(size_t n);
+ CUdeviceptr get(size_t bytes,bool shared=false,const char* purpose=nullptr){const char* p=purpose?purpose:current_kernel_stage();return async_pool?async_pool->get(bytes,current_stream(),shared,p):bounded->get(bytes,current_stream(),shared,p);}
+ void put(CUdeviceptr p,size_t,bool done=false) noexcept{if(async_pool)async_pool->put(p,done);else bounded->put(p,done);}
+ void trim(){if(async_pool)async_pool->trim();else bounded->trim();}
+ void completed(){if(async_pool)async_pool->completed(current_stream());else bounded->completed(current_stream());}
+ PoolStats snapshot(){return async_pool?async_pool->snapshot():bounded->snapshot();}
+ std::map<std::pair<Handle,std::string>,PoolStats> breakdown(){return async_pool?async_pool->breakdown():bounded->breakdown();}
+ size_t limit()const{return async_pool?async_pool->limit():bounded->limit();}
+ size_t cache_cap()const{return async_pool?async_pool->cache_cap():bounded->cache_cap();}
+ AsyncDriverPool::DriverPoolStats async_driver_stats()const{return async_pool?async_pool->driver_stats():AsyncDriverPool::DriverPoolStats{};}
 };
 static Pool& pool(){static Pool* p=new Pool;return *p;}
+size_t Pool::bucket(size_t n){auto m=pool().mode;if(m==PoolMode::Legacy)return legacy_memory_class(n);if(m==PoolMode::Async)return n;return memory_class(n);}
 GpuMemoryStats gpu_memory_stats(){
  auto& e=sharing_stats();auto counter=[](const std::atomic<U>& x){return static_cast<unsigned long long>(x.load(std::memory_order_relaxed));};
  fprintf(stderr,"%sentry_sharing hits=%llu builds=%llu bypass=%llu lock_wait_ns=%llu live_bytes=%llu peak_bytes=%llu "
@@ -123,10 +234,16 @@ GpuMemoryStats gpu_memory_stats(){
   "pre_bytes_peak=%llu post_bytes_peak=%llu overlap_bytes_peak=%llu overlap_ns_total=%llu overlap_ns_max=%llu compacted_tiles=%llu uncompacted_tiles=%llu\n",
   log_stamp().c_str(),counter(c.filtered),counter(c.kept),counter(c.res_uncompressed),counter(c.res_compressed),
   counter(c.pre_peak),counter(c.post_peak),counter(c.overlap_peak),counter(c.overlap_ns_total),counter(c.overlap_ns_max),counter(c.compacted_tiles),counter(c.uncompacted_tiles));
- auto s=pool().storage.snapshot();auto& g=ledger();
- fprintf(stderr,"%sgpu_pool current_requested=%zu current_live_rounded=%zu current_reserved=%zu free_cached=%zu padding=%zu padding_peak=%zu cache_limit=%zu budget=%zu evictions=%zu budget_retries=%zu allocation_ooms=%zu cross_stream_hits=%zu\n",
- log_stamp().c_str(),s.requested,s.live,s.reserved,s.cached,s.live-s.requested,s.padding_peak,pool().storage.cache_cap(),pool().storage.limit(),s.evictions,s.budget_retries,s.ooms,s.cross_stream_hits);
- for(auto& kv:pool().storage.breakdown()){auto& g=kv.second;
+ auto s=pool().snapshot();auto& g=ledger();
+ fprintf(stderr,"%sgpu_pool current_requested=%zu current_live_rounded=%zu current_reserved=%zu free_cached=%zu padding=%zu padding_peak=%zu cache_limit=%zu budget=%zu evictions=%zu budget_retries=%zu allocation_ooms=%zu cross_stream_hits=%zu event_queries=%zu pool_mode=%s",
+  log_stamp().c_str(),s.requested,s.live,s.reserved,s.cached,s.live-s.requested,s.padding_peak,pool().cache_cap(),pool().limit(),s.evictions,s.budget_retries,s.ooms,s.cross_stream_hits,s.event_queries,pool_mode_name(pool().mode));
+ if(pool().mode==PoolMode::Async){
+  auto ds=pool().async_driver_stats();
+  fprintf(stderr," driver_reserved_current=%llu driver_reserved_high=%llu driver_used_current=%llu driver_used_high=%llu",
+   (unsigned long long)ds.reserved_current,(unsigned long long)ds.reserved_high,(unsigned long long)ds.used_current,(unsigned long long)ds.used_high);
+ }
+ fprintf(stderr,"\n");
+ for(auto& kv:pool().breakdown()){auto& g=kv.second;
  fprintf(stderr,"%sgpu_pool_group stream=%p purpose=%s requested=%zu requested_peak=%zu live_rounded=%zu live_rounded_peak=%zu reserved=%zu reserved_peak=%zu free_cached=%zu padding=%zu padding_peak=%zu allocs=%zu cache_hits=%zu\n",log_stamp().c_str(),kv.first.first,kv.first.second.c_str(),g.requested,g.requested_peak,g.live,g.live_peak,g.reserved,g.reserved_peak,g.cached,g.live-g.requested,g.padding_peak,g.allocs,g.hits);}
  return {s.requested,s.requested_peak,s.live,s.live_peak,s.cached,s.reserved,s.reserved_peak,s.allocs,s.hits,s.evictions,g.h2d.load(),g.d2h.load()};
 }
