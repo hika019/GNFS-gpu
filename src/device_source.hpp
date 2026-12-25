@@ -832,19 +832,46 @@ extern "C" __global__ void fk_scatter(const DeviceEntry* es,V ne,Tile t,U count,
  if(ok){I w=t.w,h=t.h;FK f=fk_reduce(I(e.mod),I(mul(e.slope,e.rowcoef,e.mod)),w);I x=-t.lo,y=-t.j0;while(y<0)fk_next(f,w,x,y);while(y<h){act(V(y),V(x));fk_next(f,w,x,y);}return;}
  V y0=chunk*64;if(y0>=t.h)return;V y1=t.h-y0<64?t.h:y0+64;for(V y=y0;y<y1;y++){Row r=row(e,t,y);for(V k=0;k<r.count;k++)atomicAdd(score+U(y)*t.w+r.first+k*r.step,e.weight);}
 }
+// Issue #14: race-free saturating 16-bit shared-memory score add (two uint16 per uint32 word).
+__device__ inline void atomic_add_sat16(V* sh32,V x,V w){
+ V* word=sh32+(x>>1);V shift=(x&1u)<<4;V old=*word;
+ while(true){
+  V cur=(old>>shift)&0xffffu;if(cur==0xffffu)return;
+  V sum=cur+w;if(sum>0xffffu)sum=0xffffu;
+  V next=(old&~(0xffffu<<shift))|(sum<<shift);
+  V prev=atomicCAS(word,old,next);if(prev==old)return;
+  old=prev;
+ }
+}
+__device__ inline V score_read(const V* sh,V x,int score16){
+ return score16?((sh[x>>1]>>((x&1u)<<4))&0xffffu):sh[x];
+}
 // ranges: triples (lo, hi, cooperative) of dense entries; cooperative ranges (small
 // moduli, many hits per row) are walked by a whole warp per entry. One block scores
 // the column segment [x0,x0+sw) of row y; key selects its bucket. Spilled records
 // of a full bucket are found by scanning the side's bounded spill pool.
-__device__ inline void row_scores(const DeviceEntry* es,const V* ranges,V nr,Tile t,V y,V x0,V sw,V key,const V* buckets,const V* bcount,V cap,const V* spill,V scap,const V* state,V* sh){
+template<bool Packed,bool Score16>
+__device__ inline void row_scores_t(const DeviceEntry* es,const V* ranges,V nr,Tile t,V y,V x0,V sw,V key,const V* buckets,const V* bcount,V cap,const V* spill,V scap,const V* state,V* sh){
  V tid=threadIdx.x,nt=blockDim.x,lane=tid&31,warp=tid>>5,nw=nt>>5;bool whole=sw==t.w;
- for(V x=tid;x<sw;x+=nt)sh[x]=0;__syncthreads();
- for(V g=0;g<nr;g++){V lo=ranges[3*g],hi=ranges[3*g+1];
-  if(ranges[3*g+2]){for(V i=lo+warp;i<hi;i+=nw){Entry e=es[i].get(t);Row r{};if(lane==0){r=row(e,t,y);if(!whole)r=row_segment(r,x0,x0+sw);}r.first=__shfl_sync(0xffffffffu,r.first,0);r.step=__shfl_sync(0xffffffffu,r.step,0);r.count=__shfl_sync(0xffffffffu,r.count,0);for(V k=lane;k<r.count;k+=32)atomicAdd(sh+r.first+k*r.step,e.weight);}}
-  else for(V i=lo+tid;i<hi;i+=nt){Entry e=es[i].get(t);Row r=row(e,t,y);if(!whole)r=row_segment(r,x0,x0+sw);for(V k=0;k<r.count;k++)atomicAdd(sh+r.first+k*r.step,e.weight);}}
- V c=bcount[key],n=c<cap?c:cap;const V* b=buckets+U(key)*cap;for(V k=tid;k<n;k+=nt){V v=b[k];atomicAdd(sh+(v>>11),v&2047u);}
- if(spill&&c>cap){V m=state[1]<scap?state[1]:scap;for(V k=tid;k<m;k+=nt)if(spill[2*U(k)]==key){V v=spill[2*U(k)+1];atomicAdd(sh+(v>>11),v&2047u);}}
+ V zwords=Score16?((sw+1)>>1):sw;
+ for(V x=tid;x<zwords;x+=nt)sh[x]=0;
  __syncthreads();
+ auto add_score=[&](V pos,V w){if constexpr(Score16)atomic_add_sat16(sh,pos,w);else atomicAdd(sh+pos,w);};
+ for(V g=0;g<nr;g++){V lo=ranges[3*g],hi=ranges[3*g+1];
+  if(ranges[3*g+2]){for(V i=lo+warp;i<hi;i+=nw){Entry e=es[i].get(t);Row r{};if(lane==0){r=row(e,t,y);if(!whole)r=row_segment(r,x0,x0+sw);}r.first=__shfl_sync(0xffffffffu,r.first,0);r.step=__shfl_sync(0xffffffffu,r.step,0);r.count=__shfl_sync(0xffffffffu,r.count,0);for(V k=lane;k<r.count;k+=32)add_score(r.first+k*r.step,e.weight);}}
+  else for(V i=lo+tid;i<hi;i+=nt){Entry e=es[i].get(t);Row r=row(e,t,y);if(!whole)r=row_segment(r,x0,x0+sw);for(V k=0;k<r.count;k++)add_score(r.first+k*r.step,e.weight);}}
+ if constexpr(Packed){
+  V beg=bcount[key],end=bcount[key+1];
+  for(V k=beg+tid;k<end;k+=nt){V v=buckets[k];add_score(v>>11,v&2047u);}
+ }else{
+  V c=bcount[key],n=c<cap?c:cap;const V* b=buckets+U(key)*cap;
+  for(V k=tid;k<n;k+=nt){V v=b[k];add_score(v>>11,v&2047u);}
+  if(spill&&c>cap){V m=state[1]<scap?state[1]:scap;for(V k=tid;k<m;k+=nt)if(spill[2*U(k)]==key){V v=spill[2*U(k)+1];add_score(v>>11,v&2047u);}}
+ }
+ __syncthreads();
+}
+__device__ inline void row_scores(const DeviceEntry* es,const V* ranges,V nr,Tile t,V y,V x0,V sw,V key,const V* buckets,const V* bcount,V cap,const V* spill,V scap,const V* state,V* sh){
+ row_scores_t<false,false>(es,ranges,nr,t,y,x0,sw,key,buckets,bcount,cap,spill,scap,state,sh);
 }
 extern "C" __global__ void row_sieve(const DeviceEntry* es,const V* ranges,V nr,Tile t,const V* buckets,const V* bcount,V cap,V* score){
  extern __shared__ V sh[];row_scores(es,ranges,nr,t,blockIdx.x,0,t.w,blockIdx.x,buckets,bcount,cap,nullptr,0,nullptr,sh);
@@ -852,43 +879,91 @@ extern "C" __global__ void row_sieve(const DeviceEntry* es,const V* ranges,V nr,
 }
 
 // Region-local scoring and side-to-side gating, inspired by Cognition's glas
-// (cado-nfs-public b5ca9c4). Independent implementation: exact uint32 scores,
-// existing conservative norm bounds and no Hopper-specific instructions.
-// Every sparse hit goes to the bucket of its (row, column segment):
-// key = y*nseg + (x>>shift), record = ((x-x0)<<11) | weight (segment-relative column < 2^21). A full bucket spills
-// (key, record) pairs into one bounded pool per side. state: [0] invalid (pool or
-// rare list exhausted; the caller reruns the legacy path), [1] spilled records,
-// [2] row_pre_mark list length, [3+g] rare entries of FK group g.
+// (cado-nfs-public b5ca9c4). Independent implementation: exact uint32 scores
+// (or proven-equivalent saturated uint16 scores), existing conservative norm
+// bounds and no Hopper-specific instructions.
+// Every sparse hit goes to the bucket of its band-local (row, column segment):
+// key = ly*nseg + (x>>shift), record = ((x-x0)<<11) | weight (segment-relative column < 2^21).
+// A full bucket spills (key, record) pairs into one bounded pool per side.
+// state: [0] invalid bitmask (bit 0: spill exhausted, bit 1: rare list exhausted),
+// [1] spilled records, [2] row_pre_mark list length, [3+g] rare entries of FK group g.
 // hp/hs (side 0 only, else null): the prime of each bucket/spill record, kept for the resieve.
 __device__ inline void bucket_store(V key,V k,V n,V x,V step,V weight,V* buckets,V cap,V* spill,V scap,V* state,V p,V* hp,V* hs){
  V in=k<cap?(cap-k<n?cap-k:n):0;V* b=buckets+U(key)*cap+k;for(V j=0;j<in;j++)b[j]=((x+j*step)<<11)|weight;if(hp)for(V j=0;j<in;j++)hp[U(key)*cap+k+j]=p;
  if(in==n)return;V m=n-in,s=atomicAdd(state+1,m);
- for(V j=0;j<m;j++){if(s+j>=scap){atomicExch(state,1u);return;}spill[2*U(s+j)]=key;spill[2*U(s+j)+1]=((x+(in+j)*step)<<11)|weight;if(hs)hs[s+j]=p;}}
-// kind 0: rows [64c,64c+64) of mod >= w congruences. A warp holds 32 consecutive
-// entries of one chunk (consecutive warps take different chunks), so its lanes
-// share rows: one atomic per row and warp reserves slots for all hitting lanes.
-// kind 1: one thread per entry enumerates its FK hits; entries without an FK basis
-// join the rare list. kind 2: rows [64c,64c+64) of each rare entry.
-extern "C" __global__ void bucket_walk(const DeviceEntry* es,V ne,Tile t,U base,U count,int kind,const V* gate,V* buckets,V* bcount,V cap,V nseg,V shift,V* spill,V scap,V* rare,V rcap,V* nrare,V* state,V* hp,V* hs){
- U id=U(blockIdx.x)*blockDim.x+threadIdx.x;if(id>=count)return;id+=base;V nch=(t.h+63)/64,entry,chunk;
+ for(V j=0;j<m;j++){if(s+j>=scap){atomicOr(state,1u);return;}spill[2*U(s+j)]=key;spill[2*U(s+j)+1]=((x+(in+j)*step)<<11)|weight;if(hs)hs[s+j]=p;}}
+__device__ inline void bucket_store_packed(V key,V k,V n,V x,V step,V weight,const V* boff,V* buckets,V p,V* hp){
+ V dst=boff[key]+k;for(V j=0;j<n;j++)buckets[dst+j]=((x+j*step)<<11)|weight;
+ if(hp)for(V j=0;j<n;j++)hp[dst+j]=p;
+}
+// Mode 0: fixed-stride + spill; Mode 1: 2-pass packed count; Mode 2: 2-pass packed emit.
+// kind 0: band rows [64c,64c+64) of mod >= w congruences (warp-aggregated).
+// kind 1: one thread per entry enumerates its FK hits in [row_lo, row_lo+band_h).
+// kind 2: band rows [64c,64c+64) of each rare entry.
+template<int Mode>
+__device__ inline void bucket_walk_impl(const DeviceEntry* es,V ne,Tile t,V row_lo,V band_h,U base,U count,int kind,const V* gate,const V* boff,V* buckets,V* bcount,V cap,V nseg,V shift,V* spill,V scap,V* rare,V rcap,V* nrare,V* state,V* hp,V* hs){
+ U id=U(blockIdx.x)*blockDim.x+threadIdx.x;if(id>=count)return;id+=base;V nch=(band_h+63)/64,entry,chunk;
  if(kind==0){U wi=id/32,ei=wi/nch*32+(id&31);if(ei>=ne)return;entry=V(ei);chunk=V(wi%nch);}
  else if(kind==1){if(id>=ne)return;entry=V(id);chunk=0;}
  else{U slot=id/nch;if(slot>=rcap||slot>=*nrare)return;entry=rare[slot];chunk=V(id%nch);}
  Entry e=es[entry].get(t);
- auto put=[&](V y,V x){V pos=y*t.w+x;if(gate&&!((gate[pos>>5]>>(pos&31))&1))return;V sg=x>>shift,key=y*nseg+sg;bucket_store(key,atomicAdd(bcount+key,1u),1,x-(sg<<shift),0,e.weight,buckets,cap,spill,scap,state,e.p,hp,hs);};
- if(kind==1){if(!fk_ok(e,t)){V r=atomicAdd(nrare,1u);if(r<rcap)rare[r]=entry;else atomicExch(state,1u);return;}
-  FK f=fk_reduce(I(e.mod),I(mul(e.slope,e.rowcoef,e.mod)),t.w);I x=-t.lo,y=-t.j0;while(y<0)fk_next(f,t.w,x,y);while(y<I(t.h)){put(V(y),V(x));fk_next(f,t.w,x,y);}return;}
- V y0=chunk*64;if(y0>=t.h)return;V y1=t.h-y0<64?t.h:y0+64;
- if(kind==0&&e.divisor==1&&e.step==e.mod&&e.mod>=t.w){U m=e.step,a=mul(e.slope,e.rowcoef,m),x=row(e,t,y0).first;V lane=threadIdx.x&31;
-  for(V y=y0;y<y1;y++){bool have=x<t.w;if(have&&gate){V pos=y*t.w+V(x);have=(gate[pos>>5]>>(pos&31))&1;}
+ auto put=[&](V ly,V x){
+  V lpos=ly*t.w+x;if(gate&&!((gate[lpos>>5]>>(lpos&31))&1))return;
+  V sg=x>>shift,key=ly*nseg+sg;
+  if constexpr(Mode==1){atomicAdd(bcount+key,1u);}
+  else if constexpr(Mode==2){V k=atomicAdd(bcount+key,1u);bucket_store_packed(key,k,1,x-(sg<<shift),0,e.weight,boff,buckets,e.p,hp);}
+  else{bucket_store(key,atomicAdd(bcount+key,1u),1,x-(sg<<shift),0,e.weight,buckets,cap,spill,scap,state,e.p,hp,hs);}
+ };
+ if(kind==1){
+  if(!fk_ok(e,t)){
+   if constexpr(Mode!=2){V r=atomicAdd(nrare,1u);if(r<rcap)rare[r]=entry;else atomicOr(state,2u);}
+   return;
+  }
+  FK f=fk_reduce(I(e.mod),I(mul(e.slope,e.rowcoef,e.mod)),t.w);I x=-t.lo,y=-t.j0;
+  I y_lo=I(row_lo),y_hi=I(row_lo+band_h);
+  while(y<y_lo)fk_next(f,t.w,x,y);
+  while(y<y_hi){put(V(y-y_lo),V(x));fk_next(f,t.w,x,y);}
+  return;
+ }
+ V ly0=chunk*64;if(ly0>=band_h)return;V ly1=band_h-ly0<64?band_h:ly0+64;
+ if(kind==0&&e.divisor==1&&e.step==e.mod&&e.mod>=t.w){
+  U m=e.step,a=mul(e.slope,e.rowcoef,m),x=row(e,t,row_lo+ly0).first;V lane=threadIdx.x&31;
+  for(V ly=ly0;ly<ly1;ly++){
+   bool have=x<t.w;if(have&&gate){V lpos=ly*t.w+V(x);have=(gate[lpos>>5]>>(lpos&31))&1;}
    unsigned want=__ballot_sync(__activemask(),have);
-   if(have){V sg=V(x)>>shift,key=y*nseg+sg;unsigned peers=__match_any_sync(want,key);int lead=__ffs(peers)-1;V k=0;if(lane==V(lead))k=atomicAdd(bcount+key,V(__popc(peers)));
-    k=__shfl_sync(peers,k,lead)+V(__popc(peers&((1u<<lane)-1)));bucket_store(key,k,1,V(x)-(sg<<shift),0,e.weight,buckets,cap,spill,scap,state,e.p,hp,hs);}
-   x+=a;if(x>=m)x-=m;}
-  return;}
- for(V y=y0;y<y1;y++){Row r=row(e,t,y);if(!r.count)continue;if(gate){for(V k=0;k<r.count;k++)put(y,r.first+k*r.step);continue;}
-  for(V sg=r.first>>shift,last=(r.first+(r.count-1)*r.step)>>shift;sg<=last;sg++){U x0=U(sg)<<shift,x1=x0+(U(1)<<shift);Row q=row_segment(r,V(x0),V(x1<t.w?x1:t.w));if(!q.count)continue;
-   V key=y*nseg+sg;bucket_store(key,atomicAdd(bcount+key,q.count),q.count,q.first,q.step,e.weight,buckets,cap,spill,scap,state,e.p,hp,hs);}}
+   if(have){
+    V sg=V(x)>>shift,key=ly*nseg+sg;unsigned peers=__match_any_sync(want,key);int lead=__ffs(peers)-1;V k=0;
+    if(lane==V(lead))k=atomicAdd(bcount+key,V(__popc(peers)));
+    if constexpr(Mode!=1){
+     k=__shfl_sync(peers,k,lead)+V(__popc(peers&((1u<<lane)-1)));
+     if constexpr(Mode==2)bucket_store_packed(key,k,1,V(x)-(sg<<shift),0,e.weight,boff,buckets,e.p,hp);
+     else bucket_store(key,k,1,V(x)-(sg<<shift),0,e.weight,buckets,cap,spill,scap,state,e.p,hp,hs);
+    }
+   }
+   x+=a;if(x>=m)x-=m;
+  }
+  return;
+ }
+ for(V ly=ly0;ly<ly1;ly++){
+  Row r=row(e,t,row_lo+ly);if(!r.count)continue;
+  if(gate){for(V k=0;k<r.count;k++)put(ly,r.first+k*r.step);continue;}
+  for(V sg=r.first>>shift,last=(r.first+(r.count-1)*r.step)>>shift;sg<=last;sg++){
+   U x0=U(sg)<<shift,x1=x0+(U(1)<<shift);Row q=row_segment(r,V(x0),V(x1<t.w?x1:t.w));if(!q.count)continue;
+   V key=ly*nseg+sg;
+   if constexpr(Mode==1){atomicAdd(bcount+key,q.count);}
+   else if constexpr(Mode==2){V k=atomicAdd(bcount+key,q.count);bucket_store_packed(key,k,q.count,q.first,q.step,e.weight,boff,buckets,e.p,hp);}
+   else{bucket_store(key,atomicAdd(bcount+key,q.count),q.count,q.first,q.step,e.weight,buckets,cap,spill,scap,state,e.p,hp,hs);}
+  }
+ }
+}
+extern "C" __global__ void bucket_walk(const DeviceEntry* es,V ne,Tile t,V row_lo,V band_h,U base,U count,int kind,const V* gate,V* buckets,V* bcount,V cap,V nseg,V shift,V* spill,V scap,V* rare,V rcap,V* nrare,V* state,V* hp,V* hs){
+ bucket_walk_impl<0>(es,ne,t,row_lo,band_h,base,count,kind,gate,nullptr,buckets,bcount,cap,nseg,shift,spill,scap,rare,rcap,nrare,state,hp,hs);
+}
+extern "C" __global__ void bucket_walk_count(const DeviceEntry* es,V ne,Tile t,V row_lo,V band_h,U base,U count,int kind,const V* gate,V* bcount,V nseg,V shift,V* rare,V rcap,V* nrare,V* state){
+ bucket_walk_impl<1>(es,ne,t,row_lo,band_h,base,count,kind,gate,nullptr,nullptr,bcount,0,nseg,shift,nullptr,0,rare,rcap,nrare,state,nullptr,nullptr);
+}
+extern "C" __global__ void bucket_walk_emit(const DeviceEntry* es,V ne,Tile t,V row_lo,V band_h,U base,U count,int kind,const V* gate,const V* boff,V* buckets,V* bcount,V nseg,V shift,const V* rare,V rcap,const V* nrare,V* hp){
+ bucket_walk_impl<2>(es,ne,t,row_lo,band_h,base,count,kind,gate,boff,buckets,bcount,0,nseg,shift,nullptr,0,const_cast<V*>(rare),rcap,const_cast<V*>(nrare),nullptr,hp,nullptr);
 }
 // Small moduli have thousands of hits per row. Share each congruence across a
 // warp so the p=2 thread does not serialize an entire half-row of atomic adds.
@@ -961,53 +1036,75 @@ __device__ inline int norm_decision_d(const double* dc,V d,double a,double b,U a
  if(!(lo>=4.0)||isinf(hi))return 0;int el=ilogb(lo),eh=ilogb(hi);
  if(el!=eh)return 0;return allowance>=44*U(el)?1:-1;
 }
-// Scores stay in shared memory. A proven side-1 pass sets the gate directly;
+// Scores stay in shared memory. A proven side-1 pass sets the band-local gate directly;
 // only uncertain norms leave for the limb kernel. Side 0 emits proven/uncertain
-// positions; the high position bit records a proof, and the final kernel checks
+// global tile positions; bit 31 records a proof, and the final kernel checks
 // primitive coordinates. Tile positions are <2^30, so bit 31 is always free.
-extern "C" __global__ void row_pre_mark(const DeviceEntry* es,const V* ranges,V nr,Tile t,V nseg,V shift,const V* buckets,const V* bcount,V bcap,const V* spill,V scap,const V* gate,V* state,const double* dc,const float* fc,V degree,V bias,U margin,int shift_f,int coeff_shift,V* positions,V* scores,V capacity,V* output_gate){
- if(*state)return;extern __shared__ V sh[];V key=blockIdx.x,y=key/nseg,x0=(key-y*nseg)<<shift;U span=U(1)<<shift;V sw=U(t.w-x0)<span?t.w-x0:V(span);
- if(gate){bool active=false;for(V x=threadIdx.x;x<sw;x+=blockDim.x){V i=y*t.w+x0+x;active|=(gate[i>>5]>>(i&31))&1;}if(!__syncthreads_or(active))return;}
- row_scores(es,ranges,nr,t,y,x0,sw,key,buckets,bcount,bcap,spill,scap,state,sh);
- for(V x=threadIdx.x;x<sw;x+=blockDim.x){V i=y*t.w+x0+x;if(gate&&!((gate[i>>5]>>(i&31))&1))continue;Candidate c=point(t,i);if(c.b==0)continue;
+template<bool Packed,bool Score16>
+__device__ inline void row_pre_mark_impl(const DeviceEntry* es,const V* ranges,V nr,Tile t,V row_lo,V nseg,V shift,const V* buckets,const V* bcount,V bcap,const V* spill,V scap,const V* gate,V* state,const double* dc,const float* fc,V degree,V bias,U margin,int shift_f,int coeff_shift,V* positions,V* scores,V capacity,V* output_gate){
+ if(*state)return;extern __shared__ V sh[];
+ V key=blockIdx.x,ly=key/nseg,y=row_lo+ly,x0=(key-ly*nseg)<<shift;
+ U span=U(1)<<shift;V sw=U(t.w-x0)<span?t.w-x0:V(span);
+ if(gate){bool active=false;for(V x=threadIdx.x;x<sw;x+=blockDim.x){V li=ly*t.w+x0+x;active|=(gate[li>>5]>>(li&31))&1;}if(!__syncthreads_or(active))return;}
+ row_scores_t<Packed,Score16>(es,ranges,nr,t,y,x0,sw,key,buckets,bcount,bcap,spill,scap,state,sh);
+ for(V x=threadIdx.x;x<sw;x+=blockDim.x){
+  V li=ly*t.w+x0+x;if(gate&&!((gate[li>>5]>>(li&31))&1))continue;
+  V i=y*t.w+x0+x;Candidate c=point(t,i);if(c.b==0)continue;
   if(!((mag(c.a)|mag(c.b))&1)||(c.a%3==0&&c.b%3==0))continue;
-  U allowance=U(V(sh[x]+bias))+margin;
+  V sc=score_read(sh,x,Score16?1:0);
+  U allowance=U(V(sc+bias))+margin;
   float fa=ldexpf(i64f(c.a),-shift_f),fb=ldexpf(i64f(c.b),-shift_f);int decision=0;
   if((!c.a||fabsf(fa)>=0x1p-100f)&&fabsf(fb)>=0x1p-100f)decision=norm_decision_f(fc,degree,fa,fb,shift_f,coeff_shift,allowance);
   if(!decision&&mag(c.a)<(U(1)<<53)&&mag(c.b)<(U(1)<<53))decision=norm_decision_d(dc,degree,double(c.a),double(c.b),allowance);
   if(decision<0)continue;
-  if(decision>0&&output_gate){atomicOr(output_gate+(i>>5),1u<<(i&31));continue;}
-  V k=atomicAdd(state+2,1u);if(k<capacity){positions[k]=i|(decision>0?1u<<31:0);scores[k]=sh[x];}}
-}
-extern "C" __global__ void exact_side_list(V amount,const V* positions,const V* scores,Tile t,DeviceWideSpec sp,const V* co,const V* signs,V degree,V bias,U margin,bool final,V* bits,V* error){
- V k=blockIdx.x*blockDim.x+threadIdx.x;if(k>=amount)return;V pos=positions[k],i=pos&0x7fffffffu;Candidate c=point(t,i);if(final&&gcd(mag(c.a),mag(c.b))!=1)return;
- if(pos>>31){atomicOr(bits+(i>>5),1u<<(i&31));return;}
- V L=spec_limbs(sp,final?0:1);
- V n[WMAX],neg[WMAX],tmp[WMAX];if(!wnorm(n,neg,tmp,co,signs,degree,L,c.a,c.b)){atomicExch(error,1);return;}
- if(!wzero(n,L)&&U(V(scores[k]+bias))+margin>=44*wfloorbits(n,L))atomicOr(bits+(i>>5),1u<<(i&31));
-}
-template<V CAP>
-__device__ inline void exact_side_list_dev_impl(const V* state,const V* prev_state,V capacity,const V* positions,const V* scores,Tile t,DeviceWideSpec sp,const V* co,const V* signs,V degree,V bias,U margin,bool final,V* bits,V* error){
- if((prev_state&&(prev_state[0]||prev_state[2]>capacity))||state[0]||state[2]>capacity)return;
- V amount=state[2],L=spec_limbs(sp,final?0:1);
- for(V k=blockIdx.x*blockDim.x+threadIdx.x;k<amount;k+=gridDim.x*blockDim.x){
-  V pos=positions[k],i=pos&0x7fffffffu;Candidate c=point(t,i);if(final&&gcd(mag(c.a),mag(c.b))!=1)continue;
-  if(pos>>31){atomicOr(bits+(i>>5),1u<<(i&31));continue;}
-  V n[CAP],neg[CAP],tmp[CAP];if(!wnorm_cap<CAP>(n,neg,tmp,co,signs,degree,L,c.a,c.b)){atomicExch(error,1);continue;}
-  if(!wzero_c<CAP>(n)&&U(V(scores[k]+bias))+margin>=44*wfloorbits_c<CAP>(n))atomicOr(bits+(i>>5),1u<<(i&31));
+  if(decision>0&&output_gate){atomicOr(output_gate+(li>>5),1u<<(li&31));continue;}
+  V k=atomicAdd(state+2,1u);if(k<capacity){positions[k]=i|(decision>0?1u<<31:0);scores[k]=sc;}
  }
 }
-extern "C" __global__ void exact_side_list_dev_4(const V* state,const V* prev_state,V capacity,const V* positions,const V* scores,Tile t,DeviceWideSpec sp,const V* co,const V* signs,V degree,V bias,U margin,bool final,V* bits,V* error){exact_side_list_dev_impl<4>(state,prev_state,capacity,positions,scores,t,sp,co,signs,degree,bias,margin,final,bits,error);}
-extern "C" __global__ void exact_side_list_dev_8(const V* state,const V* prev_state,V capacity,const V* positions,const V* scores,Tile t,DeviceWideSpec sp,const V* co,const V* signs,V degree,V bias,U margin,bool final,V* bits,V* error){exact_side_list_dev_impl<8>(state,prev_state,capacity,positions,scores,t,sp,co,signs,degree,bias,margin,final,bits,error);}
-extern "C" __global__ void exact_side_list_dev_16(const V* state,const V* prev_state,V capacity,const V* positions,const V* scores,Tile t,DeviceWideSpec sp,const V* co,const V* signs,V degree,V bias,U margin,bool final,V* bits,V* error){exact_side_list_dev_impl<16>(state,prev_state,capacity,positions,scores,t,sp,co,signs,degree,bias,margin,final,bits,error);}
-extern "C" __global__ void exact_side_list_dev(const V* state,const V* prev_state,V capacity,const V* positions,const V* scores,Tile t,DeviceWideSpec sp,const V* co,const V* signs,V degree,V bias,U margin,bool final,V* bits,V* error){
+extern "C" __global__ void row_pre_mark(const DeviceEntry* es,const V* ranges,V nr,Tile t,V row_lo,V nseg,V shift,const V* buckets,const V* bcount,V bcap,const V* spill,V scap,const V* gate,V* state,const double* dc,const float* fc,V degree,V bias,U margin,int shift_f,int coeff_shift,V* positions,V* scores,V capacity,V* output_gate){
+ row_pre_mark_impl<false,false>(es,ranges,nr,t,row_lo,nseg,shift,buckets,bcount,bcap,spill,scap,gate,state,dc,fc,degree,bias,margin,shift_f,coeff_shift,positions,scores,capacity,output_gate);
+}
+extern "C" __global__ void row_pre_mark_s16(const DeviceEntry* es,const V* ranges,V nr,Tile t,V row_lo,V nseg,V shift,const V* buckets,const V* bcount,V bcap,const V* spill,V scap,const V* gate,V* state,const double* dc,const float* fc,V degree,V bias,U margin,int shift_f,int coeff_shift,V* positions,V* scores,V capacity,V* output_gate){
+ row_pre_mark_impl<false,true>(es,ranges,nr,t,row_lo,nseg,shift,buckets,bcount,bcap,spill,scap,gate,state,dc,fc,degree,bias,margin,shift_f,coeff_shift,positions,scores,capacity,output_gate);
+}
+extern "C" __global__ void row_pre_mark_packed(const DeviceEntry* es,const V* ranges,V nr,Tile t,V row_lo,V nseg,V shift,const V* buckets,const V* boff,V bcap,const V* spill,V scap,const V* gate,V* state,const double* dc,const float* fc,V degree,V bias,U margin,int shift_f,int coeff_shift,V* positions,V* scores,V capacity,V* output_gate){
+ row_pre_mark_impl<true,false>(es,ranges,nr,t,row_lo,nseg,shift,buckets,boff,bcap,spill,scap,gate,state,dc,fc,degree,bias,margin,shift_f,coeff_shift,positions,scores,capacity,output_gate);
+}
+extern "C" __global__ void row_pre_mark_packed_s16(const DeviceEntry* es,const V* ranges,V nr,Tile t,V row_lo,V nseg,V shift,const V* buckets,const V* boff,V bcap,const V* spill,V scap,const V* gate,V* state,const double* dc,const float* fc,V degree,V bias,U margin,int shift_f,int coeff_shift,V* positions,V* scores,V capacity,V* output_gate){
+ row_pre_mark_impl<true,true>(es,ranges,nr,t,row_lo,nseg,shift,buckets,boff,bcap,spill,scap,gate,state,dc,fc,degree,bias,margin,shift_f,coeff_shift,positions,scores,capacity,output_gate);
+}
+extern "C" __global__ void exact_side_list(V amount,const V* positions,const V* scores,Tile t,DeviceWideSpec sp,const V* co,const V* signs,V degree,V bias,U margin,bool final,V bit_offset,V* bits,V* error){
+ V k=blockIdx.x*blockDim.x+threadIdx.x;if(k>=amount)return;V pos=positions[k],i=pos&0x7fffffffu;Candidate c=point(t,i);if(final&&gcd(mag(c.a),mag(c.b))!=1)return;
+ V bi=i-bit_offset;
+ if(pos>>31){atomicOr(bits+(bi>>5),1u<<(bi&31));return;}
+ V L=spec_limbs(sp,final?0:1);
+ V n[WMAX],neg[WMAX],tmp[WMAX];if(!wnorm(n,neg,tmp,co,signs,degree,L,c.a,c.b)){atomicExch(error,1);return;}
+ if(!wzero(n,L)&&U(V(scores[k]+bias))+margin>=44*wfloorbits(n,L))atomicOr(bits+(bi>>5),1u<<(bi&31));
+}
+template<V CAP>
+__device__ inline void exact_side_list_dev_impl(const V* state,const V* prev_state,V capacity,const V* positions,const V* scores,Tile t,DeviceWideSpec sp,const V* co,const V* signs,V degree,V bias,U margin,bool final,V bit_offset,V* bits,V* error){
  if((prev_state&&(prev_state[0]||prev_state[2]>capacity))||state[0]||state[2]>capacity)return;
  V amount=state[2],L=spec_limbs(sp,final?0:1);
  for(V k=blockIdx.x*blockDim.x+threadIdx.x;k<amount;k+=gridDim.x*blockDim.x){
   V pos=positions[k],i=pos&0x7fffffffu;Candidate c=point(t,i);if(final&&gcd(mag(c.a),mag(c.b))!=1)continue;
-  if(pos>>31){atomicOr(bits+(i>>5),1u<<(i&31));continue;}
+  V bi=i-bit_offset;
+  if(pos>>31){atomicOr(bits+(bi>>5),1u<<(bi&31));continue;}
+  V n[CAP],neg[CAP],tmp[CAP];if(!wnorm_cap<CAP>(n,neg,tmp,co,signs,degree,L,c.a,c.b)){atomicExch(error,1);continue;}
+  if(!wzero_c<CAP>(n)&&U(V(scores[k]+bias))+margin>=44*wfloorbits_c<CAP>(n))atomicOr(bits+(bi>>5),1u<<(bi&31));
+ }
+}
+extern "C" __global__ void exact_side_list_dev_4(const V* state,const V* prev_state,V capacity,const V* positions,const V* scores,Tile t,DeviceWideSpec sp,const V* co,const V* signs,V degree,V bias,U margin,bool final,V bit_offset,V* bits,V* error){exact_side_list_dev_impl<4>(state,prev_state,capacity,positions,scores,t,sp,co,signs,degree,bias,margin,final,bit_offset,bits,error);}
+extern "C" __global__ void exact_side_list_dev_8(const V* state,const V* prev_state,V capacity,const V* positions,const V* scores,Tile t,DeviceWideSpec sp,const V* co,const V* signs,V degree,V bias,U margin,bool final,V bit_offset,V* bits,V* error){exact_side_list_dev_impl<8>(state,prev_state,capacity,positions,scores,t,sp,co,signs,degree,bias,margin,final,bit_offset,bits,error);}
+extern "C" __global__ void exact_side_list_dev_16(const V* state,const V* prev_state,V capacity,const V* positions,const V* scores,Tile t,DeviceWideSpec sp,const V* co,const V* signs,V degree,V bias,U margin,bool final,V bit_offset,V* bits,V* error){exact_side_list_dev_impl<16>(state,prev_state,capacity,positions,scores,t,sp,co,signs,degree,bias,margin,final,bit_offset,bits,error);}
+extern "C" __global__ void exact_side_list_dev(const V* state,const V* prev_state,V capacity,const V* positions,const V* scores,Tile t,DeviceWideSpec sp,const V* co,const V* signs,V degree,V bias,U margin,bool final,V bit_offset,V* bits,V* error){
+ if((prev_state&&(prev_state[0]||prev_state[2]>capacity))||state[0]||state[2]>capacity)return;
+ V amount=state[2],L=spec_limbs(sp,final?0:1);
+ for(V k=blockIdx.x*blockDim.x+threadIdx.x;k<amount;k+=gridDim.x*blockDim.x){
+  V pos=positions[k],i=pos&0x7fffffffu;Candidate c=point(t,i);if(final&&gcd(mag(c.a),mag(c.b))!=1)continue;
+  V bi=i-bit_offset;
+  if(pos>>31){atomicOr(bits+(bi>>5),1u<<(bi&31));continue;}
   V n[WMAX],neg[WMAX],tmp[WMAX];if(!wnorm(n,neg,tmp,co,signs,degree,L,c.a,c.b)){atomicExch(error,1);continue;}
-  if(!wzero(n,L)&&U(V(scores[k]+bias))+margin>=44*wfloorbits(n,L))atomicOr(bits+(i>>5),1u<<(i&31));
+  if(!wzero(n,L)&&U(V(scores[k]+bias))+margin>=44*wfloorbits(n,L))atomicOr(bits+(bi>>5),1u<<(bi&31));
  }
 }
 extern "C" __global__ void wide_mark(Tile t,DeviceWideSpec sp,const V* co,const V* signs,const double* dco,const V* s0,const V* s1,V bias0,V bias1,Options o,U margin,V* bits,V* error){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=t.w*t.h)return;Candidate c=point(t,i);if(c.b==0)return;
@@ -1179,6 +1276,12 @@ extern "C" __global__ void bucket_hits(V keys,V nseg,V shift,Tile t,const V* buc
  U id=U(blockIdx.x)*blockDim.x+threadIdx.x;V key=V(id>>5),lane=V(id&31);
  if(key<keys){V c=bcount[key],n=c<cap?c:cap,y=key/nseg,x0=(key-y*nseg)<<shift;const V* b=buckets+U(key)*cap;const V* q=hp+U(key)*cap;for(V k=lane;k<n;k+=32)hit_at(h,y*t.w+x0+(b[k]>>11),q[k]);}
  V m=bstate[1]<scap?bstate[1]:scap;for(U k=id;k<m;k+=U(gridDim.x)*blockDim.x){V sk=spill[2*k],y=sk/nseg,x0=(sk-y*nseg)<<shift;hit_at(h,y*t.w+x0+(spill[2*k+1]>>11),hs[k]);}}
+extern "C" __global__ void bucket_hits_packed(V keys,V nseg,V shift,Tile t,const V* boff,const V* buckets,const V* hp,HitOut h){
+ U id=U(blockIdx.x)*blockDim.x+threadIdx.x;V key=V(id>>5),lane=V(id&31);
+ if(key>=keys)return;
+ V beg=boff[key],end=boff[key+1],y=key/nseg,x0=(key-y*nseg)<<shift;
+ for(V k=beg+lane;k<end;k+=32)hit_at(h,y*t.w+x0+(buckets[k]>>11),hp[k]);
+}
 extern "C" __global__ void wide_strip_csr(V R0,V R1,V nc,V* residuals,int side,const void* off,int wide,const V* primes){V i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=nc)return;V L=side?R1:R0;V* n=residuals+U(i)*(R0+R1)+(side?R0:0);
  for(U j=off_at(off,wide,i),e=off_at(off,wide,i+1);j<e;j++){V p=primes[j];U m=~U(0)/p;V len=wlen(n,L);while(!brem(n,p,m,len)){bdiv(n,p,m,len);len=wlen(n,len);}}}
 extern "C" __global__ void wide_strip_csr_guarded(V R0,V R1,V nc,V* residuals,int side,const void* off,int wide,const V* primes,const V* state,V qcap){

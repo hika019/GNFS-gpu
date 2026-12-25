@@ -372,9 +372,9 @@ int main(){
     std::vector<V> st_ok{0u,0u,amt},pst_ok{0u,0u,0u};
     d.check(d.cuMemcpyHtoD_v2(d_st,st_ok.data(),3*sizeof(V)),"upload st_ok");
     d.check(d.cuMemcpyHtoD_v2(d_pst,pst_ok.data(),3*sizeof(V)),"upload pst_ok");
-    d.launch("exact_side_list",1,32,amt,d_pos,d_sc,t,sp,d_co,d_sg,V(1),V(0),U(0),fin,d_bref,d_err);
+    d.launch("exact_side_list",1,32,amt,d_pos,d_sc,t,sp,d_co,d_sg,V(1),V(0),U(0),fin,V(0),d_bref,d_err);
     // Launch with only 2 threads to exercise grid-stride looping across all 5 items.
-    d.launch("exact_side_list_dev",1,2,d_st,d_pst,amt,d_pos,d_sc,t,sp,d_co,d_sg,V(1),V(0),U(0),fin,d_bdev,d_err);
+    d.launch("exact_side_list_dev",1,2,d_st,d_pst,amt,d_pos,d_sc,t,sp,d_co,d_sg,V(1),V(0),U(0),fin,V(0),d_bdev,d_err);
     std::vector<V> bref(nw),bdev(nw);V errv=99;
     d.check(d.cuMemcpyDtoH_v2(bref.data(),d_bref,nw*sizeof(V)),"read bref");
     d.check(d.cuMemcpyDtoH_v2(bdev.data(),d_bdev,nw*sizeof(V)),"read bdev");
@@ -391,7 +391,7 @@ int main(){
      d.check(d.cuMemsetD8_v2(d_bdev,0,nw*sizeof(V)),"zero bdev skip");
      d.check(d.cuMemcpyHtoD_v2(d_st,bc.first.data(),3*sizeof(V)),"upload bad st");
      d.check(d.cuMemcpyHtoD_v2(d_pst,bc.second.data(),3*sizeof(V)),"upload bad pst");
-     d.launch("exact_side_list_dev",1,32,d_st,d_pst,amt,d_pos,d_sc,t,sp,d_co,d_sg,V(1),V(0),U(0),fin,d_bdev,d_err);
+     d.launch("exact_side_list_dev",1,32,d_st,d_pst,amt,d_pos,d_sc,t,sp,d_co,d_sg,V(1),V(0),U(0),fin,V(0),d_bdev,d_err);
      d.check(d.cuMemcpyDtoH_v2(bdev.data(),d_bdev,nw*sizeof(V)),"read skipped bdev");
      assert(bdev==std::vector<V>(nw,0u));
     }
@@ -649,8 +649,8 @@ int main(){
       CUdeviceptr sptr=d_sg+(side?U(2)*sizeof(V):0);
       V deg=side?sc.deg:1u;
       bool fin=(side==0);
-      d.launch("exact_side_list",1,32,pnc,d_ppos,d_scores,pt,wsp,cptr,sptr,deg,V(0),U(500),fin,d_bref,d_err);
-      d.launch(side?sc.s1_k:sc.s0_k,1,32,d_st,CUdeviceptr(0),pnc,d_ppos,d_scores,pt,wsp,cptr,sptr,deg,V(0),U(500),fin,d_bsp,d_err);
+      d.launch("exact_side_list",1,32,pnc,d_ppos,d_scores,pt,wsp,cptr,sptr,deg,V(0),U(500),fin,V(0),d_bref,d_err);
+      d.launch(side?sc.s1_k:sc.s0_k,1,32,d_st,CUdeviceptr(0),pnc,d_ppos,d_scores,pt,wsp,cptr,sptr,deg,V(0),U(500),fin,V(0),d_bsp,d_err);
       std::vector<V> bref(pnw),bsp(pnw);
       d.check(d.cuMemcpyDtoH_v2(bref.data(),d_bref,pnw*sizeof(V)),"read esl bref");
       d.check(d.cuMemcpyDtoH_v2(bsp.data(),d_bsp,pnw*sizeof(V)),"read esl bsp");

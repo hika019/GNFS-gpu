@@ -290,9 +290,11 @@ inline void merge_wide_batch(WideBatch& dst, const WideBatch& src, V pos_offset)
       throw std::logic_error("stripe residual width mismatch");
     if (dst.has_hits != src.has_hits)
       throw std::logic_error("stripe hit certificate layout mismatch");
-    if (dst.factor_status.empty() != src.factor_status.empty())
+    if (!dst.candidates.empty() && !src.candidates.empty() &&
+        dst.factor_status.empty() != src.factor_status.empty())
       throw std::logic_error("stripe cofactor status layout mismatch");
-    if (!dst.factor_status.empty() && dst.factor_stride != src.factor_stride)
+    if (!dst.factor_status.empty() && !src.factor_status.empty() &&
+        dst.factor_stride != src.factor_stride)
       throw std::logic_error("stripe cofactor stride mismatch");
   }
   dst.points += src.points;

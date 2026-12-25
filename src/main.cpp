@@ -1,3 +1,4 @@
+#include "budget_scheduler.hpp"
 #include "fb_cache.hpp"
 #include "journal.hpp"
 #include "math_core.hpp"
@@ -9,6 +10,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <deque>
 #include <exception>
 #include <filesystem>
 #include <iostream>
@@ -181,6 +183,10 @@ int main(int argc, char** argv) {
       std::array<std::vector<Root>, 2> extra;
       double backend = 0;
       WideBatch b;
+      V stripes = 1;
+      U retry_count = 0;
+      bool oom_error = false;
+      TileMemoryRequest mem_req{};
       std::exception_ptr error;
     };
     struct VerifiedTile {
@@ -191,6 +197,7 @@ int main(int argc, char** argv) {
       double backend = 0, host = 0;
       std::vector<Rel> accepted;
       U filtered = 0, gpu_sides = 0, gpu_rejects = 0, verified_count = 0;
+      U host_bytes = 0;
       HitLists audit_hits;
     };
 
@@ -205,6 +212,7 @@ int main(int argc, char** argv) {
     // Cache holds only the current q's roots; after clear, only live Work objects retain
     // old-q entries (bounded by depth plus the finishing Work).
     U index = 0, commit_seq = 0, exported = 0, proactive_splits = 0;
+    U reorder_queue_bytes = 0;
     size_t active_gpu = 0;
     bool solved = false, stop = false;
     U cached_q = 0;
@@ -213,8 +221,36 @@ int main(int argc, char** argv) {
     CompletionQueue<std::unique_ptr<Work>> completed;
     TileReorderBuffer<VerifiedTile> reorder(0);
     std::unique_ptr<DispatchPool> dispatch_pool;
+    [[maybe_unused]] auto entry_identity = std::make_shared<const FactorBaseIdentity>();
+    [[maybe_unused]] const bool reuse_entries = depth > 1 && (!qmin || qtiles > 1);
 #ifndef CPU_ONLY
-    if (!cpu) dispatch_pool = std::make_unique<DispatchPool>(depth);
+    U committed_shards = 0, writer_queue_bytes = 0;
+    std::deque<U> pending_shard_bytes;
+    std::deque<std::unique_ptr<Work>> retry_queue;
+    U dispatch_point_limit = UINT64_MAX;
+    if (!cpu) {
+      dispatch_pool = std::make_unique<DispatchPool>(depth);
+      if (cfg.gpu_dispatch_profile == "bounded") {
+        dispatch_point_limit = U(1) << 25;
+        if (const char* v = std::getenv("GNFS_DISPATCH_MAX_POINTS")) {
+          std::string s(v);
+          if (!s.empty() && s.find_first_not_of("0123456789") == std::string::npos) {
+            try {
+              U lim = std::stoull(s);
+              if (lim >= 1 && lim <= (U(1) << 25)) dispatch_point_limit = lim;
+            } catch (...) {
+            }
+          }
+        }
+      }
+    }
+    BudgetSchedulerConfig sched_cfg;
+    sched_cfg.vram_budget_bytes = gpu_budget_bytes;
+    sched_cfg.host_budget_bytes = cfg.host_memory_budget_bytes();
+    sched_cfg.resident_bytes =
+        estimate_resident_vram_bytes(fb[0].size() + fb[1].size(), reuse_entries);
+    sched_cfg.max_inflight = static_cast<uint32_t>(std::min<size_t>(depth, UINT32_MAX));
+    BudgetScheduler scheduler(sched_cfg);
 #endif
     double gpu_seconds = 0, host_seconds = 0, progress_seconds = 0, verify_seconds = 0,
            commit_seconds = 0, queue_wait_seconds = 0;
@@ -370,7 +406,17 @@ int main(int argc, char** argv) {
       size_t first = rs.size();
       U added = 0;
       if (sieve_only) {
+        const U shard_bytes = 4096ULL + vt.accepted.size() * 192ULL;
         shards.commit(k, qq, root, vt.t, vt.accepted, vt.backend);
+#ifndef CPU_ONLY
+        if (!cpu) {
+          ++committed_shards;
+          pending_shard_bytes.push_back(shard_bytes);
+          writer_queue_bytes += shard_bytes;
+        }
+#else
+        (void)shard_bytes;
+#endif
         added = vt.accepted.size();
         exported += added;
         if (relation_limit && exported >= relation_limit) stop = true;
@@ -442,11 +488,27 @@ int main(int argc, char** argv) {
       }
     };
 
+    auto estimate_verified_tile_bytes = [](const VerifiedTile& vt) -> U {
+      U bytes = sizeof(VerifiedTile) + vt.accepted.size() * (sizeof(Rel) + 128ULL);
+      bytes += vt.b.candidates.size() * sizeof(Candidate);
+      bytes += vt.b.residuals.size() * sizeof(V);
+      bytes += vt.b.factor_status.size() * sizeof(V);
+      bytes += vt.b.factors.size() * sizeof(U) + vt.b.factors32.size() * sizeof(V);
+      bytes += (vt.b.hit_offsets[0].size() + vt.b.hit_offsets[1].size()) * sizeof(U);
+      bytes += (vt.b.hit_primes[0].size() + vt.b.hit_primes[1].size()) * sizeof(V);
+      return bytes;
+    };
+
     auto drain_completed = [&](Work& wk) {
       if (wk.error) std::rethrow_exception(wk.error);
       auto vt = verify_work(wk);
+      vt.host_bytes = estimate_verified_tile_bytes(vt);
+      const U vt_bytes = vt.host_bytes;
       reorder.push(wk.seq, std::move(vt));
+      reorder_queue_bytes += vt_bytes;
       reorder.drain_ready([&](U, VerifiedTile&& ready) {
+        reorder_queue_bytes =
+            (reorder_queue_bytes > ready.host_bytes) ? (reorder_queue_bytes - ready.host_bytes) : 0ULL;
         if (!solved) commit_tile(std::move(ready));
       });
     };
@@ -460,9 +522,133 @@ int main(int argc, char** argv) {
       return done;
     };
 
-    [[maybe_unused]] auto entry_identity = std::make_shared<const FactorBaseIdentity>();
-    [[maybe_unused]] const bool reuse_entries = depth > 1 && (!qmin || qtiles > 1);
+#ifndef CPU_ONLY
+    auto sync_host_queues = [&]() {
+      const U written = shards.written_shards();
+      const U still_pending = (committed_shards > written) ? (committed_shards - written) : 0ULL;
+      while (pending_shard_bytes.size() > still_pending) {
+        writer_queue_bytes = (writer_queue_bytes > pending_shard_bytes.front())
+                                 ? (writer_queue_bytes - pending_shard_bytes.front())
+                                 : 0ULL;
+        pending_shard_bytes.pop_front();
+      }
+      scheduler.set_host_queue_bytes(reorder_queue_bytes + writer_queue_bytes);
+    };
+
+    auto process_gpu_done = [&](std::unique_ptr<Work> done) {
+      if (done->error) {
+        if (done->oom_error) {
+          auto fb_dec = scheduler.on_oom_fallback(done->k, done->stripes, done->t.h);
+          if (fb_dec.can_retry) {
+            done->error = nullptr;
+            done->oom_error = false;
+            done->b = WideBatch{};
+            done->stripes = fb_dec.next_stripes;
+            ++done->retry_count;
+            retry_queue.push_back(std::move(done));
+            sync_host_queues();
+            return;
+          }
+        } else {
+          scheduler.on_abort(done->k);
+        }
+        std::rethrow_exception(done->error);
+      }
+      TileCompletion comp;
+      comp.tile_id = done->k;
+      comp.points = done->b.points ? done->b.points : U(done->t.w) * U(done->t.h);
+      comp.filtered_candidates = done->b.filtered_candidates;
+      comp.kept_candidates = done->b.candidates.size();
+      comp.hit_primes_total = done->b.hit_primes[0].size() + done->b.hit_primes[1].size();
+      comp.limbs0 = done->b.res_limbs[0];
+      comp.limbs1 = done->b.res_limbs[1];
+      comp.factor_stride = done->b.factor_stride;
+      comp.factors_are_32 = done->b.factors_are_32;
+      comp.stripes_used = done->stripes;
+      {
+        auto snap = gpu_memory_snapshot();
+        comp.observed_reserved_peak = snap.reserved_peak;
+        comp.observed_bucket_peak = snap.bucket_peak;
+        comp.observed_requested_peak = snap.requested_peak;
+        comp.observed_cached_free = snap.cached_free;
+      }
+      scheduler.on_complete(comp);
+      drain_completed(*done);
+      sync_host_queues();
+    };
+
+    auto submit_gpu_work = [&](std::unique_ptr<Work> wk, V min_stripes) {
+      AdmissionDecision dec;
+      for (;;) {
+        sync_host_queues();
+        if (scheduler.can_admit(wk->mem_req, &dec, min_stripes)) break;
+        scheduler.record_wait(dec);
+        if (active_gpu > 0) {
+          auto done = wait_one();
+          process_gpu_done(std::move(done));
+          if (solved) return;
+        } else if (dec.host_backpressure && writer_queue_bytes > 0) {
+          shards.flush();
+          sync_host_queues();
+        } else {
+          break;
+        }
+      }
+      wk->stripes = dec.stripes;
+      scheduler.admit(wk->k, dec, wk->mem_req);
+      if (dec.stripes > 1) ++proactive_splits;
+      Work* p = wk.get();
+      wk.release();
+      const V stripes = p->stripes;
+      const bool keep_rejected = o.audit || exact_audit;
+      ++active_gpu;
+      dispatch_pool->submit(
+          [p, stripes, &fb, o, entry_identity, reuse_entries, keep_rejected, &completed] {
+            std::unique_ptr<Work> owned(p);
+            try {
+              auto s = std::chrono::steady_clock::now();
+              if (stripes <= 1) {
+                owned->b = gpu_wide_batch(owned->t, {&fb[0], &fb[1]}, owned->extra, o,
+                                          owned->l.spec, owned->l.co, owned->l.sg, owned->l.bound,
+                                          entry_identity, reuse_entries, keep_rejected);
+              } else {
+                auto parts = split_tile_stripes(owned->t, stripes);
+                V pos_offset = 0;
+                WideBatch merged;
+                for (const auto& part : parts) {
+                  auto sub = gpu_wide_batch(part, {&fb[0], &fb[1]}, owned->extra, o, owned->l.spec,
+                                            owned->l.co, owned->l.sg, owned->l.bound,
+                                            entry_identity, reuse_entries, keep_rejected);
+                  merge_wide_batch(merged, sub, pos_offset);
+                  pos_offset += V(U(part.w) * part.h);
+                }
+                owned->b = std::move(merged);
+              }
+              owned->backend =
+                  std::chrono::duration<double>(std::chrono::steady_clock::now() - s).count();
+            } catch (const std::exception& ex) {
+              owned->oom_error = is_oom_error_message(ex.what());
+              owned->error = std::current_exception();
+            } catch (...) {
+              owned->error = std::current_exception();
+            }
+            completed.push(std::move(owned));
+          });
+    };
+#endif
+
     auto job = [&](U qq, U root, U rowidx, const std::vector<Root>& extra) {
+#ifndef CPU_ONLY
+      if (!cpu) {
+        while (!retry_queue.empty() && !solved) {
+          auto retry_wk = std::move(retry_queue.front());
+          retry_queue.pop_front();
+          const V min_s = retry_wk->stripes;
+          submit_gpu_work(std::move(retry_wk), min_s);
+        }
+        if (stop) return;
+      }
+#endif
       if (tiles && index >= tiles) {
         stop = true;
         return;
@@ -500,48 +686,16 @@ int main(int argc, char** argv) {
         return;
       }
 #ifndef CPU_ONLY
-      std::unique_ptr<Work> done;
-      if (active_gpu >= depth) {
-        done = wait_one();
-      }
-      const V stripes = recommended_stripe_count(
-          wk->t, fb[0].size() + fb[1].size() + wk->extra[1].size(),
-          std::max(spec_limbs(wk->l.spec, 0), spec_limbs(wk->l.spec, 1)), gpu_budget_bytes, depth);
-      if (stripes > 1) ++proactive_splits;
-      Work* p = wk.get();
-      wk.release();
-      const bool keep_rejected = o.audit || exact_audit;
-      ++active_gpu;
-      dispatch_pool->submit(
-          [p, stripes, &fb, o, entry_identity, reuse_entries, keep_rejected, &completed] {
-            std::unique_ptr<Work> owned(p);
-            try {
-              auto s = std::chrono::steady_clock::now();
-              if (stripes <= 1) {
-                owned->b = gpu_wide_batch(owned->t, {&fb[0], &fb[1]}, owned->extra, o,
-                                          owned->l.spec, owned->l.co, owned->l.sg, owned->l.bound,
-                                          entry_identity, reuse_entries, keep_rejected);
-              } else {
-                auto parts = split_tile_stripes(owned->t, stripes);
-                V pos_offset = 0;
-                WideBatch merged;
-                for (const auto& part : parts) {
-                  auto sub = gpu_wide_batch(part, {&fb[0], &fb[1]}, owned->extra, o, owned->l.spec,
-                                            owned->l.co, owned->l.sg, owned->l.bound,
-                                            entry_identity, reuse_entries, keep_rejected);
-                  merge_wide_batch(merged, sub, pos_offset);
-                  pos_offset += V(U(part.w) * part.h);
-                }
-                owned->b = std::move(merged);
-              }
-              owned->backend =
-                  std::chrono::duration<double>(std::chrono::steady_clock::now() - s).count();
-            } catch (...) {
-              owned->error = std::current_exception();
-            }
-            completed.push(std::move(owned));
-          });
-      if (done) drain_completed(*done);
+      wk->mem_req.tile = wk->t;
+      wk->mem_req.fb_entries = fb[0].size() + fb[1].size() + wk->extra[1].size();
+      wk->mem_req.limbs0 = spec_limbs(wk->l.spec, 0);
+      wk->mem_req.limbs1 = spec_limbs(wk->l.spec, 1);
+      wk->mem_req.limbs = std::max(wk->mem_req.limbs0, wk->mem_req.limbs1);
+      wk->mem_req.all_candidates = o.all;
+      wk->mem_req.keep_rejected = o.audit || exact_audit;
+      wk->mem_req.shared_entries = reuse_entries;
+      wk->mem_req.dispatch_point_limit = dispatch_point_limit;
+      submit_gpu_work(std::move(wk), 1);
 #endif
     };
 
@@ -583,11 +737,36 @@ int main(int argc, char** argv) {
     }
 
     std::exception_ptr pending_error;
-    while (active_gpu > 0) {
+    while (active_gpu > 0
+#ifndef CPU_ONLY
+           || (!cpu && !retry_queue.empty() && !solved && !pending_error)
+#endif
+    ) {
+#ifndef CPU_ONLY
+      if (!cpu && !retry_queue.empty() && !solved && !pending_error) {
+        auto retry_wk = std::move(retry_queue.front());
+        retry_queue.pop_front();
+        const V min_s = retry_wk->stripes;
+        try {
+          submit_gpu_work(std::move(retry_wk), min_s);
+        } catch (...) {
+          pending_error = std::current_exception();
+        }
+        continue;
+      }
+#endif
       auto wk = wait_one();
       if (!solved && !pending_error) {
         try {
+#ifndef CPU_ONLY
+          if (!cpu) {
+            process_gpu_done(std::move(wk));
+          } else {
+            drain_completed(*wk);
+          }
+#else
           drain_completed(*wk);
+#endif
         } catch (...) {
           pending_error = std::current_exception();
         }
@@ -641,6 +820,8 @@ int main(int argc, char** argv) {
                 << " allocs=" << m.allocs << " cache_hits=" << m.cache_hits
                 << " trims=" << m.trims << " h2d_bytes=" << m.h2d_bytes
                 << " d2h_bytes=" << m.d2h_bytes << "\n";
+      scheduler.observe_pool_stats(m.reserved_peak, m.bucket_peak, m.requested_peak, m.cached_free);
+      std::cerr << log_stamp() << scheduler.format_summary() << "\n";
     }
 #endif
     if (sieve_only) {
