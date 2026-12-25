@@ -52,9 +52,9 @@ inline fs::path nvrtc_path(){
 }
 struct Library{
 #ifdef _WIN32
- HMODULE h; explicit Library(const fs::path& p,bool full=false):h(full?LoadLibraryExW(p.c_str(),nullptr,LOAD_WITH_ALTERED_SEARCH_PATH):LoadLibraryW(p.c_str())){if(!h)throw std::runtime_error("LoadLibrary failed: "+p.string()+" error "+std::to_string(GetLastError()));} ~Library(){FreeLibrary(h);} template<class T>T sym(const char* n){auto p=GetProcAddress(h,n);if(!p)throw std::runtime_error(std::string("missing symbol ")+n);return reinterpret_cast<T>(p);}
+ HMODULE h; explicit Library(const fs::path& p,bool full=false):h(full?LoadLibraryExW(p.c_str(),nullptr,LOAD_WITH_ALTERED_SEARCH_PATH):LoadLibraryW(p.c_str())){if(!h)throw std::runtime_error("LoadLibrary failed: "+p.string()+" error "+std::to_string(GetLastError()));} ~Library(){FreeLibrary(h);} template<class T>T sym(const char* n){auto p=GetProcAddress(h,n);if(!p)throw std::runtime_error(std::string("missing symbol ")+n);return reinterpret_cast<T>(p);} template<class T>T try_sym(const char* n){auto p=GetProcAddress(h,n);return p?reinterpret_cast<T>(p):nullptr;}
 #else
- void* h;explicit Library(const fs::path& p,bool global=false):h(dlopen(p.c_str(),RTLD_NOW|(global?RTLD_GLOBAL:RTLD_LOCAL))){if(!h)throw std::runtime_error(std::string("dlopen: ")+dlerror());}~Library(){dlclose(h);} template<class T>T sym(const char* n){auto p=dlsym(h,n);if(!p)throw std::runtime_error(std::string("missing symbol ")+n);return reinterpret_cast<T>(p);}
+ void* h;explicit Library(const fs::path& p,bool global=false):h(dlopen(p.c_str(),RTLD_NOW|(global?RTLD_GLOBAL:RTLD_LOCAL))){if(!h)throw std::runtime_error(std::string("dlopen: ")+dlerror());}~Library(){dlclose(h);} template<class T>T sym(const char* n){auto p=dlsym(h,n);if(!p)throw std::runtime_error(std::string("missing symbol ")+n);return reinterpret_cast<T>(p);} template<class T>T try_sym(const char* n){auto p=dlsym(h,n);return p?reinterpret_cast<T>(p):nullptr;}
 #endif
  Library(const Library&)=delete;
 };
@@ -82,9 +82,18 @@ struct Driver {
  API(cuMemGetInfo_v2,(size_t*,size_t*)); API(cuEventQuery,(Handle));
  API(cuStreamWaitEvent,(Handle,Handle,unsigned));
 #undef API
+#define OPT_API(name,signature) using name##_t=int(CUDA_CALL*)signature; name##_t name=lib.try_sym<name##_t>(#name)
+ OPT_API(cuMemAllocAsync,(CUdeviceptr*,size_t,Handle));
+ OPT_API(cuMemFreeAsync,(CUdeviceptr,Handle));
+ OPT_API(cuDeviceGetDefaultMemPool,(Handle*,int));
+ OPT_API(cuMemPoolSetAttribute,(Handle,int,void*));
+ OPT_API(cuMemPoolGetAttribute,(Handle,int,void*));
+ OPT_API(cuMemPoolTrimTo,(Handle,size_t));
+#undef OPT_API
  void check(int r,const char* n){if(r){const char* s=nullptr;cuGetErrorString(r,&s);throw CudaError(r,std::string(n)+": "+(s?s:std::to_string(r)));}}
  DispatchPolicy dispatch;std::atomic<bool> dispatch_failed{false};std::atomic<unsigned long long> dispatch_syncs{0};
- int dev=0;Handle ctx=nullptr,module=nullptr;std::unordered_map<std::string,Handle> kernels;
+ int dev=0,mem_pools_supported=0;Handle ctx=nullptr,module=nullptr;std::unordered_map<std::string,Handle> kernels;
+ bool has_async_mempool()const{return mem_pools_supported!=0&&cuMemAllocAsync&&cuMemFreeAsync&&cuDeviceGetDefaultMemPool&&cuMemPoolSetAttribute&&cuMemPoolGetAttribute&&cuMemPoolTrimTo;}
  Driver(); ~Driver(){if(ctx)cuCtxSetCurrent(ctx);report();timers.clear();pinned.clear();if(module)cuModuleUnload(module);if(ctx){cuCtxSetCurrent(nullptr);cuDevicePrimaryCtxRelease_v2(dev);}}
  bool timing=std::getenv("GNFS_KERNEL_TIMING")&&std::string(std::getenv("GNFS_KERNEL_TIMING"))=="1";unsigned sample_every=1;
  bool sync_event_enabled=!(std::getenv("GNFS_SYNC_EVENT")&&std::strcmp(std::getenv("GNFS_SYNC_EVENT"),"0")==0);
