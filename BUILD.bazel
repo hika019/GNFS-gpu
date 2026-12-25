@@ -3,8 +3,33 @@ load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
 
 py_library(
     name = "finish_lib",
-    srcs = ["//tools:finish.py", "//tools:msieve.py"],
+    srcs = ["//tools:feedback.py", "//tools:finish.py", "//tools:msieve.py"],
     deps = [":bench_lib"],
+)
+
+py_library(
+    name = "checkpoint_lib",
+    srcs = ["//tools:checkpoint.py"],
+)
+
+py_test(
+    name = "checkpoint_unit",
+    srcs = ["tests/checkpoint_unit.py"],
+    main = "tests/checkpoint_unit.py",
+    deps = [":checkpoint_lib"],
+    python_version = "3.12",
+)
+
+py_test(
+    name = "checkpoint_e2e",
+    srcs = ["tests/checkpoint_e2e.py"],
+    main = "tests/checkpoint_e2e.py",
+    args = ["$(rlocationpath :gnfs_cpu)"],
+    data = [":gnfs_cpu"],
+    deps = [":checkpoint_lib", "@rules_python//python/runfiles"],
+    size = "medium",
+    timeout = "moderate",
+    python_version = "3.12",
 )
 
 py_library(
@@ -348,7 +373,13 @@ cc_library(
     name = "relation_store",
     hdrs = ["src/journal.hpp"],
     copts = CXX17,
-    deps = [":verification", ":core"],
+    deps = [":verification", ":core", ":checkpoint_manifest"],
+)
+
+cc_library(
+    name = "checkpoint_manifest",
+    hdrs = ["src/checkpoint_manifest.hpp"],
+    copts = CXX17,
 )
 
 cc_library(
@@ -366,6 +397,20 @@ cc_test(
 )
 
 cc_library(
+    name = "bounded_matrix",
+    hdrs = ["src/bounded_matrix.hpp"],
+    copts = CXX20,
+    deps = [":stage_contracts", ":core"],
+)
+
+cc_test(
+    name = "bounded_matrix_unit",
+    srcs = ["tests/bounded_matrix_unit.cpp"],
+    copts = CXX20 + ["-UNDEBUG"],
+    deps = [":bounded_matrix", ":stage_contracts", ":core"],
+)
+
+cc_library(
     name = "budget_scheduler",
     hdrs = ["src/budget_scheduler.hpp"],
     copts = CXX17,
@@ -377,6 +422,20 @@ cc_test(
     srcs = ["tests/budget_scheduler_unit.cpp"],
     copts = CXX17 + ["-UNDEBUG"],
     deps = [":budget_scheduler", ":planner", ":core", "@boost.multiprecision"],
+)
+
+cc_library(
+    name = "staged_dataflow",
+    hdrs = ["src/staged_dataflow.hpp"],
+    copts = CXX17,
+    deps = [":core"],
+)
+
+cc_test(
+    name = "staged_dataflow_unit",
+    srcs = ["tests/staged_dataflow_unit.cpp"],
+    copts = CXX17 + ["-UNDEBUG"],
+    deps = [":staged_dataflow", ":planner", ":core", "@boost.multiprecision"],
 )
 
 cc_library(
@@ -403,7 +462,7 @@ cc_binary(
     name = "gnfs_native",
     copts = CXX17,
     srcs = ["src/main.cpp"],
-    deps = [":planner", ":budget_scheduler", ":verification", ":relation_store", ":core", ":gpu_kernels", "@boost.multiprecision"],
+    deps = [":planner", ":budget_scheduler", ":staged_dataflow", ":verification", ":relation_store", ":core", ":gpu_kernels", "@boost.multiprecision"],
 )
 
 alias(name = "cuda", actual = ":gnfs")
@@ -413,7 +472,7 @@ cc_binary(
     copts = CXX17,
     srcs = ["src/main.cpp"],
     local_defines = ["CPU_ONLY"],
-    deps = [":planner", ":budget_scheduler", ":verification", ":relation_store", ":core", "@boost.multiprecision"],
+    deps = [":planner", ":budget_scheduler", ":staged_dataflow", ":verification", ":relation_store", ":core", "@boost.multiprecision"],
 )
 
 alias(name = "cpu", actual = ":gnfs_cpu")
@@ -634,7 +693,7 @@ cc_library(
     srcs = ["src/main.cpp"],
     local_defines = ["main=gnfs_collect_main"],
     copts = CXX17,
-    deps = [":planner", ":budget_scheduler", ":verification", ":relation_store", ":core", ":gpu_kernels", "@boost.multiprecision"],
+    deps = [":planner", ":budget_scheduler", ":staged_dataflow", ":verification", ":relation_store", ":core", ":gpu_kernels", "@boost.multiprecision"],
 )
 cc_binary(
     name = "memory_stress",
