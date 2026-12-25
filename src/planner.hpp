@@ -17,7 +17,7 @@
 namespace gnfs {
 
 inline const char* help_text() {
-  return "usage: gnfs N [--cpu] [--plan] [--degree d] [--B n] [--lp n] [--k n] [--width n] [--height n] [--tiles n (0=unlimited)] [--relations-target n (new raw reports, 0=unlimited)] [--log-every n (default=10, 0=no progress)] [--gpu-dispatch-profile auto|bounded|throughput] [--gpu-memory-budget-mib n] [--gpu-inflight n (tiles in flight on the GPU, default=6)] [--q n | --q-min n --q-max n] [--q-tiles n] [--checkpoint file] [--fb-cache dir|off] [--la-every n] [--dependencies n (0=all)] [--poly c0,c1,...,c(d-1),m | --poly-file cado.poly] [--poly-keep n] [--audit] [--all] [--auto-q] [--relation-dir directory (implies --sieve-only)] [--exact-audit] [--write-poly file]\n";
+  return "usage: gnfs N [--cpu] [--plan] [--degree d] [--B n] [--lp n] [--k n] [--width n] [--height n] [--tiles n (0=unlimited)] [--relations-target n (new raw reports, 0=unlimited)] [--log-every n (default=10, 0=no progress)] [--gpu-dispatch-profile auto|bounded|throughput] [--gpu-memory-budget-mib n] [--host-memory-budget-mib n] [--gpu-inflight n (tiles in flight on the GPU, default=6)] [--q n | --q-min n --q-max n] [--q-tiles n] [--checkpoint file] [--fb-cache dir|off] [--la-every n] [--dependencies n (0=all)] [--poly c0,c1,...,c(d-1),m | --poly-file cado.poly] [--poly-keep n] [--audit] [--all] [--auto-q] [--relation-dir directory (implies --sieve-only)] [--exact-audit] [--write-poly file]\n";
 }
 
 inline void help() { std::cerr << log_stamp() << help_text(); }
@@ -67,6 +67,8 @@ struct PlanConfig {
   U log_every = 10;
   U gpu_inflight = 6;
   U gpu_memory_mib = 0;
+  U host_memory_mib = 0;
+  bool host_memory_set = false;
   bool settings = false;
   bool exact_audit = false;
   bool cpu = false;
@@ -103,6 +105,8 @@ struct PlanConfig {
     }
     return fp.str();
   }
+
+  U host_memory_budget_bytes() const { return host_memory_mib * (1024ULL * 1024ULL); }
 
   std::filesystem::path resolve_fb_cache_dir() const {
     auto is_cache_off = [](const std::string& v) {
@@ -270,6 +274,11 @@ inline PlanConfig parse_plan(int argc, const char* const* argv) {
         if (!x || x > UINT64_MAX / (1024 * 1024))
           throw std::runtime_error("--gpu-memory-budget-mib is out of range");
         cfg.gpu_memory_mib = x;
+      } else if (a == "--host-memory-budget-mib") {
+        if (x > UINT64_MAX / (1024ULL * 1024ULL))
+          throw std::runtime_error("--host-memory-budget-mib is out of range");
+        cfg.host_memory_mib = x;
+        cfg.host_memory_set = true;
       } else if (a == "--gpu-inflight") {
         if (!x) throw std::runtime_error("--gpu-inflight must be positive");
         cfg.gpu_inflight = x;
@@ -331,6 +340,19 @@ inline PlanConfig parse_plan(int argc, const char* const* argv) {
           cfg.o.ecm_b2 = v;
         else
           throw std::runtime_error("unknown option: " + a);
+      }
+    }
+  }
+
+  if (!cfg.host_memory_set) {
+    if (const char* env_host = std::getenv("GNFS_HOST_MEMORY_BUDGET_MIB")) {
+      std::string ev(env_host);
+      if (!ev.empty()) {
+        U x = argnum(ev);
+        if (x > UINT64_MAX / (1024ULL * 1024ULL))
+          throw std::runtime_error("GNFS_HOST_MEMORY_BUDGET_MIB is out of range");
+        cfg.host_memory_mib = x;
+        cfg.host_memory_set = true;
       }
     }
   }
