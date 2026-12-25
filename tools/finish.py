@@ -22,6 +22,13 @@ import time
 import uuid
 
 from .bench import peak_rss
+from .feedback import (
+    FeedbackPolicy,
+    FeedbackStore,
+    build_snapshot_from_summary,
+    compute_next_collection_plan,
+    detect_dedup_mode,
+)
 
 
 FIELDS = ('B lp k width height power q q_min q_max q_tiles chars slack all '
@@ -1253,6 +1260,24 @@ def _invoke_prepare(directory, work, job, threads, recheck_imported, verify_rela
     return prepare(directory, work, job, threads, recheck_imported, verify_relations)
 
 
+def _safe_tile_count(work):
+    try:
+        return tile_count(work)
+    except (FileNotFoundError, OSError):
+        return 0
+
+
+def _resolve_feedback_policy_mode(cli_value, parser):
+    if cli_value is not None:
+        return cli_value
+    env_value = os.environ.get('GNFS_FEEDBACK_POLICY', '').strip().lower()
+    if not env_value:
+        return 'adaptive'
+    if env_value in ('adaptive', 'legacy'):
+        return env_value
+    parser.error(f'invalid GNFS_FEEDBACK_POLICY={env_value!r}; expected adaptive or legacy')
+
+
 def main(argv=None, native_options=(), msieve_executable=None, collection_seconds=0,
          collection_peak_rss_bytes=0, auto_tiles=None, fb_stats=None):
     p = argparse.ArgumentParser(description=__doc__)
@@ -1266,6 +1291,9 @@ def main(argv=None, native_options=(), msieve_executable=None, collection_second
                    help='continue GPU collection when filtering needs more reports')
     p.add_argument('--tiles-per-round', type=int, default=None)
     p.add_argument('--max-tiles', type=int, default=0, help='0 = unlimited GPU tile budget')
+    p.add_argument('--feedback-policy', choices=('adaptive', 'legacy'), default=None,
+                   help='feedback sizing policy between filtering and collection '
+                        '(default: GNFS_FEEDBACK_POLICY or adaptive)')
     p.add_argument('--filter-only', action='store_true', help='do not collect missing reports')
     p.add_argument('--prepare-only', action='store_true')
     p.add_argument('--recheck-imported', action='store_true',
@@ -1274,6 +1302,7 @@ def main(argv=None, native_options=(), msieve_executable=None, collection_second
                    help='fully recheck certificates of newly imported relations (for external data/audit)')
     args = p.parse_args(argv)
     resolve_cado_options(args, p)
+    args.feedback_policy = _resolve_feedback_policy_mode(args.feedback_policy, p)
     args.native_options = list(native_options)
     if auto_tiles is None:
         auto_tiles = (args.postprocessor == 'msieve' and args.tiles_per_round is None)
@@ -1457,24 +1486,58 @@ def main(argv=None, native_options=(), msieve_executable=None, collection_second
             )
             if total <= previous:
                 raise RuntimeError('GPU collection produced no new reports; q range may be exhausted')
-        prev_distinct = None
-        prev_tiles = None
+        feedback_policy = FeedbackPolicy(mode=args.feedback_policy)
+        feedback_store = FeedbackStore(args.work_dir, manifest=job['manifest'], policy=feedback_policy)
         while True:
             summary = {}
+            prev_summary = json.loads(metrics_path.read_text()) if metrics_path.exists() else {}
+            prev_filter_count = len((prev_summary.get('phases') or {}).get('filter') or [])
+            filter_started = time.perf_counter()
             if args.postprocessor == 'msieve':
                 factors, needs_more = msieve.postprocess(args.work_dir, job, msieve_executable,
                                                         args.threads, lock)
                 summary_path = args.work_dir / 'filtering.json'
                 summary = json.loads(summary_path.read_text())
                 apply_metrics(summary)
-                atomic_json(summary_path, summary)
             else:
                 factors, needs_more = run_cado(cado_command(args, job, qnext),
                                                args.work_dir / 'finish.log', job['n'], lock)
+                summary_path = metrics_path
                 if metrics_path.exists():
                     summary = json.loads(metrics_path.read_text())
                     apply_metrics(summary)
-                    atomic_json(metrics_path, summary)
+            filter_elapsed = time.perf_counter() - filter_started
+            filter_records = (summary.get('phases') or {}).get('filter') or []
+            new_filter_count = len(filter_records)
+            filter_ran = (
+                args.postprocessor == 'cado'
+                or needs_more
+                or new_filter_count > prev_filter_count
+                or not feedback_store.snapshots
+            )
+            if filter_ran:
+                last_filter_sec = (
+                    float(filter_records[-1].get('seconds', filter_elapsed) or 0.0)
+                    if filter_records and isinstance(filter_records[-1], dict)
+                    else filter_elapsed
+                )
+                tiles_now = _safe_tile_count(args.work_dir)
+                dedup_mode = detect_dedup_mode(manifest=job['manifest'], relation_dir=args.relation_dir)
+                snapshot = build_snapshot_from_summary(
+                    summary,
+                    round_index=feedback_store.next_round_index(),
+                    backend=args.postprocessor,
+                    dedup_mode=dedup_mode,
+                    total_raw_fallback=total,
+                    tiles_collected=tiles_now,
+                    collection_seconds=collection_seconds,
+                    filter_seconds=last_filter_sec,
+                    needs_more=needs_more,
+                )
+                feedback_store.record_snapshot(snapshot)
+            if summary or args.postprocessor == 'msieve':
+                summary['feedback'] = feedback_store.to_summary_dict()
+                atomic_json(summary_path, summary)
             if factors:
                 if not all(1 < f < job['n'] for f in factors) or math.prod(factors) != job['n']:
                     raise RuntimeError('postprocessor factor verification failed')
@@ -1498,22 +1561,64 @@ def main(argv=None, native_options=(), msieve_executable=None, collection_second
                 log_message('insufficient relations after filtering; no factors found')
                 return 1
             next_tile = next_tile_index(args.work_dir)
-            round_tiles = args.tiles_per_round
-            if args.postprocessor == 'msieve' and auto_tiles:
-                current_distinct = summary.get('distinct_relations', 0) or 0
-                current_tiles = tile_count(args.work_dir) or next_tile
-                distinct_delta = (current_distinct - prev_distinct) if prev_distinct is not None else 0
-                tiles_delta = (current_tiles - prev_tiles) if prev_tiles is not None else 0
-                requested = summary.get('requested_additional')
-                round_tiles = estimate_round_tiles(
-                    args.tiles_per_round, requested,
-                    distinct_delta=distinct_delta, tiles_delta=tiles_delta,
-                    distinct_total=current_distinct, tiles_total=current_tiles,
-                    early_max_scale=4 if prev_distinct is None else None)
-                prev_distinct, prev_tiles = current_distinct, current_tiles
-                log_message(f'incremental sizing: requested_additional={requested} '
-                            f'distinct={current_distinct} tiles={current_tiles} '
-                            f'next_round_tiles={round_tiles}')
+            current_tiles = _safe_tile_count(args.work_dir) or next_tile
+            if feedback_store.snapshots and feedback_store.snapshots[-1].tiles_collected == 0 and current_tiles > 0:
+                latest_snap = feedback_store.snapshots[-1]
+                latest_snap.tiles_collected = current_tiles
+                latest_snap.distinct_per_tile = (
+                    float(latest_snap.distinct_relations) / float(current_tiles)
+                    if current_tiles > 0 else 0.0
+                )
+                feedback_store.save()
+            use_adaptive = bool(auto_tiles and args.feedback_policy == 'adaptive')
+            effective_policy = feedback_policy if use_adaptive else FeedbackPolicy(mode='legacy')
+            latest_raw = feedback_store.snapshots[-1].raw_reports if feedback_store.snapshots else total
+            base_raw = max(1, wanted, total, latest_raw)
+            plan_min_batch = effective_policy.min_batch_relations
+            plan_max_ratio = effective_policy.max_overshoot_ratio
+            if use_adaptive and current_tiles > 0 and latest_raw > 0:
+                raw_per_tile = latest_raw / float(current_tiles)
+                has_delta = (
+                    len(feedback_store.snapshots) >= 2
+                    and feedback_store.snapshots[-2].needs_more
+                    and feedback_store.snapshots[-1].tiles_collected > feedback_store.snapshots[-2].tiles_collected
+                    and feedback_store.snapshots[-1].raw_reports > feedback_store.snapshots[-2].raw_reports
+                )
+                if has_delta:
+                    delta_t = feedback_store.snapshots[-1].tiles_collected - feedback_store.snapshots[-2].tiles_collected
+                    delta_r = feedback_store.snapshots[-1].raw_reports - feedback_store.snapshots[-2].raw_reports
+                    raw_per_tile = delta_r / float(delta_t)
+                cap_scale = effective_policy.max_tile_scale if has_delta else effective_policy.early_max_scale
+                tile_min_raw = max(1, math.ceil(args.tiles_per_round * raw_per_tile))
+                tile_max_raw = max(tile_min_raw, math.ceil(args.tiles_per_round * cap_scale * raw_per_tile))
+                plan_min_batch = tile_min_raw
+                plan_max_ratio = max(effective_policy.max_overshoot_ratio, tile_max_raw / float(base_raw))
+            plan = compute_next_collection_plan(
+                feedback_store.snapshots,
+                current_raw_target=base_raw,
+                min_batch_relations=plan_min_batch,
+                max_overshoot_ratio=plan_max_ratio,
+                policy=effective_policy,
+                default_tiles=args.tiles_per_round,
+            )
+            feedback_store.record_decision(plan)
+            if summary or args.postprocessor == 'msieve':
+                summary['feedback'] = feedback_store.to_summary_dict()
+                atomic_json(summary_path, summary)
+            round_tiles = (
+                plan.additional_tiles
+                if (use_adaptive and plan.additional_tiles is not None)
+                else args.tiles_per_round
+            )
+            if use_adaptive:
+                log_message(
+                    f'incremental sizing: policy={plan.policy_mode} strategy={plan.strategy} '
+                    f'dup_rate={plan.effective_duplicate_rate:.4f} '
+                    f'needed_distinct={plan.estimated_additional_distinct} '
+                    f'needed_raw={plan.additional_raw_relations} '
+                    f'distinct={feedback_store.snapshots[-1].distinct_relations} '
+                    f'tiles={current_tiles} next_round_tiles={round_tiles}'
+                )
             target = next_tile + round_tiles
             if args.max_tiles:
                 target = min(target, args.max_tiles)

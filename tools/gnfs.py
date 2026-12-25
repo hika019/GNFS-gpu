@@ -102,6 +102,8 @@ def parse_args(argv):
     p.add_argument('--recheck-imported', action='store_true', help='rehash already imported source shards')
     p.add_argument('--verify-relations', action='store_true',
                    help='fully recheck newly imported relations (for external data/audit)')
+    p.add_argument('--feedback-policy', choices=('adaptive', 'legacy'), default=None,
+                   help='collection-filtering feedback controller mode (default: adaptive or GNFS_FEEDBACK_POLICY)')
     finish.add_cado_options(p)
     p.add_argument('--gpu-binary', type=Path, help=argparse.SUPPRESS)  # legacy finish spelling
     p.add_argument('--native', action='store_true', help=argparse.SUPPRESS)
@@ -292,6 +294,8 @@ def main(argv=None):
     opts = ['--poly-file', str(args.poly_file), '--relation-dir', str(args.relation_dir),
             '--work-dir', str(args.work_dir), '--threads', str(args.threads),
             '--tiles-per-round', str(batch), '--max-tiles', str(args.max_tiles)]
+    if args.feedback_policy is not None:
+        opts += ['--feedback-policy', args.feedback_policy]
     if args.postprocessor == 'cado':
         opts += ['--image', args.image, '--cado-backend', args.cado_backend,
                  '--cado-gpus', args.cado_gpus, '--cado-mpi', args.cado_mpi,
