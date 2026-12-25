@@ -38,12 +38,20 @@ py_library(
     deps = [":finish_lib"],
 )
 
+py_test(
+    name = "tune_unit",
+    srcs = ["tests/tune_unit.py"],
+    main = "tests/tune_unit.py",
+    deps = [":tune_lib"],
+    python_version = "3.12",
+)
+
 py_binary(
     name = "tune",
     srcs = ["//tools:tune.py"],
     main = "//tools:tune.py",
     deps = [":finish_lib"],
-    data = [":gnfs"],
+    data = [":gnfs", ":msieve"],
     imports = ["tools"],
     python_version = "3.12",
 )
