@@ -288,6 +288,7 @@ config_setting(
 )
 
 CXX17 = ["-std=c++17"]
+CXX20 = ["-std=c++20"]
 
 cc_library(
     name = "core",
@@ -350,6 +351,47 @@ cc_library(
     deps = [":verification", ":core"],
 )
 
+cc_library(
+    name = "stage_contracts",
+    hdrs = ["src/stage_contracts.hpp"],
+    copts = CXX20,
+    deps = [":core"],
+)
+
+cc_test(
+    name = "stage_contracts_unit",
+    srcs = ["tests/stage_contracts_unit.cpp"],
+    copts = CXX20 + ["-UNDEBUG"],
+    deps = [":stage_contracts", ":math_core", ":verification", ":core", "@boost.multiprecision"],
+)
+
+cc_library(
+    name = "budget_scheduler",
+    hdrs = ["src/budget_scheduler.hpp"],
+    copts = CXX17,
+    deps = [":core"],
+)
+
+cc_test(
+    name = "budget_scheduler_unit",
+    srcs = ["tests/budget_scheduler_unit.cpp"],
+    copts = CXX17 + ["-UNDEBUG"],
+    deps = [":budget_scheduler", ":planner", ":core", "@boost.multiprecision"],
+)
+
+cc_library(
+    name = "device_boundary",
+    hdrs = ["src/device_boundary.hpp"],
+    copts = CXX17,
+)
+
+cc_test(
+    name = "device_boundary_unit",
+    srcs = ["tests/device_boundary_unit.cpp"],
+    copts = CXX17 + ["-UNDEBUG"],
+    deps = [":device_boundary"],
+)
+
 cc_test(
     name = "modules_unit",
     srcs = ["tests/modules_unit.cpp"],
@@ -361,7 +403,7 @@ cc_binary(
     name = "gnfs_native",
     copts = CXX17,
     srcs = ["src/main.cpp"],
-    deps = [":planner", ":verification", ":relation_store", ":core", ":gpu_kernels", "@boost.multiprecision"],
+    deps = [":planner", ":budget_scheduler", ":verification", ":relation_store", ":core", ":gpu_kernels", "@boost.multiprecision"],
 )
 
 alias(name = "cuda", actual = ":gnfs")
@@ -371,7 +413,7 @@ cc_binary(
     copts = CXX17,
     srcs = ["src/main.cpp"],
     local_defines = ["CPU_ONLY"],
-    deps = [":planner", ":verification", ":relation_store", ":core", "@boost.multiprecision"],
+    deps = [":planner", ":budget_scheduler", ":verification", ":relation_store", ":core", "@boost.multiprecision"],
 )
 
 alias(name = "cpu", actual = ":gnfs_cpu")
@@ -592,7 +634,7 @@ cc_library(
     srcs = ["src/main.cpp"],
     local_defines = ["main=gnfs_collect_main"],
     copts = CXX17,
-    deps = [":planner", ":verification", ":relation_store", ":core", ":gpu_kernels", "@boost.multiprecision"],
+    deps = [":planner", ":budget_scheduler", ":verification", ":relation_store", ":core", ":gpu_kernels", "@boost.multiprecision"],
 )
 cc_binary(
     name = "memory_stress",
