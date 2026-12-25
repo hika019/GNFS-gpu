@@ -1868,6 +1868,650 @@ struct SpmvExecutionReport {
 }
 
 // ============================================================================
+// WDDM-Aware Bounded SpMV / Krylov Dispatch Chunking (Issue #46 / ARCH-22)
+// ============================================================================
+
+using BoundedGF2Matrix = CompactGF2Matrix;
+
+struct SpMvDispatchBudget {
+  bool bounded = false;
+  uint64_t max_nnz_per_dispatch = uint64_t(16) * uint64_t(1024) * uint64_t(1024);
+  double target_slice_ms = 250.0;
+  double observed_limit_ms = 1000.0;
+  uint64_t max_rows_per_dispatch = 262144;
+
+  void validate() const {
+    if (!bounded) return;
+    if (max_nnz_per_dispatch == uint64_t(0)) {
+      throw std::invalid_argument(
+          "SpMvDispatchBudget::max_nnz_per_dispatch must be >= 1 when bounded");
+    }
+    if (max_rows_per_dispatch == uint64_t(0)) {
+      throw std::invalid_argument(
+          "SpMvDispatchBudget::max_rows_per_dispatch must be >= 1 when bounded");
+    }
+    if (!std::isfinite(target_slice_ms) || target_slice_ms <= 0.0) {
+      throw std::invalid_argument("SpMvDispatchBudget::target_slice_ms must be finite > 0");
+    }
+    if (!std::isfinite(observed_limit_ms) || observed_limit_ms < target_slice_ms) {
+      throw std::invalid_argument(
+          "SpMvDispatchBudget::observed_limit_ms must be finite >= target_slice_ms");
+    }
+  }
+};
+
+struct SpMvDispatchChunk {
+  uint64_t row_begin = 0;
+  uint64_t row_end = 0;
+  uint64_t nnz = 0;
+  uint64_t chunk_index = 0;
+  uint64_t encoded_byte_begin = 0;
+  uint64_t encoded_byte_end = 0;
+
+  [[nodiscard]] uint64_t num_rows() const noexcept {
+    return (row_end >= row_begin) ? (row_end - row_begin) : uint64_t(0);
+  }
+};
+
+struct SpMvChunkTelemetry {
+  uint64_t chunk_index = 0;
+  uint64_t row_begin = 0;
+  uint64_t row_end = 0;
+  uint64_t nnz = 0;
+  double elapsed_ms = 0.0;
+};
+
+struct SpMvChunkedCheckpoint {
+  uint64_t next_chunk_index = 0;
+  uint64_t total_chunks = 0;
+  uint64_t rows_completed = 0;
+  uint64_t nnz_completed = 0;
+  double cumulative_ms = 0.0;
+  bool completed = false;
+  BlockVector64 partial_y;
+  SpMvChunkedCheckpoint() = default;
+};
+
+struct SpMvChunkedReport {
+  RouteKind route = RouteKind::Unsupported;
+  uint64_t chunks_planned = 0;
+  uint64_t chunks_executed = 0;
+  uint64_t rows_completed = 0;
+  uint64_t nnz_completed = 0;
+  double total_ms = 0.0;
+  double max_chunk_ms = 0.0;
+  bool completed = false;
+  bool stopped_early = false;
+  bool observed_limit_exceeded = false;
+  std::vector<SpMvChunkTelemetry> chunk_telemetry;
+};
+
+struct KrylovCheckpoint {
+  uint64_t step_index = 0;
+  uint64_t total_steps = 0;
+  bool completed = false;
+  BlockVector64 current_v;
+  SpMvChunkedCheckpoint spmv_ckpt;
+};
+
+struct AlwaysContinueSpMvChunk {
+  bool operator()(const SpMvChunkTelemetry&, const SpMvChunkedCheckpoint&) const noexcept {
+    return true;
+  }
+};
+
+// Partition matrix rows into WDDM-bounded SpMV dispatch slices obeying both
+// max_nnz_per_dispatch and max_rows_per_dispatch. A single mega-row whose degree
+// exceeds max_nnz_per_dispatch forms a singleton chunk so forward progress is
+// guaranteed without silent truncation.
+[[nodiscard]] inline std::vector<SpMvDispatchChunk> plan_spmv_dispatch_chunks(
+    const BoundedGF2Matrix& mat, const SpMvDispatchBudget& budget) {
+  mat.validate();
+  budget.validate();
+  const uint64_t nrows = mat.num_rows();
+  if (nrows == uint64_t(0)) {
+    return {};
+  }
+  const auto& encoded = mat.block().encoded_data();
+  if (!budget.bounded) {
+    SpMvDispatchChunk ch;
+    ch.row_begin = 0;
+    ch.row_end = nrows;
+    ch.nnz = mat.nnz();
+    ch.chunk_index = 0;
+    ch.encoded_byte_begin = 0;
+    ch.encoded_byte_end = static_cast<uint64_t>(encoded.size());
+    return {ch};
+  }
+
+  std::vector<SpMvDispatchChunk> chunks;
+  const uint8_t* ptr = encoded.data();
+  const size_t sz = encoded.size();
+  size_t pos = 0;
+
+  uint64_t chunk_row_begin = 0;
+  uint64_t chunk_rows = 0;
+  uint64_t chunk_nnz = 0;
+  uint64_t chunk_byte_begin = 0;
+  uint64_t chunk_idx = 0;
+
+  for (uint64_t r = 0; r < nrows; ++r) {
+    const size_t row_byte_start = pos;
+    const uint64_t deg = bounded_detail::decode_uvarint(ptr, sz, pos);
+    for (uint64_t k = 0; k < deg; ++k) {
+      bounded_detail::skip_uvarint(ptr, sz, pos);
+    }
+
+    const bool nnz_overflow =
+        (deg > budget.max_nnz_per_dispatch) ||
+        (chunk_nnz > budget.max_nnz_per_dispatch - deg);
+    const bool row_overflow = (chunk_rows >= budget.max_rows_per_dispatch);
+    if (chunk_rows > uint64_t(0) && (nnz_overflow || row_overflow)) {
+      SpMvDispatchChunk ch;
+      ch.row_begin = chunk_row_begin;
+      ch.row_end = r;
+      ch.nnz = chunk_nnz;
+      ch.chunk_index = chunk_idx++;
+      ch.encoded_byte_begin = chunk_byte_begin;
+      ch.encoded_byte_end = static_cast<uint64_t>(row_byte_start);
+      chunks.push_back(ch);
+
+      chunk_row_begin = r;
+      chunk_rows = 0;
+      chunk_nnz = 0;
+      chunk_byte_begin = static_cast<uint64_t>(row_byte_start);
+    }
+
+    chunk_rows += uint64_t(1);
+    chunk_nnz = bounded_detail::checked_add_u64_or_throw(
+        chunk_nnz, deg, "plan_spmv_dispatch_chunks nnz overflow");
+  }
+
+  if (chunk_rows > uint64_t(0)) {
+    SpMvDispatchChunk ch;
+    ch.row_begin = chunk_row_begin;
+    ch.row_end = nrows;
+    ch.nnz = chunk_nnz;
+    ch.chunk_index = chunk_idx++;
+    ch.encoded_byte_begin = chunk_byte_begin;
+    ch.encoded_byte_end = static_cast<uint64_t>(pos);
+    chunks.push_back(ch);
+  }
+  return chunks;
+}
+
+[[nodiscard]] inline std::vector<SpMvDispatchChunk> plan_spmv_dispatch_chunks(
+    const GF2SparseMatrix& mat, const SpMvDispatchBudget& budget) {
+  mat.validate();
+  budget.validate();
+  const uint64_t nrows = mat.num_rows();
+  if (nrows == uint64_t(0)) {
+    return {};
+  }
+  if (!budget.bounded) {
+    SpMvDispatchChunk ch;
+    ch.row_begin = 0;
+    ch.row_end = nrows;
+    ch.nnz = mat.nnz();
+    ch.chunk_index = 0;
+    return {ch};
+  }
+
+  std::vector<SpMvDispatchChunk> chunks;
+  const auto& offs = mat.row_offsets();
+  uint64_t chunk_row_begin = 0;
+  uint64_t chunk_rows = 0;
+  uint64_t chunk_nnz = 0;
+  uint64_t chunk_idx = 0;
+
+  for (uint64_t r = 0; r < nrows; ++r) {
+    const uint64_t deg = offs[static_cast<size_t>(r + uint64_t(1))] - offs[static_cast<size_t>(r)];
+    const bool nnz_overflow =
+        (deg > budget.max_nnz_per_dispatch) ||
+        (chunk_nnz > budget.max_nnz_per_dispatch - deg);
+    const bool row_overflow = (chunk_rows >= budget.max_rows_per_dispatch);
+    if (chunk_rows > uint64_t(0) && (nnz_overflow || row_overflow)) {
+      SpMvDispatchChunk ch;
+      ch.row_begin = chunk_row_begin;
+      ch.row_end = r;
+      ch.nnz = chunk_nnz;
+      ch.chunk_index = chunk_idx++;
+      chunks.push_back(ch);
+
+      chunk_row_begin = r;
+      chunk_rows = 0;
+      chunk_nnz = 0;
+    }
+
+    chunk_rows += uint64_t(1);
+    chunk_nnz = bounded_detail::checked_add_u64_or_throw(
+        chunk_nnz, deg, "plan_spmv_dispatch_chunks nnz overflow");
+  }
+
+  if (chunk_rows > uint64_t(0)) {
+    SpMvDispatchChunk ch;
+    ch.row_begin = chunk_row_begin;
+    ch.row_end = nrows;
+    ch.nnz = chunk_nnz;
+    ch.chunk_index = chunk_idx++;
+    chunks.push_back(ch);
+  }
+  return chunks;
+}
+
+namespace bounded_detail {
+
+// Execute a single SpMvDispatchChunk under the selected route while preserving
+// exact GF(2) semantics and memory-budget staging constraints.
+inline void execute_single_dispatch_chunk(const BoundedGF2Matrix& mat, const SpMvDispatchChunk& ch,
+                                          RouteKind route, const MemoryBudgets* mem_budgets,
+                                          uint32_t num_work_vectors, const BlockVector64& x,
+                                          BlockVector64& y_buf) {
+  const auto& enc = mat.block().encoded_data();
+  const uint8_t* chunk_ptr = enc.data() + static_cast<size_t>(ch.encoded_byte_begin);
+  const size_t chunk_bytes = static_cast<size_t>(ch.encoded_byte_end - ch.encoded_byte_begin);
+  const uint64_t chunk_rows = ch.num_rows();
+  if (chunk_rows == uint64_t(0)) return;
+
+  if (route == RouteKind::InCoreCompressed || route == RouteKind::CpuRamResident ||
+      mem_budgets == nullptr) {
+    VarintGF2RowBlock::spmv_encoded_buffer(chunk_ptr, chunk_bytes, ch.row_begin, chunk_rows,
+                                           mat.num_cols(), x.data(), y_buf.data());
+    return;
+  }
+
+  const auto work_vec =
+      compute_working_vector_footprint(mat.num_rows(), mat.num_cols(), 64u, num_work_vectors);
+  if (work_vec.overflow) {
+    throw std::overflow_error("execute_single_dispatch_chunk: working vector footprint overflow");
+  }
+
+  if (route == RouteKind::OutOfCoreDoubleBuffered) {
+    const uint64_t usable_vram = mem_budgets->usable_vram_bytes();
+    const uint64_t usable_host = mem_budgets->usable_host_bytes();
+    const uint64_t io_vec_bytes = x.byte_size() + mat.num_rows() * sizeof(uint64_t);
+    const uint64_t host_base = bounded_detail::checked_add_u64_or_throw(
+        mat.compressed_bytes(), io_vec_bytes, "spmv_chunked OOC host base overflow");
+    if (work_vec.total_bytes >= usable_vram || host_base >= usable_host) {
+      throw std::runtime_error("spmv_chunked OOC: insufficient VRAM/host staging headroom");
+    }
+    uint64_t max_slot_bytes = std::min<uint64_t>((usable_vram - work_vec.total_bytes) / uint64_t(2),
+                                                 (usable_host - host_base) / uint64_t(2));
+    if (mem_budgets->staging_slot_limit_bytes > uint64_t(0)) {
+      max_slot_bytes = std::min<uint64_t>(max_slot_bytes, mem_budgets->staging_slot_limit_bytes);
+    }
+    std::array<std::vector<uint8_t>, 2> staging_bufs;
+    size_t pos = 0;
+    uint64_t r = 0;
+    size_t sub_idx = 0;
+    while (r < chunk_rows) {
+      const uint64_t sub_row_start = r;
+      const size_t sub_byte_start = pos;
+      uint64_t sub_rows = 0;
+      while (r < chunk_rows) {
+        const size_t row_start = pos;
+        const uint64_t deg = decode_uvarint(chunk_ptr, chunk_bytes, pos);
+        for (uint64_t k = 0; k < deg; ++k) {
+          skip_uvarint(chunk_ptr, chunk_bytes, pos);
+        }
+        const uint64_t cand_rows = sub_rows + uint64_t(1);
+        const uint64_t cand_encoded = static_cast<uint64_t>(pos - sub_byte_start);
+        const uint64_t cand_chk =
+            ((cand_rows + VarintGF2RowBlock::kCheckpointStride - uint64_t(1)) /
+             VarintGF2RowBlock::kCheckpointStride) +
+            uint64_t(1);
+        const uint64_t cand_total = cand_encoded + cand_chk * sizeof(uint64_t);
+        if (cand_total > max_slot_bytes) {
+          if (sub_rows == uint64_t(0)) {
+            throw std::runtime_error(
+                "spmv_chunked OOC: single row exceeds VRAM staging slot budget");
+          }
+          pos = row_start;
+          break;
+        }
+        sub_rows = cand_rows;
+        ++r;
+      }
+      const size_t slot = sub_idx & size_t(1);
+      staging_bufs[slot].assign(chunk_ptr + sub_byte_start, chunk_ptr + pos);
+      VarintGF2RowBlock::spmv_encoded_buffer(staging_bufs[slot].data(), staging_bufs[slot].size(),
+                                             ch.row_begin + sub_row_start, sub_rows, mat.num_cols(),
+                                             x.data(), y_buf.data());
+      ++sub_idx;
+    }
+    return;
+  }
+
+  if (route == RouteKind::ExternalStorageFallback) {
+    const uint64_t usable_host = mem_budgets->usable_host_bytes();
+    if (work_vec.total_bytes >= usable_host) {
+      throw std::runtime_error("spmv_chunked External: working vectors exceed usable host RAM");
+    }
+    uint64_t max_chunk_ram = usable_host - work_vec.total_bytes;
+    if (mem_budgets->external_chunk_limit_bytes > uint64_t(0)) {
+      max_chunk_ram = std::min<uint64_t>(max_chunk_ram, mem_budgets->external_chunk_limit_bytes);
+    }
+    size_t pos = 0;
+    uint64_t r = 0;
+    while (r < chunk_rows) {
+      const uint64_t sub_row_start = r;
+      const size_t sub_byte_start = pos;
+      uint64_t sub_rows = 0;
+      uint64_t sub_nnz = 0;
+      while (r < chunk_rows) {
+        const size_t row_start = pos;
+        const uint64_t deg = decode_uvarint(chunk_ptr, chunk_bytes, pos);
+        for (uint64_t k = 0; k < deg; ++k) {
+          skip_uvarint(chunk_ptr, chunk_bytes, pos);
+        }
+        const uint64_t cand_rows = sub_rows + uint64_t(1);
+        const uint64_t cand_nnz = sub_nnz + deg;
+        const uint64_t cand_ram = (cand_rows + uint64_t(1) + cand_nnz) * uint64_t(8) +
+                                  GF2SparseMatrix::kHeaderBytes + GF2SparseMatrix::kTrailerBytes;
+        if (cand_ram > max_chunk_ram) {
+          if (sub_rows == uint64_t(0)) {
+            throw std::runtime_error(
+                "spmv_chunked External: single row CSR footprint exceeds host chunk limit");
+          }
+          pos = row_start;
+          break;
+        }
+        sub_rows = cand_rows;
+        sub_nnz = cand_nnz;
+        ++r;
+      }
+
+      // Materialize, serialize + deserialize (verifying FNV-1a checksum), execute SpMV, and release.
+      std::vector<uint64_t> offsets;
+      offsets.reserve(static_cast<size_t>(sub_rows + uint64_t(1)));
+      offsets.push_back(uint64_t(0));
+      std::vector<uint64_t> cols;
+      cols.reserve(static_cast<size_t>(sub_nnz));
+      size_t dec_pos = sub_byte_start;
+      for (uint64_t lr = 0; lr < sub_rows; ++lr) {
+        const uint64_t deg = decode_uvarint(chunk_ptr, chunk_bytes, dec_pos);
+        uint64_t prev = 0;
+        for (uint64_t k = 0; k < deg; ++k) {
+          const uint64_t delta = decode_uvarint(chunk_ptr, chunk_bytes, dec_pos);
+          const uint64_t col = (k == uint64_t(0)) ? delta : (prev + uint64_t(1) + delta);
+          cols.push_back(col);
+          prev = col;
+        }
+        offsets.push_back(static_cast<uint64_t>(cols.size()));
+      }
+      GF2SparseMatrix sub_mat(sub_rows, mat.num_cols(), std::move(offsets), std::move(cols));
+      std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
+      sub_mat.serialize(ss);
+      sub_mat.release();
+      GF2SparseMatrix streamed = GF2SparseMatrix::deserialize(ss, sub_rows, sub_nnz);
+      const auto& soffs = streamed.row_offsets();
+      const auto& scols = streamed.col_indices();
+      const uint64_t* x_ptr = x.data();
+      uint64_t* y_ptr = y_buf.data();
+      for (uint64_t lr = 0; lr < sub_rows; ++lr) {
+        const uint64_t s = soffs[static_cast<size_t>(lr)];
+        const uint64_t e = soffs[static_cast<size_t>(lr + uint64_t(1))];
+        uint64_t acc = 0;
+        for (uint64_t k = s; k < e; ++k) {
+          acc ^= x_ptr[static_cast<size_t>(scols[static_cast<size_t>(k)])];
+        }
+        y_ptr[static_cast<size_t>(ch.row_begin + sub_row_start + lr)] = acc;
+      }
+      streamed.release();
+      streamed.assert_released();
+    }
+    return;
+  }
+
+  throw std::logic_error("execute_single_dispatch_chunk reached unsupported route");
+}
+
+template <class OnChunk>
+[[nodiscard]] inline SpMvChunkedReport spmv_chunked_impl(
+    const BoundedGF2Matrix& mat, const BlockVector64& x, RouteKind route,
+    const MemoryBudgets* mem_budgets, const SpMvDispatchBudget& dispatch_budget,
+    BlockVector64& y_out, SpMvChunkedCheckpoint* checkpoint, uint32_t num_work_vectors,
+    OnChunk&& on_chunk) {
+  mat.validate();
+  dispatch_budget.validate();
+  if (x.length() != mat.num_cols()) {
+    throw std::invalid_argument("spmv_chunked: x.length() != num_cols");
+  }
+
+  const std::vector<SpMvDispatchChunk> chunks = plan_spmv_dispatch_chunks(mat, dispatch_budget);
+  const uint64_t total_chunks = static_cast<uint64_t>(chunks.size());
+
+  SpMvChunkedCheckpoint local_ckpt;
+  SpMvChunkedCheckpoint& ckpt = (checkpoint != nullptr) ? *checkpoint : local_ckpt;
+
+  if (ckpt.next_chunk_index == uint64_t(0) && !ckpt.completed) {
+    ckpt.total_chunks = total_chunks;
+    ckpt.rows_completed = 0;
+    ckpt.nnz_completed = 0;
+    ckpt.cumulative_ms = 0.0;
+    ckpt.partial_y = BlockVector64(mat.num_rows(), uint64_t(0));
+  } else {
+    if (ckpt.total_chunks != total_chunks) {
+      throw std::invalid_argument("spmv_chunked: checkpoint total_chunks mismatch");
+    }
+    if (ckpt.next_chunk_index > total_chunks) {
+      throw std::invalid_argument("spmv_chunked: checkpoint next_chunk_index out of range");
+    }
+    if (ckpt.partial_y.length() != mat.num_rows()) {
+      throw std::invalid_argument("spmv_chunked: checkpoint partial_y length mismatch");
+    }
+  }
+
+  SpMvChunkedReport rep;
+  rep.route = route;
+  rep.chunks_planned = total_chunks;
+
+  if (total_chunks == uint64_t(0) || ckpt.next_chunk_index == total_chunks) {
+    ckpt.completed = true;
+    rep.rows_completed = ckpt.rows_completed;
+    rep.nnz_completed = ckpt.nnz_completed;
+    rep.total_ms = ckpt.cumulative_ms;
+    rep.completed = true;
+    y_out = ckpt.partial_y;
+    return rep;
+  }
+
+  for (uint64_t ci = ckpt.next_chunk_index; ci < total_chunks; ++ci) {
+    const auto& ch = chunks[static_cast<size_t>(ci)];
+    const auto t0 = std::chrono::steady_clock::now();
+    execute_single_dispatch_chunk(mat, ch, route, mem_budgets, num_work_vectors, x, ckpt.partial_y);
+    const auto t1 = std::chrono::steady_clock::now();
+    const double chunk_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+
+    if (dispatch_budget.bounded && chunk_ms > dispatch_budget.observed_limit_ms) {
+      rep.observed_limit_exceeded = true;
+    }
+
+    ckpt.next_chunk_index = ci + uint64_t(1);
+    ckpt.rows_completed += ch.num_rows();
+    ckpt.nnz_completed += ch.nnz;
+    ckpt.cumulative_ms += chunk_ms;
+    ckpt.completed = (ckpt.next_chunk_index == total_chunks);
+
+    SpMvChunkTelemetry telem;
+    telem.chunk_index = ch.chunk_index;
+    telem.row_begin = ch.row_begin;
+    telem.row_end = ch.row_end;
+    telem.nnz = ch.nnz;
+    telem.elapsed_ms = chunk_ms;
+    rep.chunk_telemetry.push_back(telem);
+    rep.chunks_executed += uint64_t(1);
+    rep.total_ms += chunk_ms;
+    if (chunk_ms > rep.max_chunk_ms) {
+      rep.max_chunk_ms = chunk_ms;
+    }
+
+    const bool keep_going = on_chunk(telem, ckpt);
+    if (!keep_going && !ckpt.completed) {
+      rep.stopped_early = true;
+      break;
+    }
+  }
+
+  rep.rows_completed = ckpt.rows_completed;
+  rep.nnz_completed = ckpt.nnz_completed;
+  rep.completed = ckpt.completed;
+  if (ckpt.completed) {
+    y_out = ckpt.partial_y;
+  }
+  return rep;
+}
+
+}  // namespace bounded_detail
+
+// Checkpointable WDDM-bounded SpMV over any of the 4 memory routes.
+template <class OnChunk = AlwaysContinueSpMvChunk>
+[[nodiscard]] inline SpMvChunkedReport spmv_chunked(
+    const BoundedGF2Matrix& mat, const BlockVector64& x, const MemoryBudgets& mem_budgets,
+    const SpMvDispatchBudget& dispatch_budget, BlockVector64& y_out,
+    SpMvChunkedCheckpoint* checkpoint = nullptr, OnChunk on_chunk = AlwaysContinueSpMvChunk{},
+    uint32_t num_work_vectors = 4u) {
+  const MatrixGeometry geom = mat.geometry(64u, num_work_vectors);
+  const SpMVRoutePlan plan = select_spmv_route(geom, mem_budgets);
+  if (plan.route == RouteKind::Unsupported) {
+    throw std::runtime_error("spmv_chunked rejected by planner: " + plan.diagnostic);
+  }
+  return bounded_detail::spmv_chunked_impl(mat, x, plan.route, &mem_budgets, dispatch_budget, y_out,
+                                           checkpoint, num_work_vectors,
+                                           std::forward<OnChunk>(on_chunk));
+}
+
+// Direct in-memory checkpointable WDDM-bounded SpMV convenience overload.
+template <class OnChunk = AlwaysContinueSpMvChunk>
+[[nodiscard]] inline SpMvChunkedReport spmv_chunked(
+    const BoundedGF2Matrix& mat, const BlockVector64& x, const SpMvDispatchBudget& dispatch_budget,
+    BlockVector64& y_out, SpMvChunkedCheckpoint* checkpoint = nullptr,
+    OnChunk on_chunk = AlwaysContinueSpMvChunk{}) {
+  return bounded_detail::spmv_chunked_impl(mat, x, RouteKind::CpuRamResident, nullptr,
+                                           dispatch_budget, y_out, checkpoint, 4u,
+                                           std::forward<OnChunk>(on_chunk));
+}
+
+// Single bounded Krylov / Mksol step: v_out = A * v_in over GF(2), chunked and checkpointable.
+template <class OnChunk = AlwaysContinueSpMvChunk>
+[[nodiscard]] inline SpMvChunkedReport krylov_step_bounded(
+    const BoundedGF2Matrix& mat, const BlockVector64& v_in, const MemoryBudgets& mem_budgets,
+    const SpMvDispatchBudget& dispatch_budget, BlockVector64& v_out,
+    SpMvChunkedCheckpoint* checkpoint = nullptr, OnChunk on_chunk = AlwaysContinueSpMvChunk{},
+    uint32_t num_work_vectors = 4u) {
+  return spmv_chunked(mat, v_in, mem_budgets, dispatch_budget, v_out, checkpoint,
+                      std::forward<OnChunk>(on_chunk), num_work_vectors);
+}
+
+template <class OnChunk = AlwaysContinueSpMvChunk>
+[[nodiscard]] inline SpMvChunkedReport krylov_step_bounded(
+    const BoundedGF2Matrix& mat, const BlockVector64& v_in,
+    const SpMvDispatchBudget& dispatch_budget, BlockVector64& v_out,
+    SpMvChunkedCheckpoint* checkpoint = nullptr, OnChunk on_chunk = AlwaysContinueSpMvChunk{}) {
+  return spmv_chunked(mat, v_in, dispatch_budget, v_out, checkpoint,
+                      std::forward<OnChunk>(on_chunk));
+}
+
+// Multi-step checkpointable Krylov sequence progression: computes v_out = A^num_steps * v_init
+// over GF(2) with clean pause/resume at any SpMV chunk boundary within any Krylov step.
+template <class OnChunk = AlwaysContinueSpMvChunk>
+[[nodiscard]] inline SpMvChunkedReport krylov_advance_bounded(
+    const BoundedGF2Matrix& mat, const BlockVector64& v_init, uint64_t num_steps,
+    const MemoryBudgets& mem_budgets, const SpMvDispatchBudget& dispatch_budget,
+    BlockVector64& v_out, KrylovCheckpoint* checkpoint = nullptr,
+    OnChunk on_chunk = AlwaysContinueSpMvChunk{}, uint32_t num_work_vectors = 4u) {
+  mat.validate();
+  dispatch_budget.validate();
+  if (mat.num_rows() != mat.num_cols()) {
+    throw std::invalid_argument("krylov_advance_bounded requires a square matrix (nrows == ncols)");
+  }
+  if (v_init.length() != mat.num_cols()) {
+    throw std::invalid_argument("krylov_advance_bounded: v_init.length() != num_cols");
+  }
+
+  KrylovCheckpoint local_ckpt;
+  KrylovCheckpoint& ckpt = (checkpoint != nullptr) ? *checkpoint : local_ckpt;
+
+  const bool fresh = (ckpt.step_index == uint64_t(0) && ckpt.spmv_ckpt.next_chunk_index == uint64_t(0) &&
+                      !ckpt.completed && ckpt.current_v.empty());
+  if (fresh) {
+    ckpt.step_index = 0;
+    ckpt.total_steps = num_steps;
+    ckpt.completed = (num_steps == uint64_t(0));
+    ckpt.current_v = v_init;
+    ckpt.spmv_ckpt = SpMvChunkedCheckpoint{};
+  } else {
+    if (ckpt.total_steps != num_steps) {
+      throw std::invalid_argument("krylov_advance_bounded: checkpoint total_steps mismatch");
+    }
+    if (ckpt.step_index > num_steps) {
+      throw std::invalid_argument("krylov_advance_bounded: checkpoint step_index out of range");
+    }
+    if (ckpt.current_v.length() != mat.num_cols()) {
+      throw std::invalid_argument("krylov_advance_bounded: checkpoint current_v length mismatch");
+    }
+  }
+
+  SpMvChunkedReport aggregate;
+  if (ckpt.completed || ckpt.step_index == num_steps) {
+    ckpt.completed = true;
+    aggregate.completed = true;
+    v_out = ckpt.current_v;
+    return aggregate;
+  }
+
+  while (ckpt.step_index < num_steps) {
+    BlockVector64 step_y;
+    bool pause_requested = false;
+    auto wrapped_on_chunk = [&](const SpMvChunkTelemetry& telem,
+                                const SpMvChunkedCheckpoint& sckpt) {
+      const bool cont = on_chunk(telem, sckpt);
+      if (!cont) pause_requested = true;
+      return cont;
+    };
+    const SpMvChunkedReport step_rep = krylov_step_bounded(
+        mat, ckpt.current_v, mem_budgets, dispatch_budget, step_y, &ckpt.spmv_ckpt,
+        wrapped_on_chunk, num_work_vectors);
+    aggregate.route = step_rep.route;
+    aggregate.chunks_planned = step_rep.chunks_planned;
+    aggregate.chunks_executed += step_rep.chunks_executed;
+    for (const auto& t : step_rep.chunk_telemetry) {
+      aggregate.rows_completed += (t.row_end - t.row_begin);
+      aggregate.nnz_completed += t.nnz;
+    }
+    aggregate.total_ms += step_rep.total_ms;
+    if (step_rep.max_chunk_ms > aggregate.max_chunk_ms) {
+      aggregate.max_chunk_ms = step_rep.max_chunk_ms;
+    }
+    aggregate.observed_limit_exceeded =
+        aggregate.observed_limit_exceeded || step_rep.observed_limit_exceeded;
+    aggregate.chunk_telemetry.insert(aggregate.chunk_telemetry.end(),
+                                     step_rep.chunk_telemetry.begin(),
+                                     step_rep.chunk_telemetry.end());
+
+    if (!step_rep.completed) {
+      aggregate.stopped_early = true;
+      aggregate.completed = false;
+      return aggregate;
+    }
+
+    ckpt.current_v = std::move(step_y);
+    ckpt.spmv_ckpt = SpMvChunkedCheckpoint{};
+    ckpt.step_index += uint64_t(1);
+    if (pause_requested && ckpt.step_index < num_steps) {
+      aggregate.stopped_early = true;
+      aggregate.completed = false;
+      return aggregate;
+    }
+  }
+
+  ckpt.completed = true;
+  aggregate.completed = true;
+  v_out = ckpt.current_v;
+  return aggregate;
+}
+
+// ============================================================================
 // Bounded-Memory Factor-Base Partitioner (Prime/Modulus Band Slicing)
 // ============================================================================
 
