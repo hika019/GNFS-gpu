@@ -87,7 +87,7 @@ GF2SparseMatrix build_gnfs_like_matrix(uint64_t nrows, uint64_t ncols, uint64_t 
     row_buf.clear();
     if (r < dense_rows) {
       // Structured dense-block row (mimicking GNFS small-prime / character dense rows).
-      const uint64_t limit = std::min(dense_cols, ncols - 1ULL);
+      const uint64_t limit = std::min<uint64_t>(dense_cols, ncols - 1);
       for (uint64_t c = 0ULL; c < limit; ++c) {
         if ((rng.next() & 1ULL) != 0ULL) {
           row_buf.push_back(c);
@@ -106,7 +106,7 @@ GF2SparseMatrix build_gnfs_like_matrix(uint64_t nrows, uint64_t ncols, uint64_t 
       for (uint64_t k = 0ULL; k < deg; ++k) {
         uint64_t c = 0ULL;
         if ((k & 3u) == 0u && dense_cols > 0ULL) {
-          c = rng.next() % std::min(dense_cols, ncols - 1ULL);
+          c = rng.next() % std::min<uint64_t>(dense_cols, ncols - 1);
         } else {
           c = rng.next() % (ncols - 1ULL);
         }
