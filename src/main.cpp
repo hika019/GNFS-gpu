@@ -3,6 +3,7 @@
 #include "journal.hpp"
 #include "math_core.hpp"
 #include "planner.hpp"
+#include "staged_dataflow.hpp"
 #include "tile_reorder.hpp"
 #include "verification.hpp"
 #include "verify_pool.hpp"
@@ -13,14 +14,17 @@
 #include <deque>
 #include <exception>
 #include <filesystem>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <random>
 #include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace gnfs;
@@ -50,6 +54,8 @@ int main(int argc, char** argv) {
             log_every = cfg.log_every, gpu_inflight = cfg.gpu_inflight,
             gpu_memory_mib = cfg.gpu_memory_mib;
     const bool exact_audit = cfg.exact_audit, cpu = cfg.cpu, sieve_only = cfg.sieve_only;
+    const bool staged_mode = (cfg.pipeline_mode == "staged");
+    const size_t stage_queue_cap = static_cast<size_t>(cfg.stage_queue_cap);
 
     if (N % 2 == 0) {
       std::cout << "factor 2 " << N / 2 << "\n";
@@ -177,14 +183,19 @@ int main(int argc, char** argv) {
     // submission/tile-ID order via TileReorderBuffer.
     struct Work {
       U k = 0, seq = 0, q = 0, root = 0;
+      LogicalTileId logical_tile_id = 0;
+      U logical_seed = 0;
       Tile t{};
       Layout l;
       std::shared_ptr<const EntrySet> es;
       std::array<std::vector<Root>, 2> extra;
       double backend = 0;
+      double gpu_queue_ms = 0;
+      std::chrono::steady_clock::time_point submitted_at{};
       WideBatch b;
       V stripes = 1;
       U retry_count = 0;
+      U host_bytes = 0;
       bool oom_error = false;
       TileMemoryRequest mem_req{};
       std::exception_ptr error;
@@ -194,11 +205,15 @@ int main(int argc, char** argv) {
       Tile t{};
       Layout l;
       WideBatch b;
-      double backend = 0, host = 0;
+      double backend = 0, host = 0, verify_sec = 0;
       std::vector<Rel> accepted;
       U filtered = 0, gpu_sides = 0, gpu_rejects = 0, verified_count = 0;
       U host_bytes = 0;
       HitLists audit_hits;
+    };
+    struct StagedVerified {
+      U seq = 0;
+      VerifiedTile vt;
     };
 
 #ifndef CPU_ONLY
@@ -209,12 +224,31 @@ int main(int argc, char** argv) {
 #endif
     [[maybe_unused]] const size_t depth = std::getenv("GNFS_PROFILE") ? 1 : size_t(gpu_inflight);
     [[maybe_unused]] const size_t gpu_budget_bytes = gpu_memory_mib * 1024 * 1024;
+    const unsigned hw_threads = std::max(1u, std::thread::hardware_concurrency());
+    const size_t staged_verify_workers =
+        staged_mode ? ((hw_threads >= 4) ? std::min<size_t>(4, hw_threads / 2)
+                                         : (hw_threads >= 2 ? 2 : 1))
+                    : 1;
+    const size_t verify_inner_budget =
+        staged_mode ? std::max<size_t>(1, size_t(hw_threads) / staged_verify_workers)
+                    : size_t(hw_threads);
+    StageTelemetry stage_telemetry(cfg.pipeline_mode, stage_queue_cap, staged_verify_workers);
+    std::atomic<PhysicalChunkId> next_physical_chunk_id{0};
     // Cache holds only the current q's roots; after clear, only live Work objects retain
     // old-q entries (bounded by depth plus the finishing Work).
     U index = 0, commit_seq = 0, exported = 0, proactive_splits = 0;
-    U reorder_queue_bytes = 0;
+    std::atomic<U> host_stage_queue_bytes{0};
+    auto add_host_bytes = [&](U bytes) {
+      host_stage_queue_bytes.fetch_add(bytes, std::memory_order_relaxed);
+    };
+    auto sub_host_bytes = [&](U bytes) {
+      U cur = host_stage_queue_bytes.load(std::memory_order_relaxed);
+      while (!host_stage_queue_bytes.compare_exchange_weak(
+          cur, (cur > bytes) ? (cur - bytes) : 0ULL, std::memory_order_relaxed)) {
+      }
+    };
     size_t active_gpu = 0;
-    bool solved = false, stop = false;
+    std::atomic<bool> solved{false}, stop{false};
     U cached_q = 0;
     std::map<U, std::shared_ptr<const EntrySet>> cached_entries;
     VerifyPool verification;
@@ -224,6 +258,7 @@ int main(int argc, char** argv) {
     [[maybe_unused]] auto entry_identity = std::make_shared<const FactorBaseIdentity>();
     [[maybe_unused]] const bool reuse_entries = depth > 1 && (!qmin || qtiles > 1);
 #ifndef CPU_ONLY
+    std::mutex shard_acct_mu;
     U committed_shards = 0, writer_queue_bytes = 0;
     std::deque<U> pending_shard_bytes;
     std::deque<std::unique_ptr<Work>> retry_queue;
@@ -323,13 +358,12 @@ int main(int argc, char** argv) {
       return false;
     };
 
-    auto verify_work = [&](Work& wk) -> VerifiedTile {
+    auto verify_work = [&](Work& wk, VerifyPool& pool, size_t inner_cap) -> VerifiedTile {
       auto host_start = std::chrono::steady_clock::now();
       auto& b = wk.b;
       const Tile& t = wk.t;
       const Layout& l = wk.l;
       U qq = wk.q;
-      gpu_seconds += wk.backend;
       if (b.res_limbs[0] < 1 || b.res_limbs[1] < 1 || b.res_limbs[0] > spec_limbs(l.spec, 0) ||
           b.res_limbs[1] > spec_limbs(l.spec, 1))
         throw std::logic_error("GPU/CPU residual width mismatch");
@@ -361,7 +395,13 @@ int main(int argc, char** argv) {
       std::vector<Rel> found(todo.size());
       std::vector<char> ok(todo.size());
       auto verify_start = std::chrono::steady_clock::now();
-      verification.run(
+      const size_t base_per_worker = bound > UINT64_MAX ? 1 : 64;
+      size_t eff_per_worker = base_per_worker;
+      if (staged_mode && !todo.empty()) {
+        const size_t cap = std::max<size_t>(1, inner_cap);
+        eff_per_worker = std::max<size_t>(base_per_worker, (todo.size() + cap - 1) / cap);
+      }
+      pool.run(
           todo.size(),
           [&](size_t x) {
             size_t i = todo[x];
@@ -372,8 +412,8 @@ int main(int argc, char** argv) {
               duplicates++;
             }
           },
-          bound > UINT64_MAX ? 1 : 64);
-      verify_seconds +=
+          eff_per_worker);
+      const double vsec =
           std::chrono::duration<double>(std::chrono::steady_clock::now() - verify_start).count();
       VerifiedTile vt;
       vt.k = wk.k;
@@ -382,6 +422,7 @@ int main(int argc, char** argv) {
       vt.t = t;
       vt.l = l;
       vt.backend = wk.backend;
+      vt.verify_sec = vsec;
       vt.filtered = cpu ? U(b.candidates.size()) : b.filtered_candidates;
       vt.gpu_sides = cpu ? U(0) : b.gpu_cofactor_sides;
       vt.gpu_rejects = cpu ? U(0) : b.gpu_rejected_sides;
@@ -400,6 +441,135 @@ int main(int argc, char** argv) {
       return vt;
     };
 
+    // Multi-tile candidate batch verification: flattens survivors across a small-tile
+    // CandidateBatchWindow into a single VerifyPool dispatch while preserving exact
+    // per-tile ownership and canonical candidate order.
+    auto verify_work_batch =
+        [&](std::vector<CandidateBatchWindow<std::unique_ptr<Work>>::Entry>& batch,
+            VerifyPool& pool, size_t inner_cap) -> std::vector<StagedVerified> {
+      if (batch.size() == 1) {
+        auto& wk = *batch[0].item;
+        std::vector<StagedVerified> single;
+        single.reserve(1);
+        single.push_back(StagedVerified{wk.seq, verify_work(wk, pool, inner_cap)});
+        return single;
+      }
+      auto batch_start = std::chrono::steady_clock::now();
+      const size_t n = batch.size();
+      struct Prep {
+        size_t res_stride = 0;
+        HitLists hits;
+        std::vector<size_t> todo;
+        std::vector<Rel> found;
+        std::vector<char> ok;
+      };
+      std::vector<Prep> preps(n);
+      size_t total_todo = 0;
+      for (size_t ti = 0; ti < n; ++ti) {
+        auto& wk = *batch[ti].item;
+        auto& b = wk.b;
+        const Tile& t = wk.t;
+        const Layout& l = wk.l;
+        if (b.res_limbs[0] < 1 || b.res_limbs[1] < 1 || b.res_limbs[0] > spec_limbs(l.spec, 0) ||
+            b.res_limbs[1] > spec_limbs(l.spec, 1))
+          throw std::logic_error("GPU/CPU residual width mismatch");
+        const size_t res_stride = size_t(b.res_limbs[0]) + b.res_limbs[1];
+        if (b.residuals.size() != b.candidates.size() * res_stride ||
+            (!b.factor_status.empty() &&
+             (b.factor_status.size() != b.candidates.size() * 2 ||
+              b.factor_count() != b.factor_status.size() * b.factor_stride)))
+          throw std::logic_error("GPU/CPU result layout mismatch");
+        if (b.has_hits) check_hit_layout(b);
+        for (V status : b.factor_status) {
+          if (status == COF_STATUS_ARITH_ERROR)
+            throw std::logic_error("GPU cofactor arithmetic error");
+          if (status == COF_STATUS_PENDING || status == COF_STATUS_WIDE_PENDING)
+            throw std::logic_error("unresolved GPU cofactor status");
+        }
+        if (o.audit && !cpu) audit_wide(t, *wk.es, o, l, b);
+        preps[ti].res_stride = res_stride;
+        preps[ti].hits = b.has_hits ? HitLists{} : collect_hits(t, *wk.es, b.candidates);
+        preps[ti].todo.reserve(b.candidates.size());
+        for (size_t i = 0; i < b.candidates.size(); i++) {
+          bool rejected = !b.factor_status.empty() &&
+                          (b.factor_status[2 * i] == COF_STATUS_REJECT ||
+                           b.factor_status[2 * i + 1] == COF_STATUS_REJECT);
+          if (!rejected || o.audit) preps[ti].todo.push_back(i);
+        }
+        preps[ti].found.resize(preps[ti].todo.size());
+        preps[ti].ok.resize(preps[ti].todo.size());
+        total_todo += preps[ti].todo.size();
+      }
+      std::vector<CandidateIndexRef> flat;
+      flat.reserve(total_todo);
+      for (size_t ti = 0; ti < n; ++ti) {
+        for (size_t ci = 0; ci < preps[ti].todo.size(); ++ci) {
+          flat.push_back(CandidateIndexRef{ti, ci});
+        }
+      }
+      auto verify_start = std::chrono::steady_clock::now();
+      const size_t base_per_worker = bound > UINT64_MAX ? 1 : 64;
+      size_t eff_per_worker = base_per_worker;
+      if (!flat.empty()) {
+        const size_t cap = std::max<size_t>(1, inner_cap);
+        eff_per_worker = std::max<size_t>(base_per_worker, (flat.size() + cap - 1) / cap);
+      }
+      pool.run(
+          flat.size(),
+          [&](size_t x) {
+            const auto ref = flat[x];
+            auto& wk = *batch[ref.tile_idx].item;
+            auto& pr = preps[ref.tile_idx];
+            const size_t i = pr.todo[ref.cand_idx];
+            pr.ok[ref.cand_idx] =
+                verify(f, wk.t, pr.hits, i, chars, o, wk.b.candidates[i],
+                       wk.b.residuals.data() + i * pr.res_stride, pr.found[ref.cand_idx], wk.b,
+                       sieve_only);
+            if (pr.ok[ref.cand_idx] && sieve_only && duplicate(pr.found[ref.cand_idx], wk.q)) {
+              pr.ok[ref.cand_idx] = 0;
+              duplicates++;
+            }
+          },
+          eff_per_worker);
+      const double total_vsec =
+          std::chrono::duration<double>(std::chrono::steady_clock::now() - verify_start).count();
+      const double total_hsec =
+          std::chrono::duration<double>(std::chrono::steady_clock::now() - batch_start).count();
+      std::vector<StagedVerified> out;
+      out.reserve(n);
+      for (size_t ti = 0; ti < n; ++ti) {
+        auto& wk = *batch[ti].item;
+        auto& pr = preps[ti];
+        const double share = total_todo ? (double(pr.todo.size()) / double(total_todo))
+                                        : (1.0 / double(n));
+        VerifiedTile vt;
+        vt.k = wk.k;
+        vt.q = wk.q;
+        vt.root = wk.root;
+        vt.t = wk.t;
+        vt.l = wk.l;
+        vt.backend = wk.backend;
+        vt.verify_sec = total_vsec * share;
+        vt.filtered = cpu ? U(wk.b.candidates.size()) : wk.b.filtered_candidates;
+        vt.gpu_sides = cpu ? U(0) : wk.b.gpu_cofactor_sides;
+        vt.gpu_rejects = cpu ? U(0) : wk.b.gpu_rejected_sides;
+        vt.accepted.reserve(pr.todo.size());
+        for (size_t x = 0; x < pr.todo.size(); x++)
+          if (pr.ok[x]) vt.accepted.push_back(std::move(pr.found[x]));
+        vt.verified_count = U(vt.accepted.size());
+        if (exact_audit) {
+          vt.audit_hits = std::move(pr.hits);
+          vt.b = std::move(wk.b);
+        } else {
+          vt.b.points = wk.b.points;
+          vt.b.rejected = wk.b.rejected;
+        }
+        vt.host = total_hsec * share;
+        out.push_back(StagedVerified{wk.seq, std::move(vt)});
+      }
+      return out;
+    };
+
     auto commit_tile = [&](VerifiedTile&& vt) {
       auto commit_start = std::chrono::steady_clock::now();
       U k = vt.k, qq = vt.q, root = vt.root;
@@ -410,6 +580,7 @@ int main(int argc, char** argv) {
         shards.commit(k, qq, root, vt.t, vt.accepted, vt.backend);
 #ifndef CPU_ONLY
         if (!cpu) {
+          std::lock_guard<std::mutex> lock(shard_acct_mu);
           ++committed_shards;
           pending_shard_bytes.push_back(shard_bytes);
           writer_queue_bytes += shard_bytes;
@@ -463,6 +634,7 @@ int main(int argc, char** argv) {
           std::chrono::duration<double>(std::chrono::steady_clock::now() - commit_start).count();
       commit_seconds += csec;
       host_seconds += vt.host + csec;
+      stage_telemetry.record_store_service_ms(csec * 1000.0);
       if (log_every) {
         if (!progress.count) progress.first = k;
         ++progress.count;
@@ -484,8 +656,22 @@ int main(int argc, char** argv) {
       if (!sieve_only && la_every && (k + 1) % la_every == 0 &&
           rs.size() >= std::max<size_t>(30, la_next)) {
         la_next = nb > 120 ? rs.size() + rs.size() / 10 : 0;
-        if (solve()) solved = stop = true;
+        if (solve()) {
+          solved = true;
+          stop = true;
+        }
       }
+    };
+
+    auto estimate_work_host_bytes = [](const Work& wk) -> U {
+      U bytes = sizeof(Work);
+      bytes += wk.b.candidates.size() * sizeof(Candidate);
+      bytes += wk.b.residuals.size() * sizeof(V);
+      bytes += wk.b.factor_status.size() * sizeof(V);
+      bytes += wk.b.factors.size() * sizeof(U) + wk.b.factors32.size() * sizeof(V);
+      bytes += (wk.b.hit_offsets[0].size() + wk.b.hit_offsets[1].size()) * sizeof(U);
+      bytes += (wk.b.hit_primes[0].size() + wk.b.hit_primes[1].size()) * sizeof(V);
+      return bytes;
     };
 
     auto estimate_verified_tile_bytes = [](const VerifiedTile& vt) -> U {
@@ -499,17 +685,138 @@ int main(int argc, char** argv) {
       return bytes;
     };
 
+    BoundedStageQueue<std::unique_ptr<Work>> verify_queue(stage_queue_cap);
+    BoundedStageQueue<StagedVerified> store_queue(stage_queue_cap);
+    StageErrorSlot stage_error;
+    std::vector<std::thread> verify_threads;
+    std::thread store_thread;
+    bool staged_shutdown_done = false;
+
+    auto abort_staged_pipeline = [&]() {
+      if (!staged_mode || staged_shutdown_done) return;
+      staged_shutdown_done = true;
+      verify_queue.abort();
+      store_queue.abort();
+      for (auto& th : verify_threads) {
+        if (th.joinable()) th.join();
+      }
+      if (store_thread.joinable()) store_thread.join();
+      host_stage_queue_bytes.store(0, std::memory_order_relaxed);
+    };
+
+    struct StagedShutdownGuard {
+      std::function<void()> on_exit;
+      ~StagedShutdownGuard() {
+        if (on_exit) on_exit();
+      }
+    } staged_guard{abort_staged_pipeline};
+
+    if (staged_mode) {
+      store_thread = std::thread([&]() {
+        try {
+          StagedVerified item;
+          while (store_queue.pop(item)) {
+            if (solved.load(std::memory_order_relaxed)) {
+              sub_host_bytes(item.vt.host_bytes);
+              continue;
+            }
+            gpu_seconds += item.vt.backend;
+            verify_seconds += item.vt.verify_sec;
+            reorder.push(item.seq, std::move(item.vt));
+            reorder.drain_ready([&](U, VerifiedTile&& ready) {
+              sub_host_bytes(ready.host_bytes);
+              if (!solved.load(std::memory_order_relaxed)) commit_tile(std::move(ready));
+            });
+          }
+        } catch (...) {
+          stage_error.capture(std::current_exception());
+          stop = true;
+          verify_queue.abort();
+          store_queue.abort();
+        }
+      });
+
+      verify_threads.reserve(staged_verify_workers);
+      for (size_t wi = 0; wi < staged_verify_workers; ++wi) {
+        verify_threads.emplace_back([&]() {
+          VerifyPool local_pool;
+          try {
+            for (;;) {
+              std::unique_ptr<Work> first_wk;
+              if (!verify_queue.pop(first_wk)) break;
+              if (solved.load(std::memory_order_relaxed) || stage_error.has_error()) {
+                sub_host_bytes(first_wk->host_bytes);
+                continue;
+              }
+              CandidateBatchWindow<std::unique_ptr<Work>> window(4, 512);
+              const size_t first_cands = first_wk->b.candidates.size();
+              window.push(first_wk->logical_tile_id, first_cands, std::move(first_wk));
+              if (first_cands < 256) {
+                while (!window.ready_to_flush() && !solved.load(std::memory_order_relaxed) &&
+                       !stage_error.has_error()) {
+                  std::unique_ptr<Work> extra_wk;
+                  if (!verify_queue.try_pop(extra_wk)) break;
+                  if (solved.load(std::memory_order_relaxed) || stage_error.has_error()) {
+                    sub_host_bytes(extra_wk->host_bytes);
+                    break;
+                  }
+                  const size_t extra_cands = extra_wk->b.candidates.size();
+                  window.push(extra_wk->logical_tile_id, extra_cands, std::move(extra_wk));
+                }
+              }
+              auto batch = window.flush();
+              auto verified_batch = verify_work_batch(batch, local_pool, verify_inner_budget);
+              for (size_t i = 0; i < batch.size(); ++i) {
+                const U old_bytes = batch[i].item->host_bytes;
+                auto& sv = verified_batch[i];
+                sv.vt.host_bytes = estimate_verified_tile_bytes(sv.vt);
+                const U new_bytes = sv.vt.host_bytes;
+                stage_telemetry.record_verify_service_ms(sv.vt.host * 1000.0);
+                add_host_bytes(new_bytes);
+                sub_host_bytes(old_bytes);
+                if (solved.load(std::memory_order_relaxed) || stage_error.has_error()) {
+                  sub_host_bytes(new_bytes);
+                  continue;
+                }
+                if (!store_queue.push(std::move(sv))) {
+                  sub_host_bytes(new_bytes);
+                  return;
+                }
+              }
+            }
+          } catch (...) {
+            stage_error.capture(std::current_exception());
+            stop = true;
+            verify_queue.abort();
+            store_queue.abort();
+          }
+        });
+      }
+    }
+
+    auto enqueue_staged_work = [&](std::unique_ptr<Work> wk) {
+      if (solved.load(std::memory_order_relaxed) || stage_error.has_error()) return;
+      wk->host_bytes = estimate_work_host_bytes(*wk);
+      const U bytes = wk->host_bytes;
+      add_host_bytes(bytes);
+      if (!verify_queue.push(std::move(wk))) {
+        sub_host_bytes(bytes);
+      }
+    };
+
     auto drain_completed = [&](Work& wk) {
       if (wk.error) std::rethrow_exception(wk.error);
-      auto vt = verify_work(wk);
+      auto vt = verify_work(wk, verification, verify_inner_budget);
+      gpu_seconds += vt.backend;
+      verify_seconds += vt.verify_sec;
+      stage_telemetry.record_verify_service_ms(vt.host * 1000.0);
       vt.host_bytes = estimate_verified_tile_bytes(vt);
       const U vt_bytes = vt.host_bytes;
       reorder.push(wk.seq, std::move(vt));
-      reorder_queue_bytes += vt_bytes;
+      add_host_bytes(vt_bytes);
       reorder.drain_ready([&](U, VerifiedTile&& ready) {
-        reorder_queue_bytes =
-            (reorder_queue_bytes > ready.host_bytes) ? (reorder_queue_bytes - ready.host_bytes) : 0ULL;
-        if (!solved) commit_tile(std::move(ready));
+        sub_host_bytes(ready.host_bytes);
+        if (!solved.load(std::memory_order_relaxed)) commit_tile(std::move(ready));
       });
     };
 
@@ -524,15 +831,20 @@ int main(int argc, char** argv) {
 
 #ifndef CPU_ONLY
     auto sync_host_queues = [&]() {
-      const U written = shards.written_shards();
-      const U still_pending = (committed_shards > written) ? (committed_shards - written) : 0ULL;
-      while (pending_shard_bytes.size() > still_pending) {
-        writer_queue_bytes = (writer_queue_bytes > pending_shard_bytes.front())
-                                 ? (writer_queue_bytes - pending_shard_bytes.front())
-                                 : 0ULL;
-        pending_shard_bytes.pop_front();
+      U wqb = 0;
+      {
+        std::lock_guard<std::mutex> lock(shard_acct_mu);
+        const U written = shards.written_shards();
+        const U still_pending = (committed_shards > written) ? (committed_shards - written) : 0ULL;
+        while (pending_shard_bytes.size() > still_pending) {
+          writer_queue_bytes = (writer_queue_bytes > pending_shard_bytes.front())
+                                   ? (writer_queue_bytes - pending_shard_bytes.front())
+                                   : 0ULL;
+          pending_shard_bytes.pop_front();
+        }
+        wqb = writer_queue_bytes;
       }
-      scheduler.set_host_queue_bytes(reorder_queue_bytes + writer_queue_bytes);
+      scheduler.set_host_queue_bytes(host_stage_queue_bytes.load(std::memory_order_relaxed) + wqb);
     };
 
     auto process_gpu_done = [&](std::unique_ptr<Work> done) {
@@ -573,28 +885,50 @@ int main(int argc, char** argv) {
         comp.observed_cached_free = snap.cached_free;
       }
       scheduler.on_complete(comp);
-      drain_completed(*done);
+      stage_telemetry.add_logical_tile(1);
+      stage_telemetry.add_physical_chunks(done->stripes);
+      stage_telemetry.record_gpu_service_ms(done->backend * 1000.0);
+      stage_telemetry.record_gpu_queue_ms(done->gpu_queue_ms);
+      if (staged_mode) {
+        enqueue_staged_work(std::move(done));
+      } else {
+        drain_completed(*done);
+      }
       sync_host_queues();
     };
 
     auto submit_gpu_work = [&](std::unique_ptr<Work> wk, V min_stripes) {
       AdmissionDecision dec;
       for (;;) {
+        if (stage_error.has_error() || solved.load(std::memory_order_relaxed)) return;
         sync_host_queues();
         if (scheduler.can_admit(wk->mem_req, &dec, min_stripes)) break;
         scheduler.record_wait(dec);
         if (active_gpu > 0) {
           auto done = wait_one();
           process_gpu_done(std::move(done));
-          if (solved) return;
-        } else if (dec.host_backpressure && writer_queue_bytes > 0) {
-          shards.flush();
-          sync_host_queues();
+          if (solved.load(std::memory_order_relaxed) || stage_error.has_error()) return;
+        } else if (dec.host_backpressure && staged_mode &&
+                   host_stage_queue_bytes.load(std::memory_order_relaxed) > 0) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        } else if (dec.host_backpressure) {
+          U wqb = 0;
+          {
+            std::lock_guard<std::mutex> lock(shard_acct_mu);
+            wqb = writer_queue_bytes;
+          }
+          if (wqb > 0) {
+            shards.flush();
+            sync_host_queues();
+          } else {
+            break;
+          }
         } else {
           break;
         }
       }
       wk->stripes = dec.stripes;
+      wk->submitted_at = std::chrono::steady_clock::now();
       scheduler.admit(wk->k, dec, wk->mem_req);
       if (dec.stripes > 1) ++proactive_splits;
       Work* p = wk.get();
@@ -603,11 +937,39 @@ int main(int argc, char** argv) {
       const bool keep_rejected = o.audit || exact_audit;
       ++active_gpu;
       dispatch_pool->submit(
-          [p, stripes, &fb, o, entry_identity, reuse_entries, keep_rejected, &completed] {
+          [p, stripes, staged_mode, &fb, o, entry_identity, reuse_entries, keep_rejected,
+           &completed, &next_physical_chunk_id] {
             std::unique_ptr<Work> owned(p);
             try {
               auto s = std::chrono::steady_clock::now();
-              if (stripes <= 1) {
+              owned->gpu_queue_ms =
+                  std::chrono::duration<double, std::milli>(s - owned->submitted_at).count();
+              if (staged_mode) {
+                auto chunks = plan_physical_chunks(owned->logical_tile_id, owned->t, stripes,
+                                                   next_physical_chunk_id);
+                if (chunks.size() == 1) {
+                  owned->b = gpu_wide_batch(chunks[0].tile_slice, {&fb[0], &fb[1]}, owned->extra, o,
+                                            owned->l.spec, owned->l.co, owned->l.sg, owned->l.bound,
+                                            entry_identity, reuse_entries, keep_rejected);
+                } else {
+                  ChunkAggregator agg;
+                  std::optional<AssembledLogicalTile> assembled;
+                  for (const auto& chunk : chunks) {
+                    auto cs = std::chrono::steady_clock::now();
+                    auto sub = gpu_wide_batch(chunk.tile_slice, {&fb[0], &fb[1]}, owned->extra, o,
+                                              owned->l.spec, owned->l.co, owned->l.sg,
+                                              owned->l.bound, entry_identity, reuse_entries,
+                                              keep_rejected);
+                    const double chunk_ms = std::chrono::duration<double, std::milli>(
+                                                std::chrono::steady_clock::now() - cs)
+                                                .count();
+                    assembled =
+                        agg.add_chunk(CompletedPhysicalChunk{chunk, std::move(sub), chunk_ms});
+                  }
+                  if (!assembled) throw std::logic_error("incomplete physical chunk assembly");
+                  owned->b = std::move(assembled->batch);
+                }
+              } else if (stripes <= 1) {
                 owned->b = gpu_wide_batch(owned->t, {&fb[0], &fb[1]}, owned->extra, o,
                                           owned->l.spec, owned->l.co, owned->l.sg, owned->l.bound,
                                           entry_identity, reuse_entries, keep_rejected);
@@ -638,15 +1000,20 @@ int main(int argc, char** argv) {
 #endif
 
     auto job = [&](U qq, U root, U rowidx, const std::vector<Root>& extra) {
+      if (stage_error.has_error()) {
+        stop = true;
+        return;
+      }
 #ifndef CPU_ONLY
       if (!cpu) {
-        while (!retry_queue.empty() && !solved) {
+        while (!retry_queue.empty() && !solved.load(std::memory_order_relaxed) &&
+               !stage_error.has_error()) {
           auto retry_wk = std::move(retry_queue.front());
           retry_queue.pop_front();
           const V min_s = retry_wk->stripes;
           submit_gpu_work(std::move(retry_wk), min_s);
         }
-        if (stop) return;
+        if (stop.load(std::memory_order_relaxed)) return;
       }
 #endif
       if (tiles && index >= tiles) {
@@ -660,6 +1027,8 @@ int main(int argc, char** argv) {
       auto wk = std::make_unique<Work>();
       wk->k = k;
       wk->seq = commit_seq++;
+      wk->logical_tile_id = k;
+      wk->logical_seed = logical_tile_seed(k);
       wk->q = qq;
       wk->root = root;
       wk->t = lattice(qq, root, w, h, I(rowidx * h + 1), f.skew_exp);
@@ -682,7 +1051,16 @@ int main(int argc, char** argv) {
         auto s = std::chrono::steady_clock::now();
         wk->b = cpu_wide(wk->t, *wk->es, o, wk->l);
         wk->backend = std::chrono::duration<double>(std::chrono::steady_clock::now() - s).count();
-        drain_completed(*wk);
+        stage_telemetry.add_logical_tile(1);
+        stage_telemetry.add_physical_chunks(1);
+        stage_telemetry.record_gpu_service_ms(wk->backend * 1000.0);
+        stage_telemetry.record_gpu_queue_ms(0.0);
+        if (staged_mode) {
+          (void)plan_physical_chunks(wk->logical_tile_id, wk->t, 1, next_physical_chunk_id);
+          enqueue_staged_work(std::move(wk));
+        } else {
+          drain_completed(*wk);
+        }
         return;
       }
 #ifndef CPU_ONLY
@@ -739,11 +1117,13 @@ int main(int argc, char** argv) {
     std::exception_ptr pending_error;
     while (active_gpu > 0
 #ifndef CPU_ONLY
-           || (!cpu && !retry_queue.empty() && !solved && !pending_error)
+           || (!cpu && !retry_queue.empty() && !solved.load(std::memory_order_relaxed) &&
+               !pending_error && !stage_error.has_error())
 #endif
     ) {
 #ifndef CPU_ONLY
-      if (!cpu && !retry_queue.empty() && !solved && !pending_error) {
+      if (!cpu && !retry_queue.empty() && !solved.load(std::memory_order_relaxed) &&
+          !pending_error && !stage_error.has_error()) {
         auto retry_wk = std::move(retry_queue.front());
         retry_queue.pop_front();
         const V min_s = retry_wk->stripes;
@@ -756,7 +1136,7 @@ int main(int argc, char** argv) {
       }
 #endif
       auto wk = wait_one();
-      if (!solved && !pending_error) {
+      if (!solved.load(std::memory_order_relaxed) && !pending_error && !stage_error.has_error()) {
         try {
 #ifndef CPU_ONLY
           if (!cpu) {
@@ -772,7 +1152,26 @@ int main(int argc, char** argv) {
         }
       }
     }
+    if (staged_mode && !staged_shutdown_done) {
+      if (pending_error || stage_error.has_error()) {
+        abort_staged_pipeline();
+      } else {
+        staged_shutdown_done = true;
+        verify_queue.close();
+        for (auto& th : verify_threads) {
+          if (th.joinable()) th.join();
+        }
+        store_queue.close();
+        if (store_thread.joinable()) store_thread.join();
+        auto vq_stats = verify_queue.residence_stats();
+        auto sq_stats = store_queue.residence_stats();
+        stage_telemetry.set_queue_metrics(
+            verify_queue.peak_depth(), store_queue.peak_depth(),
+            verify_queue.blocked_pushes() + store_queue.blocked_pushes(), &vq_stats, &sq_stats);
+      }
+    }
     if (pending_error) std::rethrow_exception(pending_error);
+    stage_error.rethrow_if_set();
     // Drain all async shard writes and propagate any background I/O errors before reporting completion.
     {
       auto flush_start = std::chrono::steady_clock::now();
@@ -824,6 +1223,7 @@ int main(int argc, char** argv) {
       std::cerr << log_stamp() << scheduler.format_summary() << "\n";
     }
 #endif
+    std::cerr << log_stamp() << stage_telemetry.format_summary() << "\n";
     if (sieve_only) {
       std::cerr << log_stamp() << "sieve-only: new relations=" << exported
                 << " duplicates_skipped=" << duplicates.load()
