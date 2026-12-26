@@ -2,14 +2,20 @@ load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
 load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
 
 py_library(
-    name = "finish_lib",
-    srcs = ["//tools:feedback.py", "//tools:finish.py", "//tools:msieve.py"],
-    deps = [":bench_lib"],
+    name = "checkpoint_lib",
+    srcs = ["//tools:checkpoint.py"],
 )
 
 py_library(
-    name = "checkpoint_lib",
-    srcs = ["//tools:checkpoint.py"],
+    name = "la_backend_lib",
+    srcs = ["//tools:la_backend.py"],
+    deps = [":checkpoint_lib"],
+)
+
+py_library(
+    name = "finish_lib",
+    srcs = ["//tools:feedback.py", "//tools:finish.py", "//tools:msieve.py"],
+    deps = [":bench_lib", ":checkpoint_lib", ":la_backend_lib"],
 )
 
 py_test(
@@ -59,12 +65,36 @@ py_binary(
 py_library(
     name = "bench_lib",
     srcs = ["//tools:bench.py"],
+    data = ["//tools:wddm_memory.ps1"],
 )
 
 py_binary(
     name = "bench",
     srcs = ["//tools:bench.py"],
     main = "//tools:bench.py",
+    data = ["//tools:wddm_memory.ps1"],
+    python_version = "3.12",
+)
+
+py_library(
+    name = "e2e_report_lib",
+    srcs = ["//tools:e2e_report.py"],
+)
+
+py_binary(
+    name = "e2e_report",
+    srcs = ["//tools:e2e_report.py"],
+    main = "//tools:e2e_report.py",
+    data = ["docs/budgets/m1-m2-budget.json"],
+    python_version = "3.12",
+)
+
+py_test(
+    name = "e2e_report_unit",
+    srcs = ["tests/e2e_report_unit.py"],
+    main = "tests/e2e_report_unit.py",
+    deps = [":e2e_report_lib"],
+    data = ["docs/budgets/m1-m2-budget.json"],
     python_version = "3.12",
 )
 
@@ -204,14 +234,14 @@ py_binary(
 py_library(
     name = "postprocess_compare_lib",
     srcs = ["//tools:postprocess_compare.py"],
-    deps = [":finish_lib"],
+    deps = [":finish_lib", ":la_backend_lib"],
 )
 
 py_binary(
     name = "postprocess_compare",
     srcs = ["//tools:postprocess_compare.py"],
     main = "//tools:postprocess_compare.py",
-    deps = [":finish_lib"],
+    deps = [":finish_lib", ":la_backend_lib"],
     python_version = "3.12",
 )
 
@@ -220,6 +250,18 @@ py_test(
     srcs = ["tests/postprocess_compare_unit.py"],
     main = "tests/postprocess_compare_unit.py",
     deps = [":postprocess_compare_lib"],
+    python_version = "3.12",
+)
+
+py_test(
+    name = "la_backend_unit",
+    srcs = ["tests/la_backend_unit.py"],
+    main = "tests/la_backend_unit.py",
+    args = ["$(rlocationpath :msieve)", "$(rlocationpath :gnfs_cpu)"],
+    data = [":msieve", ":gnfs_cpu"],
+    deps = [":checkpoint_lib", ":finish_lib", ":la_backend_lib", "@rules_python//python/runfiles"],
+    size = "medium",
+    timeout = "moderate",
     python_version = "3.12",
 )
 

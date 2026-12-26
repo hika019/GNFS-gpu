@@ -8,6 +8,13 @@ Local changes to Msieve trunk r1136 (applied by tools/svn.bzl with -p1).
 4. include/gmp_xface.h: only use mpz_set_ui for 64-bit inputs when unsigned
    long is wide enough; LLP64 Windows needs the two-32-bit-word path. Avoid
    signed overflow for INT64_MIN when converting negative inputs.
+5. gnfs/filter/duplicate.c: use the full 128-bit (a, b) key in both duplicate
+   passes so coordinates exceeding 37/27 bits cannot falsely collide (#33).
+6. gnfs/relation.c: compute coprimality using unsigned |a| % b so b >= 2^63
+   does not trigger signed conversion overflow (#33).
+7. common/lanczos/lanczos.c: lower automatic checkpoint threshold to 10,000
+   rows (with elapsed >= 1s guard) and support optional chk_interval=<N> /
+   chk_stop_after=<N> in nfs_args for deterministic checkpoint/resume (#35/#42).
 
 diff --git a/common/driver.c b/common/driver.c
 --- a/common/driver.c
@@ -66,3 +73,256 @@ diff --git a/include/gmp_xface.h b/include/gmp_xface.h
 -		uint64_2gmp((uint64)(-src), dest);
 +		/* Unsigned negation also handles INT64_MIN without signed overflow. */
 +		uint64_2gmp((uint64)0 - (uint64)src, dest);
+diff --git a/gnfs/filter/duplicate.c b/gnfs/filter/duplicate.c
+--- a/gnfs/filter/duplicate.c
++++ b/gnfs/filter/duplicate.c
+@@ -66,6 +66,6 @@
+ 	uint32 curr_relation;
+ 	uint8 *bit_table;
+ 	hashtable_t duplicates;
+-	uint32 key[2];
++	uint32 key[4];
+ 
+ 	logprintf(obj, "commencing duplicate removal, pass 2\n");
+@@ -119,5 +119,5 @@
+ 		uint32 hashval;
+ 		int64 a;
+-		uint32 b;
++		uint64 b;
+ 		char *next_field;
+ 
+@@ -150,9 +150,11 @@
+ 		a = strtoll(buf, &next_field, 10);
+ 		b = strtoull(next_field + 1, NULL, 10);
+-		key[0] = (uint32)a;
+-		key[1] = ((a >> 32) & 0x1f) | (b << 5);
++		key[0] = (uint32)a;
++		key[1] = (uint32)((uint64)a >> 32);
++		key[2] = (uint32)b;
++		key[3] = (uint32)(b >> 32);
+ 
+-		hashval = (HASH1(key[0]) ^ HASH2(key[1])) >>
++		hashval = hash_function(key, 4) >>
+ 				(32 - log2_hashtable1_size);
+ 
+ 		if (bit_table[hashval/8] & hashmask[hashval % 8]) {
+@@ -258,5 +260,5 @@
+ 	uint32 num_composite;
+ 	uint8 *hashtable;
+-	uint32 blob[2];
++	uint32 blob[4];
+ 	uint32 log2_hashtable1_size;
+ 	double rel_size = estimate_rel_size(savefile);
+@@ -380,8 +382,9 @@
+ 		num_relations++;
+-		blob[0] = (uint32)tmp_rel.a;
+-		blob[1] = ((tmp_rel.a >> 32) & 0x1f) |
+-			  (tmp_rel.b << 5);
++		blob[0] = (uint32)tmp_rel.a;
++		blob[1] = (uint32)((uint64)tmp_rel.a >> 32);
++		blob[2] = (uint32)tmp_rel.b;
++		blob[3] = (uint32)(tmp_rel.b >> 32);
+ 
+-		hashval = (HASH1(blob[0]) ^ HASH2(blob[1])) >>
++		hashval = hash_function(blob, 4) >>
+ 			   (32 - log2_hashtable1_size);
+ 
+diff --git a/gnfs/relation.c b/gnfs/relation.c
+--- a/gnfs/relation.c
++++ b/gnfs/relation.c
+@@ -89,4 +89,4 @@
+ 	uint64 p, btmp;
+-	int64 a, atmp;
+-	uint64 b;
++	int64 a;
++	uint64 b, abs_a;
+ 	char *tmp, *next_field;
+@@ -150,10 +150,7 @@
+ 	if (tmp[0] != ':')
+ 		return -5;
+-	
+-	atmp = a % (int64)b;
+-	if (atmp < 0)
+-		atmp += b;
+-
+-	if (mp_gcd_2((uint64)atmp, b) != 1)
++
++	abs_a = (a < 0) ? ((uint64)0 - (uint64)a) : (uint64)a;
++	if (mp_gcd_2(abs_a % b, b) != 1)
+ 		return -6;
+ 
+diff --git a/common/lanczos/lanczos.c b/common/lanczos/lanczos.c
+--- a/common/lanczos/lanczos.c
++++ b/common/lanczos/lanczos.c
+@@ -882,4 +882,6 @@
+ 				packed_matrix_t *packed_matrix,
+ 				uint32 *num_deps_found,
+ 				v_t *post_lanczos_matrix,
+-				uint32 dump_interval) {
++				uint32 dump_interval,
++				uint32 custom_dump_interval,
++				uint32 chk_stop_after) {
+@@ -909,5 +911,6 @@
+ 	uint32 log_eta_once = 0;
+ 	uint32 next_check = 0;
+ 	uint32 next_dump = 0;
++	uint32 last_check_iter = 0;
+ 	time_t first_time;
+ 
+@@ -979,6 +982,7 @@
+ 				winv, packed_matrix->ncols, s, &dim1);
+ 	}
+ 
++	first_dim_solved = dim_solved;
+ 	mask1 = v_zero;
+ 	for (i = 0; i < dim1; i++)
+ 		mask1 = v_or(mask1, bitmask[s[1][i]]);
+@@ -1005,9 +1009,14 @@
+ 	if (dump_interval) {
+-		/* avoid check (at dump) within the next few iterations */
+-		next_dump = ((dim_solved + 6 * VBITS) / dump_interval + 1) * 
+-					dump_interval;
++		if (custom_dump_interval) {
++			next_dump = dim_solved + dump_interval;
++		}
++		else {
++			/* avoid check (at dump) within the next few iterations */
++			next_dump = ((dim_solved + 6 * VBITS) / dump_interval + 1) *
++						dump_interval;
++		}
+ 		check_interval = 10000;
+ 		/* avoid next_check within 4*64 dim + some cushion */
+ 		next_check = ((dim_solved + 6 * VBITS) / check_interval + 1) * 
+ 					check_interval;
+ 	}
+@@ -1111,10 +1120,14 @@
+ 
+-		if (check_interval && (dim_solved >= next_check ||
++		if (check_interval && iter > 4 &&
++		    (last_check_iter == 0 || iter >= last_check_iter + 4) &&
++		    (dim_solved >= next_check ||
++		     ((!custom_dump_interval || dim_solved >= first_dim_solved + 6 * VBITS) &&
++		      (
+ #ifndef HAVE_MPI
+ 		    obj->flags & MSIEVE_FLAG_STOP_SIEVING ||
+ #endif
+-		    dim_solved >= next_dump)) {
++		    dim_solved >= next_dump)))) {
+ 
+ 			vv_mul_BxN_NxB(packed_matrix, v0, vnext, d, n);
+ 			for (i = 0; i < VBITS; i++) {
+ 				if (!v_is_all_zeros(d[i])) {
+@@ -1135,6 +1148,7 @@
+ 			/* check passed */
+ 			next_check = ((dim_solved + 6 * VBITS) / 
+ 					check_interval + 1) * check_interval;
+ 			vv_copy(v0, vnext, n);
++			last_check_iter = iter;
+ 		}
+ 
+@@ -1275,5 +1289,6 @@
+ 		if (dump_interval) {
+-			if (dim_solved >= next_dump &&
++			if (!custom_dump_interval &&
++			    dim_solved >= next_dump &&
+ 			    dump_interval == DEFAULT_DUMP_INTERVAL) {
+ 
+ 				/* the dump interval is the initial one,
+@@ -1288,8 +1303,13 @@
+ 				time_t curr_time = time(NULL);
+ 				double elapsed = curr_time - first_time;
+ 
+-				dump_interval = (3600.0 / elapsed) *
+-					       (dim_solved - first_dim_solved); 
++				if (elapsed < 1.0)
++					elapsed = 1.0;
++				{
++					double est = (3600.0 / elapsed) *
++						     (dim_solved - first_dim_solved);
++					dump_interval = (est > 1e9) ? 1000000000u : (uint32)est;
++				}
+ 				dump_interval = MAX(dump_interval,
+ 						   DEFAULT_DUMP_INTERVAL + 1);
+ 
+@@ -1321,18 +1341,26 @@
+ 			}
+ 
++			if (chk_stop_after && dim_solved >= chk_stop_after) {
++				obj->flags |= MSIEVE_FLAG_STOP_SIEVING;
++			}
+ 			if (
+ #ifndef HAVE_MPI
+ 			    obj->flags & MSIEVE_FLAG_STOP_SIEVING ||
+ #endif
+ 			    dim_solved >= next_dump) {
+ 
+ 				dump_lanczos_state(obj, packed_matrix, 
+ 						   x, vt_v0, v, v0, 
+ 						   vt_a_v, vt_a2_v, winv, 
+ 						   n, max_n, dim_solved, 
+ 						   iter, s, dim1, scratch);
+-				next_dump = ((dim_solved + 6 * VBITS) / dump_interval + 1) * 
+-							dump_interval;
++				if (custom_dump_interval) {
++					next_dump = dim_solved + dump_interval;
++				}
++				else {
++					next_dump = ((dim_solved + 6 * VBITS) / dump_interval + 1) *
++								dump_interval;
++				}
+ 			}
+ 			if (obj->flags & MSIEVE_FLAG_STOP_SIEVING)
+ 				break;
+@@ -1493,6 +1521,8 @@
+ 	v_t *lanczos_output = NULL;
+ 	packed_matrix_t packed_matrix;
+ 	uint32 dump_interval;
++	uint32 custom_dump_interval = 0;
++	uint32 chk_stop_after = 0;
+ 	uint32 have_post_lanczos;
+ #ifdef HAVE_MPI
+ 	uint32 start_sub;
+@@ -1635,16 +1665,41 @@
+ 
+ 	dump_interval = 0;
+-	if (max_nrows > 1000000) {
++	if (max_nrows > 10000) {
+ 		dump_interval = DEFAULT_DUMP_INTERVAL;
+ 		obj->flags |= MSIEVE_FLAG_SIEVING_IN_PROGRESS;
+ 	}
++	if (obj->nfs_args != NULL) {
++		const char *tmp = strstr(obj->nfs_args, "chk_interval=");
++		if (tmp != NULL) {
++			uint32 val = (uint32)strtoul(tmp + 13, NULL, 10);
++			if (val > 0) {
++				dump_interval = val;
++				custom_dump_interval = 1;
++				obj->flags |= MSIEVE_FLAG_SIEVING_IN_PROGRESS;
++			}
++		}
++		tmp = strstr(obj->nfs_args, "chk_stop_after=");
++		if (tmp != NULL) {
++			uint32 val = (uint32)strtoul(tmp + 15, NULL, 10);
++			if (val > 0) {
++				chk_stop_after = val;
++				if (dump_interval == 0) {
++					dump_interval = val;
++					custom_dump_interval = 1;
++				}
++				obj->flags |= MSIEVE_FLAG_SIEVING_IN_PROGRESS;
++			}
++		}
++	}
+ 
+ 	/* solve the matrix */
+ 
+ 	lanczos_output = block_lanczos_core(obj, &packed_matrix,
+ 						num_deps_found,
+ 						post_lanczos_matrix,
+-						dump_interval);
++						dump_interval,
++						custom_dump_interval,
++						chk_stop_after);
+ 
+ 	if (dump_interval)
+ 		obj->flags &= ~MSIEVE_FLAG_SIEVING_IN_PROGRESS;
