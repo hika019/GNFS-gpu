@@ -1,6 +1,8 @@
 Local changes to Msieve trunk r1136 (applied by tools/svn.bzl with -p1).
-1. common/driver.c: filter/LA/sqrt-only runs use NFS for any N; r1136 still
-   sends N <= 85 bits to tinyqs before its own postprocessing check.
+1. common/driver.c: filter/LA/sqrt-only and polyselect-only runs use NFS for
+   any N; r1136 still sends N <= 85 bits to tinyqs before its own
+   postprocessing check, and sends polyselect-only runs with N <= 264 bits
+   (MIN_NFS_BITS) to MPQS (#39).
 2. include/common.h: relation line buffer 300 -> 8192 bytes; our relation
    lines list every prime factor and can exceed 300 characters.
 3. include/msieve.h: report the pinned revision (the Makefile passes
@@ -19,7 +21,7 @@ Local changes to Msieve trunk r1136 (applied by tools/svn.bzl with -p1).
 diff --git a/common/driver.c b/common/driver.c
 --- a/common/driver.c
 +++ b/common/driver.c
-@@ -97,6 +97,19 @@
+@@ -97,6 +97,32 @@
  		}
  	}
  
@@ -34,6 +36,19 @@ diff --git a/common/driver.c b/common/driver.c
 +			    MSIEVE_FLAG_NFS_POLYSIZE |
 +			    MSIEVE_FLAG_NFS_POLYROOT |
 +			    MSIEVE_FLAG_NFS_SIEVE)))
++		return factor_gnfs(obj, n, factor_list);
++
++	/* Polyselect-only runs (-np / -np1 / -nps / -npr) must also use
++	   NFS regardless of MIN_NFS_BITS so 61-80 digit inputs do not
++	   silently fall back to MPQS */
++
++	if ((obj->flags & (MSIEVE_FLAG_NFS_POLY1 |
++			   MSIEVE_FLAG_NFS_POLYSIZE |
++			   MSIEVE_FLAG_NFS_POLYROOT)) &&
++	    !(obj->flags & (MSIEVE_FLAG_NFS_SIEVE |
++			    MSIEVE_FLAG_NFS_FILTER |
++			    MSIEVE_FLAG_NFS_LA |
++			    MSIEVE_FLAG_NFS_SQRT)))
 +		return factor_gnfs(obj, n, factor_list);
 +
  	/* If n is small enough, use custom routines */

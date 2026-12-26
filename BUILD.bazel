@@ -202,9 +202,34 @@ py_test(
 )
 
 py_library(
+    name = "param_planner_lib",
+    srcs = ["//tools:param_planner.py"],
+    deps = [":finish_lib", ":polyselect_lib", ":tune_lib"],
+    data = ["docs/budgets/m1-m2-budget.json"],
+)
+
+py_binary(
+    name = "param_planner",
+    srcs = ["//tools:param_planner.py"],
+    main = "//tools:param_planner.py",
+    deps = [":finish_lib", ":polyselect_lib", ":tune_lib"],
+    data = [":gnfs_native", ":msieve", "docs/budgets/m1-m2-budget.json"],
+    python_version = "3.12",
+)
+
+py_test(
+    name = "param_planner_unit",
+    srcs = ["tests/param_planner_unit.py"],
+    main = "tests/param_planner_unit.py",
+    deps = [":param_planner_lib"],
+    data = ["docs/budgets/m1-m2-budget.json"],
+    python_version = "3.12",
+)
+
+py_library(
     name = "cli_lib",
     srcs = ["//tools:gnfs.py"],
-    deps = [":finish_lib", ":polyselect_lib", "@rules_python//python/runfiles"],
+    deps = [":finish_lib", ":polyselect_lib", ":param_planner_lib", "@rules_python//python/runfiles"],
 )
 
 py_library(
@@ -217,8 +242,8 @@ py_binary(
     name = "gnfs",
     srcs = ["//tools:gnfs.py"],
     main = "//tools:gnfs.py",
-    deps = [":finish_lib", ":polyselect_lib", "@rules_python//python/runfiles"],
-    data = [":gnfs_native", ":msieve"],
+    deps = [":finish_lib", ":polyselect_lib", ":param_planner_lib", "@rules_python//python/runfiles"],
+    data = [":gnfs_native", ":msieve", "docs/budgets/m1-m2-budget.json"],
     python_version = "3.12",
 )
 
@@ -322,7 +347,10 @@ py_test(
     name = "polyselect_unit",
     srcs = ["tests/polyselect_unit.py"],
     main = "tests/polyselect_unit.py",
-    deps = [":polyselect_lib", ":cli_lib"],
+    deps = [":polyselect_lib", ":cli_lib", "@rules_python//python/runfiles"],
+    data = [":msieve"],
+    size = "medium",
+    timeout = "moderate",
     python_version = "3.12",
 )
 

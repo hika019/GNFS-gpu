@@ -1,0 +1,417 @@
+{
+  "metadata": {
+    "gnfs_native_sha256": "becafe7aaaa58fb30c95f55c0bdb5137b3b28e9d921c48ee5be76bc4141ad26c",
+    "msieve_sha256": "96d369c566d8b8bb86a88f46bb9569dc5e40a4b360acbf22407fd5cc252c1e93",
+    "threads": 20,
+    "timestamp_utc": "2026-12-26T09:15:30Z"
+  },
+  "inputs": {
+    "holdout_c90": {
+      "seed": "GNFS-gpu/issue39-30/holdout-c90/20261226",
+      "digits": 90,
+      "bits": 298,
+      "n": "346850610840219913665551055185365041812238112482472539965079016773524206028151534663430751",
+      "p": "666527967574730240161161759251697571913693081",
+      "q": "520384181480474003977103402461873890484262071",
+      "primality": "probable primes: Miller-Rabin bases 2..65; no primality proof"
+    },
+    "holdout_c130": {
+      "seed": "GNFS-gpu/issue39-30/holdout-c130/20261226",
+      "digits": 130,
+      "bits": 431,
+      "n": "4677794970284625470999464677923018235059463458661176033824785322077745532025077610801650877883695940930965574772463116718523364539",
+      "p": "83386840300598520460921198559509310944761372656923598560665544237",
+      "q": "56097520345198281331999580380490079716717935005436939280249274247",
+      "primality": "probable primes: Miller-Rabin bases 2..65; no primality proof"
+    }
+  },
+  "holdout_c90": {
+    "completion_status": "full_e2e_verified",
+    "settings": {
+      "degree": 5,
+      "B": 400000,
+      "lp": 8388608,
+      "k": 2,
+      "width": 2048,
+      "height": 1024,
+      "q": 0,
+      "q_min": 200000,
+      "q_max": 8388608,
+      "lpb0": 0,
+      "lpb1": 0,
+      "mfb0": 128,
+      "mfb1": 128
+    },
+    "poly_comparison": {
+      "msieve_native": {
+        "selection_seconds": 32.281400899999426,
+        "selection_peak_rss_bytes": 62304256,
+        "candidates_accepted": 8,
+        "quality": {
+          "poly_file": "C:\\Users\\hikar\\.gemini\\antigravity\\brain\\d7bc6c16-6ff5-48ca-aead-a03f8137d1be\\scratch\\eval_39_30\\c90_poly\\msieve\\candidate-0.poly",
+          "poly_sha256": "19c4d1b639bbdc68647666c3f0a746059aca5f3369664f982552e5385c9c5b5d",
+          "degree": 4,
+          "skew": 609400.42,
+          "alpha_alg": -5.271367282683676,
+          "alpha_rat": 0.5694650072033857,
+          "log_norm": 32.86571226973093,
+          "murphy_E_common": 4.046744965549416e-06,
+          "murphy_E_msieve_ref": 4.166427652655735e-08,
+          "bf": 8388608.0,
+          "bg": 8388608.0,
+          "area": 419430400000.0
+        },
+        "same_condition_400tile_gpu": {
+          "wall_seconds": 1.282362700003432,
+          "peak_rss_bytes": 160935936,
+          "tile_count": 400,
+          "raw_reports": 17794,
+          "unique_relations": 17673,
+          "duplicate_rate": 0.006800044958974936,
+          "raw_per_wall_second": 13875.949448586096,
+          "unique_per_wall_second": 13781.592368487247,
+          "mean_per_tile": 44.485,
+          "zero_yield_fraction": 0.0,
+          "certificates_checked": 2000,
+          "certificates_invalid": 0,
+          "certificates_all_valid": true
+        }
+      },
+      "cado_docker": {
+        "selection_seconds": 14.468264600000111,
+        "selection_peak_rss_bytes": 34177024,
+        "candidates_accepted": 8,
+        "quality": {
+          "poly_file": "C:\\Users\\hikar\\.gemini\\antigravity\\brain\\d7bc6c16-6ff5-48ca-aead-a03f8137d1be\\scratch\\eval_39_30\\c90_poly\\cado\\candidate-0.poly",
+          "poly_sha256": "18159e2a43470d1279c5fb8ba6fadbb964a9590b089d8fa951434f16585e1fa1",
+          "degree": 5,
+          "skew": 920.391,
+          "alpha_alg": -5.881590811286688,
+          "alpha_rat": 0.5694650072033857,
+          "log_norm": 27.787267245785245,
+          "murphy_E_common": 2.5565123652910213e-06,
+          "murphy_E_msieve_ref": 9.649434534911486e-09,
+          "bf": 8388608.0,
+          "bg": 8388608.0,
+          "area": 419430400000.0
+        },
+        "same_condition_400tile_gpu": {
+          "wall_seconds": 1.2974638000014238,
+          "peak_rss_bytes": 160886784,
+          "tile_count": 400,
+          "raw_reports": 14807,
+          "unique_relations": 14708,
+          "duplicate_rate": 0.0066860268791787665,
+          "raw_per_wall_second": 11412.264450063078,
+          "unique_per_wall_second": 11335.96174319766,
+          "mean_per_tile": 37.0175,
+          "zero_yield_fraction": 0.0,
+          "certificates_checked": 2000,
+          "certificates_invalid": 0,
+          "certificates_all_valid": true
+        }
+      },
+      "base_m": {
+        "selection_seconds": 0.015555900012259372,
+        "selection_peak_rss_bytes": 6287360,
+        "candidates_accepted": 1,
+        "quality": {
+          "poly_file": "C:\\Users\\hikar\\.gemini\\antigravity\\brain\\d7bc6c16-6ff5-48ca-aead-a03f8137d1be\\scratch\\eval_39_30\\c90_poly\\base_m\\base_m.poly",
+          "poly_sha256": "d464437295a75fe9be16462463827f2bca8fcc4b5bb7bdd37e03aaca19472e48",
+          "degree": 5,
+          "skew": 4.0,
+          "alpha_alg": 0.7807804904177429,
+          "alpha_rat": 0.5694650072033857,
+          "log_norm": 36.76731468794068,
+          "murphy_E_common": 8.799105621716445e-08,
+          "murphy_E_msieve_ref": 2.490354318627018e-10,
+          "bf": 8388608.0,
+          "bg": 8388608.0,
+          "area": 419430400000.0
+        },
+        "same_condition_400tile_gpu": {
+          "wall_seconds": 1.1533042000082787,
+          "peak_rss_bytes": 161046528,
+          "tile_count": 400,
+          "raw_reports": 380,
+          "unique_relations": 379,
+          "duplicate_rate": 0.002631578947368421,
+          "raw_per_wall_second": 329.4880916910493,
+          "unique_per_wall_second": 328.6210177655465,
+          "mean_per_tile": 0.95,
+          "zero_yield_fraction": 0.375,
+          "certificates_checked": 380,
+          "certificates_invalid": 0,
+          "certificates_all_valid": true
+        }
+      }
+    },
+    "full_e2e_msieve_n_only": {
+      "wall_seconds": 208.474,
+      "factors": [
+        "520384181480474003977103402461873890484262071",
+        "666527967574730240161161759251697571913693081"
+      ],
+      "product_verified": true,
+      "raw_reports": 1016605,
+      "distinct_relations": 839526,
+      "duplicate_rate": 0.174187,
+      "filter_rounds": 11,
+      "stage_seconds": {
+        "fb_setup": 0.365,
+        "collection": 47.168,
+        "collection_sieve": 46.803,
+        "import": 6.074,
+        "dedup": 18.707,
+        "filter": 48.936,
+        "la": 16.978,
+        "sqrt": 24.489
+      },
+      "matrix": {
+        "rows": 81270,
+        "cols": 81504,
+        "nnz": 7508632,
+        "excess": 234
+      },
+      "la_verification": {
+        "nonzero_vectors": 31,
+        "rank": 31,
+        "syndrome_zero": true,
+        "sha256": "f1846c442ae3b190034165a9148abf01c21b7b00acff4b4c90e1ab0957046f8c"
+      },
+      "peak_rss_bytes": 317333504,
+      "stage_rss_bytes": {
+        "fb": 7221248,
+        "collection": 161128448,
+        "import": {
+          "before_current_bytes": 70524928,
+          "before_peak_bytes": 299892736,
+          "after_current_bytes": 69042176,
+          "after_peak_bytes": 299892736,
+          "peak_bytes": 299892736
+        },
+        "dedup": 317333504,
+        "filter": 54706176,
+        "la": 50536448,
+        "sqrt": 27906048
+      }
+    },
+    "full_e2e_cado_poly": {
+      "wall_seconds": 229.561,
+      "factors": [
+        "666527967574730240161161759251697571913693081",
+        "520384181480474003977103402461873890484262071"
+      ],
+      "product_verified": true,
+      "raw_reports": 1015058,
+      "distinct_relations": 825269,
+      "duplicate_rate": 0.186974,
+      "filter_rounds": 17,
+      "stage_seconds": {
+        "fb_setup": 0.454,
+        "collection": 79.645,
+        "collection_sieve": 79.191,
+        "import": 7.352,
+        "dedup": 21.5,
+        "filter": 75.468,
+        "la": 17.314,
+        "sqrt": 9.252
+      },
+      "matrix": {
+        "rows": 80667,
+        "cols": 80894,
+        "nnz": 7652576,
+        "excess": 227
+      },
+      "la_verification": {
+        "nonzero_vectors": 30,
+        "rank": 30,
+        "syndrome_zero": true,
+        "sha256": "e7291aa05b0723e85401a13d24d946e766f79f3bfcd0f89b1c80204d888adc62"
+      },
+      "peak_rss_bytes": 301002752,
+      "stage_rss_bytes": {
+        "fb": 7221248,
+        "collection": 161030144,
+        "import": {
+          "before_current_bytes": 61771776,
+          "before_peak_bytes": 293163008,
+          "after_current_bytes": 64811008,
+          "after_peak_bytes": 293163008,
+          "peak_bytes": 293163008
+        },
+        "dedup": 301002752,
+        "filter": 54181888,
+        "la": 51257344,
+        "sqrt": 26628096
+      }
+    }
+  },
+  "holdout_c130": {
+    "completion_status": "stage_measured_partial_not_full_e2e",
+    "settings": {
+      "degree": 5,
+      "B": 6000000,
+      "lp": 268435456,
+      "k": 2,
+      "width": 8192,
+      "height": 4096,
+      "q": 0,
+      "q_min": 25000,
+      "q_max": 268435456,
+      "lpb0": 0,
+      "lpb1": 0,
+      "mfb0": 128,
+      "mfb1": 128
+    },
+    "poly_comparison": {
+      "msieve_native": {
+        "selection_seconds": 91.33200320000469,
+        "selection_peak_rss_bytes": 103432192,
+        "candidates_accepted": 8,
+        "quality": {
+          "poly_file": "C:\\Users\\hikar\\.gemini\\antigravity\\brain\\d7bc6c16-6ff5-48ca-aead-a03f8137d1be\\scratch\\eval_39_30\\c130_poly\\msieve\\candidate-0.poly",
+          "poly_sha256": "048953211dd76ad5f2a58d75d1c6b1742317cc8a1bb96cad92465a8240e5cd58",
+          "degree": 5,
+          "skew": 54800.74,
+          "alpha_alg": -6.03000555291836,
+          "alpha_rat": 0.5694650072033857,
+          "log_norm": 39.31289044076663,
+          "murphy_E_common": 3.4137716338397215e-06,
+          "murphy_E_msieve_ref": 7.121058863588403e-11,
+          "bf": 268435456.0,
+          "bg": 268435456.0,
+          "area": 838860800000.0
+        },
+        "band_250k_500tiles": {
+          "wall_seconds": 3.0446474000054877,
+          "peak_rss_bytes": 173486080,
+          "tile_count": 500,
+          "raw_reports": 78087,
+          "unique_relations": 77705,
+          "duplicate_rate": 0.004891979458808765,
+          "raw_per_wall_second": 25647.30484057341,
+          "unique_per_wall_second": 25521.83875211952,
+          "mean_per_tile": 156.174,
+          "zero_yield_fraction": 0.0,
+          "certificates_checked": 2000,
+          "certificates_invalid": 0,
+          "certificates_all_valid": true
+        },
+        "band_1m_500tiles": {
+          "wall_seconds": 3.0150759000098333,
+          "peak_rss_bytes": 174014464,
+          "tile_count": 500,
+          "raw_reports": 48855,
+          "unique_relations": 48788,
+          "duplicate_rate": 0.0013714051785897042,
+          "raw_per_wall_second": 16203.572188627379,
+          "unique_per_wall_second": 16181.350525816244,
+          "mean_per_tile": 97.71,
+          "zero_yield_fraction": 0.0,
+          "certificates_checked": 2000,
+          "certificates_invalid": 0,
+          "certificates_all_valid": true
+        }
+      },
+      "cado_docker": {
+        "selection_seconds": 82.88311909999175,
+        "selection_peak_rss_bytes": 87883776,
+        "candidates_accepted": 8,
+        "quality": {
+          "poly_file": "C:\\Users\\hikar\\.gemini\\antigravity\\brain\\d7bc6c16-6ff5-48ca-aead-a03f8137d1be\\scratch\\eval_39_30\\c130_poly\\cado\\candidate-0.poly",
+          "poly_sha256": "1d02b352f829f7bba0be873d61fb6716a85e3acfba5efad7c8da2f07cadd8395",
+          "degree": 5,
+          "skew": 447124.372,
+          "alpha_alg": -7.329290010925986,
+          "alpha_rat": 0.5694650072033857,
+          "log_norm": 40.75817594024782,
+          "murphy_E_common": 3.6745921944313483e-06,
+          "murphy_E_msieve_ref": 7.938491483313062e-11,
+          "bf": 268435456.0,
+          "bg": 268435456.0,
+          "area": 838860800000.0
+        },
+        "band_250k_500tiles": {
+          "wall_seconds": 3.1414937999943504,
+          "peak_rss_bytes": 173686784,
+          "tile_count": 500,
+          "raw_reports": 89195,
+          "unique_relations": 88629,
+          "duplicate_rate": 0.006345647177532373,
+          "raw_per_wall_second": 28392.54370012139,
+          "unique_per_wall_second": 28212.37463532775,
+          "mean_per_tile": 178.39,
+          "zero_yield_fraction": 0.0,
+          "certificates_checked": 2000,
+          "certificates_invalid": 0,
+          "certificates_all_valid": true
+        },
+        "band_1m_500tiles": {
+          "wall_seconds": 2.9851790000102483,
+          "peak_rss_bytes": 173903872,
+          "tile_count": 500,
+          "raw_reports": 60046,
+          "unique_relations": 59954,
+          "duplicate_rate": 0.001532158678346601,
+          "raw_per_wall_second": 20114.706689211554,
+          "unique_per_wall_second": 20083.887766795284,
+          "mean_per_tile": 120.092,
+          "zero_yield_fraction": 0.0,
+          "certificates_checked": 2000,
+          "certificates_invalid": 0,
+          "certificates_all_valid": true
+        }
+      },
+      "base_m": {
+        "selection_seconds": 0.016266999999061227,
+        "selection_peak_rss_bytes": 6287360,
+        "candidates_accepted": 1,
+        "quality": {
+          "poly_file": "C:\\Users\\hikar\\.gemini\\antigravity\\brain\\d7bc6c16-6ff5-48ca-aead-a03f8137d1be\\scratch\\eval_39_30\\c130_poly\\base_m\\base_m.poly",
+          "poly_sha256": "58eb1fe381e2afc7793b59b87032988ff87af058d4b6c376c28771dc12ddbef5",
+          "degree": 5,
+          "skew": 1.0,
+          "alpha_alg": 0.34515207140592,
+          "alpha_rat": 0.5694650072033857,
+          "log_norm": 55.72825975682934,
+          "murphy_E_common": 4.72182621616922e-08,
+          "murphy_E_msieve_ref": 1.7458032741502512e-13,
+          "bf": 268435456.0,
+          "bg": 268435456.0,
+          "area": 838860800000.0
+        },
+        "band_250k_500tiles": {
+          "wall_seconds": 2.355376999999862,
+          "peak_rss_bytes": 173916160,
+          "tile_count": 500,
+          "raw_reports": 588,
+          "unique_relations": 587,
+          "duplicate_rate": 0.0017006802721088435,
+          "raw_per_wall_second": 249.64156481108307,
+          "unique_per_wall_second": 249.21700432671048,
+          "mean_per_tile": 1.176,
+          "zero_yield_fraction": 0.322,
+          "certificates_checked": 588,
+          "certificates_invalid": 0,
+          "certificates_all_valid": true
+        },
+        "band_1m_500tiles": {
+          "wall_seconds": 2.352440699993167,
+          "peak_rss_bytes": 173965312,
+          "tile_count": 500,
+          "raw_reports": 380,
+          "unique_relations": 380,
+          "duplicate_rate": 0.0,
+          "raw_per_wall_second": 161.53435876241375,
+          "unique_per_wall_second": 161.53435876241375,
+          "mean_per_tile": 0.76,
+          "zero_yield_fraction": 0.48,
+          "certificates_checked": 380,
+          "certificates_invalid": 0,
+          "certificates_all_valid": true
+        }
+      }
+    }
+  }
+}
