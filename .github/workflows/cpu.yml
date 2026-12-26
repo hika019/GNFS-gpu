@@ -35,7 +35,7 @@ jobs:
           restore-keys: |
             gnfs-bazel-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.bazelversion', 'MODULE.bazel', 'MODULE.bazel.lock') }}-
       - name: CPU tests
-        run: bazel test //:unit //:wide_unit //:modules_unit //:stage_contracts_unit //:bounded_matrix_unit //:budget_scheduler_unit //:staged_dataflow_unit //:device_boundary_unit //:memory_pool_unit //:checkpoint_unit //:checkpoint_e2e //:cpu_e2e //:scale_cpu //:advanced_unit //:advanced_cpu //:finish_unit //:tune_unit //:polyselect_unit //:progress_e2e //:bench_unit //:msieve_smoke //:msieve_e2e //:msieve_gmp_unit //:msieve_coordinate_filter //:la_backend_unit //:e2e_report_unit //:postprocess_compare_unit //:kernel_timing_unit //:timing_study_unit //:wddm_unit //:gpu_gate_unit --test_output=all
+        run: bazel test //:unit //:wide_unit //:modules_unit //:stage_contracts_unit //:bounded_matrix_unit //:budget_scheduler_unit //:staged_dataflow_unit //:device_boundary_unit //:memory_pool_unit //:checkpoint_unit //:checkpoint_e2e //:cpu_e2e //:scale_cpu //:advanced_unit //:advanced_cpu //:finish_unit //:tune_unit //:polyselect_unit //:param_planner_unit //:progress_e2e //:bench_unit //:msieve_smoke //:msieve_e2e //:msieve_gmp_unit //:msieve_coordinate_filter //:la_backend_unit //:e2e_report_unit //:postprocess_compare_unit //:kernel_timing_unit //:timing_study_unit //:wddm_unit //:gpu_gate_unit --test_output=all
       - name: Compile complete device program with NVRTC
         run: bazel test //:nvrtc_smoke --test_output=all
       - name: Build CLI
