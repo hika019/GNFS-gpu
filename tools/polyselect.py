@@ -6,10 +6,66 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import threading
 import time
 import uuid
 
-from .finish import atomic_json, log_message
+from .bench import peak_rss
+from .finish import _measure_dir_bytes, atomic_json, log_message
+
+_STAGE_PEAK_RSS_BYTES = {}
+_DOCKER_MEM_RE = re.compile(r'^\s*([0-9]+(?:\.[0-9]+)?)\s*([KMGT]?i?B)\b', re.I)
+_MEM_MULTIPLIERS = {
+    'b': 1,
+    'kb': 1000,
+    'kib': 1024,
+    'mb': 1000 ** 2,
+    'mib': 1024 ** 2,
+    'gb': 1000 ** 3,
+    'gib': 1024 ** 3,
+    'tb': 1000 ** 4,
+    'tib': 1024 ** 4,
+}
+
+
+def parse_docker_mem_bytes(text):
+    """Parse the usage side of `docker stats --format '{{.MemUsage}}'` into bytes."""
+    if not text:
+        return None
+    head = str(text).split('/', 1)[0].strip()
+    match = _DOCKER_MEM_RE.match(head)
+    if not match:
+        return None
+    unit = match.group(2).lower()
+    mult = _MEM_MULTIPLIERS.get(unit)
+    if mult is None:
+        return None
+    return int(float(match.group(1)) * mult)
+
+
+def _sample_docker_container_memory(container):
+    """Read Linux cgroup peak memory inside a running container, falling back to `docker stats`."""
+    try:
+        out = subprocess.check_output(
+            ['docker', 'exec', container, 'sh', '-c',
+             'cat /sys/fs/cgroup/memory.peak 2>/dev/null || '
+             'cat /sys/fs/cgroup/memory/memory.max_usage_in_bytes 2>/dev/null'],
+            text=True, stderr=subprocess.DEVNULL, timeout=5,
+        ).strip()
+        if out.isdigit():
+            val = int(out)
+            if val > 0:
+                return val
+    except (OSError, subprocess.SubprocessError):
+        pass
+    try:
+        out = subprocess.check_output(
+            ['docker', 'stats', '--no-stream', '--format', '{{.MemUsage}}', container],
+            text=True, stderr=subprocess.DEVNULL, timeout=5,
+        ).strip()
+        return parse_docker_mem_bytes(out)
+    except (OSError, subprocess.SubprocessError):
+        return None
 
 
 def validate(poly, n):
@@ -99,16 +155,40 @@ def stage(image, work, binary, options, seconds, logfile):
     # an external deadline, and line-buffer completed candidates for recovery.
     command = cado_command(image, work, 'timeout', '--kill-after=5', seconds, 'stdbuf', '-oL', '-eL',
                            '/cado/build/buildkitsandbox/polyselect/' + binary, *options)
+    container = command[command.index('--name') + 1] if '--name' in command else None
     log_message(f'polyselect: {binary}, budget={seconds}s, log={logfile}')
+    stop_poll = threading.Event()
+    sampled_peaks = []
+
+    def _poll():
+        if not container:
+            return
+        while not stop_poll.is_set():
+            val = _sample_docker_container_memory(container)
+            if val is not None and val > 0:
+                sampled_peaks.append(val)
+            stop_poll.wait(0.5)
+
     with logfile.open('w', encoding='utf-8') as log:
         process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
+        poller = threading.Thread(target=_poll, daemon=True) if container else None
+        if poller is not None:
+            poller.start()
         try:
             rc = process.wait()
         except BaseException:
-            subprocess.run(['docker', 'stop', '-t', '5', command[command.index('--name') + 1]],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+            if container:
+                subprocess.run(['docker', 'stop', '-t', '5', container],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
             process.wait()
             raise
+        finally:
+            stop_poll.set()
+            if poller is not None:
+                poller.join(timeout=2.0)
+        child_peak = peak_rss(process)
+        peak = max(sampled_peaks) if sampled_peaks else child_peak
+        _STAGE_PEAK_RSS_BYTES[str(logfile)] = peak
     if rc not in (0, 124, 137):
         raise RuntimeError(f'{binary} exited {rc}; see {logfile}')
     return rc
@@ -163,15 +243,18 @@ def select(n, work, settings, backend, image='cado-nfs-local', threads=1, second
         from decimal import Decimal
         return int(Decimal(values.get('tasks.polyselect.' + key, str(default))))
     size_log = work / 'size.log'
+    _STAGE_PEAK_RSS_BYTES.pop(str(size_log), None)
     if reuse_size_log:
         size_log.write_bytes(Path(reuse_size_log).read_bytes())
         size_rc = None
+        size_peak_rss = None
     else:
         size_rc = stage(image, work, 'polyselect', [
             '-n', n, '-degree', settings['degree'], '-P', p_override or number('P', 65000),
             '-admin', number('admin', 0), '-admax', number('admax', 38000),
             '-incr', number('incr', 210), '-nq', number('nq', 78125), '-t', threads],
             max(1, seconds * 2 // 5), size_log)
+        size_peak_rss = _STAGE_PEAK_RSS_BYTES.pop(str(size_log), None)
     raw = parse_candidates(size_log.read_text(encoding='utf-8', errors='replace'), n)
     raw = sorted((p for p in raw if p['exp_E'] is not None), key=lambda p: p['exp_E'])[:8]
     inputs = []
@@ -183,10 +266,12 @@ def select(n, work, settings, backend, image='cado-nfs-local', threads=1, second
     (work / 'root-input.poly').write_text('\n'.join(render(p) for p in inputs), encoding='utf-8')
     area = settings['width'] * settings['height'] * (settings.get('q') or settings['q_min'] or 1)
     root_log = work / 'root.log'
+    _STAGE_PEAK_RSS_BYTES.pop(str(root_log), None)
     root_rc = stage(image, work, 'polyselect_ropt', [
         '-inputpolys', '/work/root-input.poly', '-t', threads, '-ropteffort', 8,
         '-area', area, '-Bf', settings['lp'], '-Bg', settings['lp']],
         max(1, seconds * 3 // 5), root_log)
+    root_peak_rss = _STAGE_PEAK_RSS_BYTES.pop(str(root_log), None)
     ranked = sorted((p for p in parse_candidates(root_log.read_text(encoding='utf-8', errors='replace'), n)
                      if p['murphy_E'] is not None and p['murphy_E'] > 0),
                     key=lambda p: p['murphy_E'], reverse=True)
@@ -204,13 +289,19 @@ def select(n, work, settings, backend, image='cado-nfs-local', threads=1, second
     if not accepted:
         raise RuntimeError(f'no root-optimized polynomial passed validation; see {root_log}')
     selected = accepted[0]
+    stage_peaks = [v for v in (size_peak_rss, root_peak_rss) if isinstance(v, int) and v > 0]
+    overall_peak_rss = max(stage_peaks) if stage_peaks else peak_rss()
+    disk_bytes = _measure_dir_bytes(work)
     metadata.update(n=str(n), settings=settings, candidates=accepted,
                     size_log_sha256=hashlib.sha256(size_log.read_bytes()).hexdigest(),
                     size_log_reused=bool(reuse_size_log),
                     seed_sha256=hashlib.sha256(Path(seed).read_bytes()).hexdigest() if seed else None,
                     selected=selected['file'], selected_sha256=selected['sha256'],
                     size_exit_code=size_rc, root_exit_code=root_rc,
-                    wall_seconds=time.monotonic() - began)
+                    wall_seconds=time.monotonic() - began,
+                    peak_rss_bytes=overall_peak_rss,
+                    stage_peak_rss_bytes={'size': size_peak_rss, 'root': root_peak_rss},
+                    disk_bytes=disk_bytes)
     atomic_json(work / 'selection.json', metadata)
     log_message(f'polyselect: selected MurphyE={selected["murphy_E"]:.6g}, {len(accepted)} valid candidates')
     return work / selected['file']

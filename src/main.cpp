@@ -14,6 +14,7 @@
 #include <deque>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <map>
@@ -26,8 +27,62 @@
 #include <string>
 #include <thread>
 #include <vector>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <psapi.h>
+#endif
 
 using namespace gnfs;
+
+namespace {
+struct ProcessRss {
+  U current_rss = 0;
+  U peak_rss = 0;
+};
+
+ProcessRss process_rss_bytes() {
+  ProcessRss out;
+#ifdef _WIN32
+  using GetMemInfoFn = BOOL(WINAPI*)(HANDLE, PPROCESS_MEMORY_COUNTERS, DWORD);
+  static const auto fn = []() -> GetMemInfoFn {
+    HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
+    return k32 ? reinterpret_cast<GetMemInfoFn>(
+                     reinterpret_cast<void*>(GetProcAddress(k32, "K32GetProcessMemoryInfo")))
+               : nullptr;
+  }();
+  if (fn) {
+    PROCESS_MEMORY_COUNTERS pmc{};
+    pmc.cb = sizeof(pmc);
+    if (fn(GetCurrentProcess(), &pmc, pmc.cb)) {
+      out.current_rss = static_cast<U>(pmc.WorkingSetSize);
+      out.peak_rss = static_cast<U>(pmc.PeakWorkingSetSize);
+    }
+  }
+#else
+  std::ifstream st("/proc/self/status");
+  std::string line;
+  while (std::getline(st, line)) {
+    auto parse_kib = [&](const char* prefix, U& dst) {
+      const size_t n = std::char_traits<char>::length(prefix);
+      if (line.compare(0, n, prefix) == 0) {
+        std::istringstream iss(line.substr(n));
+        U kib = 0;
+        if (iss >> kib) dst = kib * 1024ULL;
+      }
+    };
+    parse_kib("VmRSS:", out.current_rss);
+    parse_kib("VmHWM:", out.peak_rss);
+  }
+#endif
+  return out;
+}
+}  // namespace
 
 int main(int argc, char** argv) {
   try {
@@ -126,6 +181,11 @@ int main(int argc, char** argv) {
               << " fb_hash0=" << std::hex << fb_hash(fb[0]) << " fb_hash1=" << fb_hash(fb[1])
               << std::dec << " cofactor rho_budget=" << o.rho << " ecm_curves=" << o.curves
               << " B1=" << o.ecm_b1 << "\n";
+    {
+      const auto rss = process_rss_bytes();
+      std::cerr << log_stamp() << "stage_rss stage=fb current_rss_bytes=" << rss.current_rss
+                << " peak_rss_bytes=" << rss.peak_rss << "\n";
+    }
 
     // 3. Relation Store: open shard writer and/or local checkpoint journal.
     const std::string fp = cfg.fingerprint(desc);
@@ -1224,6 +1284,11 @@ int main(int argc, char** argv) {
     }
 #endif
     std::cerr << log_stamp() << stage_telemetry.format_summary() << "\n";
+    {
+      const auto rss = process_rss_bytes();
+      std::cerr << log_stamp() << "stage_rss stage=collection current_rss_bytes=" << rss.current_rss
+                << " peak_rss_bytes=" << rss.peak_rss << "\n";
+    }
     if (sieve_only) {
       std::cerr << log_stamp() << "sieve-only: new relations=" << exported
                 << " duplicates_skipped=" << duplicates.load()

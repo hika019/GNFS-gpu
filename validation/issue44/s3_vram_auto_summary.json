@@ -1,0 +1,181 @@
+{
+  "workload": "RSA-129 S3-8K 1760 tiles (auto/bounded, warm, --sample-process-vram, n=3)",
+  "manifest": {
+    "timestamp": "2026-12-26T02:47:59+00:00",
+    "git_commit": "dfb1d56109a6961e53c75ca0cc839141c8da2243",
+    "git_dirty": true,
+    "os": "Windows-11-10.0.26300-SP0",
+    "python": "3.12.13",
+    "cpu": "Intel(R) Core(TM) i9-10900KF CPU @ 3.70GHz",
+    "cpu_threads": 20,
+    "ram_bytes": 34256621568,
+    "gpus": [
+      {
+        "name": "NVIDIA GeForce RTX 4090",
+        "driver_version": "617.42",
+        "memory.total": "23028 MiB",
+        "memory.used": "5050 MiB",
+        "utilization.gpu": "2 %",
+        "temperature.gpu": "47",
+        "clocks.current.sm": "2700 MHz",
+        "power.draw": "238.06 W",
+        "driver_model.current": "WDDM",
+        "driver": "617.42",
+        "memory_total": "23028 MiB"
+      }
+    ],
+    "argv": [
+      "<issue44_bench>\\gnfs_native.exe",
+      "114381625757888867669235779976146612010218296721242362562561842935706935245733897830597123563958705058989075147599290026879543541",
+      "--poly-file",
+      "C:\\Users\\hikar\\develop\\GNFS-gpu\\polys\\rsa129.poly",
+      "--fb-cache",
+      "C:\\Users\\hikar\\.gemini\\antigravity\\brain\\d7bc6c16-6ff5-48ca-aead-a03f8137d1be\\scratch\\power_audit\\fb129",
+      "--B",
+      "6000000",
+      "--lp",
+      "268435456",
+      "--k",
+      "2",
+      "--width",
+      "8192",
+      "--height",
+      "4096",
+      "--q-min",
+      "1000000",
+      "--q-max",
+      "1050000",
+      "--tiles",
+      "1760",
+      "--gpu-dispatch-profile",
+      "auto",
+      "--sieve-only",
+      "--relation-dir",
+      "{rels}"
+    ],
+    "label": "s3-8k-auto-vram",
+    "env": {},
+    "cache_state": "warm",
+    "kernel_timing": "off",
+    "sample_every": 1,
+    "sample_process_vram": true,
+    "executable_sha256": "becafe7aaaa58fb30c95f55c0bdb5137b3b28e9d921c48ee5be76bc4141ad26c",
+    "input_files": {
+      "C:\\Users\\hikar\\develop\\GNFS-gpu\\polys\\rsa129.poly": "8cb90c17e977238764dd2eae7b6752826fe650b2c9dad9c6342f88e171f5a128"
+    },
+    "warmup_wall_seconds": 6.322937599994475
+  },
+  "stats": {
+    "process_wall_seconds": {
+      "median": 6.111339900002349,
+      "min": 6.099485500002629,
+      "max": 6.36536330000672,
+      "n": 3
+    },
+    "peak_rss_bytes": {
+      "median": 173105152,
+      "min": 172990464,
+      "max": 173256704,
+      "n": 3
+    },
+    "process_vram_peak_bytes": {
+      "median": 809660416,
+      "min": 809660416,
+      "max": 809660416,
+      "n": 3
+    },
+    "fb_setup_seconds": {
+      "median": 0.0611938,
+      "min": 0.0611549,
+      "max": 0.0615041,
+      "n": 3
+    },
+    "stage_rss_fb_peak_bytes": {
+      "median": 19349504,
+      "min": 19345408,
+      "max": 19365888,
+      "n": 3
+    },
+    "wall_seconds": {
+      "median": 5.94436,
+      "min": 5.92973,
+      "max": 6.19274,
+      "n": 3
+    },
+    "verify_seconds": {
+      "median": 1.45959,
+      "min": 1.44551,
+      "max": 1.46662,
+      "n": 3
+    },
+    "commit_seconds": {
+      "median": 0.0494059,
+      "min": 0.0458497,
+      "max": 0.0495426,
+      "n": 3
+    },
+    "queue_wait_seconds": {
+      "median": 4.15093,
+      "min": 4.13529,
+      "max": 4.17279,
+      "n": 3
+    },
+    "gpu_memory_requested_peak": {
+      "median": 336234632,
+      "min": 315467352,
+      "max": 341460564,
+      "n": 3
+    },
+    "gpu_memory_reserved_peak": {
+      "median": 430456576,
+      "min": 430393600,
+      "max": 430784768,
+      "n": 3
+    },
+    "gpu_memory_live_bucket_peak": {
+      "median": 352923136,
+      "min": 329831168,
+      "max": 356581888,
+      "n": 3
+    },
+    "gpu_memory_h2d_bytes": {
+      "median": 41218280,
+      "min": 41218280,
+      "max": 41218280,
+      "n": 3
+    },
+    "gpu_memory_d2h_bytes": {
+      "median": 32777420,
+      "min": 32777420,
+      "max": 32777420,
+      "n": 3
+    },
+    "stage_rss_collection_peak_bytes": {
+      "median": 173105152,
+      "min": 172990464,
+      "max": 173256704,
+      "n": 3
+    },
+    "shard_bytes": {
+      "median": 29616263,
+      "min": 29616260,
+      "max": 29616275,
+      "n": 3
+    },
+    "unique_relations_per_second": {
+      "median": 43469.94461977404,
+      "min": 41726.440961513,
+      "max": 43577.19491443961,
+      "n": 3
+    }
+  },
+  "process_vram_method": "pdh_sampled",
+  "process_vram_is_lifetime_upper_bound": false,
+  "process_vram_samples": [
+    3,
+    3,
+    3
+  ],
+  "unique_relations": 258401,
+  "unique_sha256": "3c8bb8300f79a1c1a1dd0dedb53828c8ecee2a35fcf938beb68cd6d1e41649d8"
+}

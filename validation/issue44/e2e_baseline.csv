@@ -1,0 +1,76 @@
+section,metric,value,unit,overlap_free,notes
+top_level_wall,polyselect_seconds,143.0,seconds,True,
+top_level_share,polyselect_share,0.029002761359764206,fraction,True,
+top_level_wall,fb_seconds,0.062,seconds,True,
+top_level_share,fb_share,1.2574623806331335e-05,fraction,True,
+top_level_wall,collection_active_seconds,2119.29,seconds,True,
+top_level_share,collection_active_share,0.4298270078470957,fraction,True,
+top_level_wall,import_seconds,139.286,seconds,True,
+top_level_share,import_share,0.02824950083046236,fraction,True,
+top_level_wall,dedup_seconds,1535.2269999999999,seconds,True,
+top_level_share,dedup_share,0.3113693868116554,fraction,True,
+top_level_wall,filter_seconds,256.3840615000081,seconds,True,
+top_level_share,filter_share,0.051998921343579335,fraction,True,
+top_level_wall,la_seconds,573.0982969000033,seconds,True,
+top_level_share,la_share,0.11623379818656009,fraction,True,
+top_level_wall,sqrt_seconds,164.217639399998,seconds,True,
+top_level_share,sqrt_share,0.03330604899707661,fraction,True,
+top_level_wall,e2e_stage_sum_seconds,4930.564997800009,seconds,True,
+top_level_wall,total_active_wall_seconds,4930.564997800009,seconds,True,
+top_level_wall,unaccounted_seconds,0.0,seconds,True,
+overlapping_gpu_kernel,gpu_stage_setup_ms,118.61789820000001,ms,False,Concurrent stream GPU work; NOT added to E2E wall
+overlapping_gpu_kernel,gpu_stage_setup_work_share,0.03404546103919441,fraction,False,Share of GPU event sum; NOT E2E wall share
+overlapping_gpu_kernel,gpu_stage_sieve_ms,2067.1300175,ms,False,Concurrent stream GPU work; NOT added to E2E wall
+overlapping_gpu_kernel,gpu_stage_sieve_work_share,0.5933033339967366,fraction,False,Share of GPU event sum; NOT E2E wall share
+overlapping_gpu_kernel,gpu_stage_resieve_ms,647.4144060899999,ms,False,Concurrent stream GPU work; NOT added to E2E wall
+overlapping_gpu_kernel,gpu_stage_resieve_work_share,0.18581952869866547,fraction,False,Share of GPU event sum; NOT E2E wall share
+overlapping_gpu_kernel,gpu_stage_cofactor_ms,495.2202763,ms,False,Concurrent stream GPU work; NOT added to E2E wall
+overlapping_gpu_kernel,gpu_stage_cofactor_work_share,0.14213298732914068,fraction,False,Share of GPU event sum; NOT E2E wall share
+overlapping_gpu_kernel,gpu_stage_certificate_ms,143.91979962,ms,False,Concurrent stream GPU work; NOT added to E2E wall
+overlapping_gpu_kernel,gpu_stage_certificate_work_share,0.041307559863098094,fraction,False,Share of GPU event sum; NOT E2E wall share
+overlapping_async_host,verify_seconds,0.194788,seconds,False,Async host thread; overlaps with GPU
+overlapping_async_host,commit_seconds,0.0083014,seconds,False,Async host thread; overlaps with GPU
+overlapping_async_host,queue_wait_seconds,0.631406,seconds,False,Async host thread; overlaps with GPU
+overlapping_async_host,host_other_seconds,0.0003021,seconds,False,Async host thread; overlaps with GPU
+overlapping_async_host,async_writer_seconds,0.293063,seconds,False,Async host thread; overlaps with GPU
+overlapping_async_host,backend_seconds,4.79203,seconds,False,Async host thread; overlaps with GPU
+measurement_overhead,status,pass,status,True,
+measurement_overhead,max_observed_overhead_pct,2.6001735357115363,pct,True,
+measurement_overhead,nvrtc_cold_compile_seconds,95.0966,seconds,True,
+measurement_overhead,nvrtc_warm_compile_seconds,0.0,seconds,True,
+checkpoint_overhead,status,pass,status,True,
+checkpoint_overhead,checkpoint_overhead_pct,0.327,pct,True,
+checkpoint_overhead,checkpoint_write_seconds,0.0138768,seconds,True,
+checkpoint_overhead,checkpoint_bytes_written,45036212,bytes,True,
+checkpoint_overhead,resume_wall_delta_seconds,1.69399999999996,seconds,True,
+resources,vram_requested_peak_bytes,289540092,bytes,True,
+resources,vram_live_bucket_peak_bytes,303146496,bytes,True,
+resources,vram_reserved_peak_bytes,430798080,bytes,True,
+resources,process_vram_peak_bytes,809660416,bytes,True,method=pdh_sampled lifetime_upper_bound=False
+resources,h2d_bytes,16718632,bytes,True,
+resources,d2h_bytes,4094924,bytes,True,
+resources,overall_host_rss_peak_bytes,729042944,bytes,True,
+resources,peak_disk_bytes,13033899414,bytes,True,
+host_rss_by_stage,polyselect_rss_bytes,,bytes,True,
+host_rss_by_stage,fb_rss_bytes,19275776,bytes,True,
+host_rss_by_stage,collection_rss_bytes,178159616,bytes,True,
+host_rss_by_stage,import_rss_bytes,73531392,bytes,True,
+host_rss_by_stage,dedup_rss_bytes,679329792,bytes,True,
+host_rss_by_stage,filter_rss_bytes,729042944,bytes,True,
+host_rss_by_stage,la_rss_bytes,458887168,bytes,True,
+host_rss_by_stage,sqrt_rss_bytes,241950720,bytes,True,
+disk_by_stage,polyselect,,bytes,True,
+disk_by_stage,relation_dir_bytes,3700417,bytes,True,
+disk_by_stage,imports_dir_bytes,,bytes,True,
+disk_by_stage,imports_sqlite_bytes,57167872,bytes,True,
+disk_by_stage,msieve_dir_bytes,2764649756,bytes,True,
+disk_by_stage,work_dir_bytes,,bytes,True,
+disk_by_stage,peak_disk_bytes,13033899414,bytes,True,
+gates,issue_25_status,deferred,status,True,
+gates,issue_34_verdict,defer_cpu_sufficient,verdict,True,"la_e2e_share_below_20pct,msieve_correctness_verified,la_host_ram_within_budget"
+gates,issue_34_la_e2e_pct,11.623379818656009,pct,True,
+gates,issue_36_status,within_budget,status,True,
+gates,issue_37_gate_a_status,deferred,status,True,
+gates,issue_37_gate_b_status,not_triggered,status,True,
+budget_compliance,profile,M1_single_gpu_e2e_24gib,name,True,verified_on_hardware=True basis=measured_rtx4090_24gib_windows11_wddm
+budget_compliance,compliant,True,bool,True,

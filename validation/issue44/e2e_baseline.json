@@ -1,0 +1,249 @@
+{
+  "schema_version": 1,
+  "generated_utc": "2026-12-26T06:36:31+00:00",
+  "budget_profile": "M1_single_gpu_e2e_24gib",
+  "collection_metrics_source": "timing_study:warm-on",
+  "top_level_wall_partition": {
+    "stages_seconds": {
+      "polyselect": 143.0,
+      "fb": 0.062,
+      "collection_active": 2119.29,
+      "import": 139.286,
+      "dedup": 1535.2269999999999,
+      "filter": 256.3840615000081,
+      "la": 573.0982969000033,
+      "sqrt": 164.217639399998
+    },
+    "stage_shares": {
+      "polyselect": 0.029002761359764206,
+      "fb": 1.2574623806331335e-05,
+      "collection_active": 0.4298270078470957,
+      "import": 0.02824950083046236,
+      "dedup": 0.3113693868116554,
+      "filter": 0.051998921343579335,
+      "la": 0.11623379818656009,
+      "sqrt": 0.03330604899707661
+    },
+    "e2e_stage_sum_seconds": 4930.564997800009,
+    "total_active_wall_seconds": 4930.564997800009,
+    "unaccounted_seconds": 0.0,
+    "overlap_free": true
+  },
+  "overlapping_intra_collection": {
+    "overlaps_with_wall": true,
+    "added_to_e2e_wall": false,
+    "note": "Concurrent CUDA stream kernel times and async host thread times overlap with collection_active and are strictly excluded from e2e_stage_sum_seconds.",
+    "gpu_estimated_sum_ms": 3484.10315441,
+    "gpu_kernel_stage_ms": {
+      "setup": 118.61789820000001,
+      "sieve": 2067.1300175,
+      "resieve": 647.4144060899999,
+      "cofactor": 495.2202763,
+      "certificate": 143.91979962
+    },
+    "gpu_kernel_work_shares": {
+      "setup": 0.03404546103919441,
+      "sieve": 0.5933033339967366,
+      "resieve": 0.18581952869866547,
+      "cofactor": 0.14213298732914068,
+      "certificate": 0.041307559863098094
+    },
+    "async_host_threads": {
+      "verify_seconds": 0.194788,
+      "commit_seconds": 0.0083014,
+      "queue_wait_seconds": 0.631406,
+      "host_other_seconds": 0.0003021,
+      "async_writer_seconds": 0.293063,
+      "backend_seconds": 4.79203
+    }
+  },
+  "measurement_overhead": {
+    "threshold_pct": 5.0,
+    "status": "pass",
+    "cold": {
+      "process_wall_fraction": 0.00952118272950564,
+      "process_wall_pct": 0.952118272950564,
+      "wall_fraction": 0.009652549877585015,
+      "wall_pct": 0.9652549877585015
+    },
+    "warm": {
+      "process_wall_fraction": 0.026001735357115363,
+      "process_wall_pct": 2.6001735357115363,
+      "wall_fraction": 0.018727860409778252,
+      "wall_pct": 1.8727860409778252
+    },
+    "nvrtc_cold_compile_seconds": 95.0966,
+    "nvrtc_warm_compile_seconds": 0.0,
+    "identical_relations_and_certificates": true,
+    "complete_timing_samples": true,
+    "max_observed_overhead_pct": 2.6001735357115363
+  },
+  "checkpoint_overhead": {
+    "threshold_pct": 2.0,
+    "max_lost_work_units_budget": 1,
+    "uninterrupted_wall_seconds": 518.306,
+    "interrupted_resumed_wall_seconds": 520.0,
+    "resume_wall_delta_seconds": 1.69399999999996,
+    "checkpoint_write_seconds": 0.0138768,
+    "checkpoint_bytes_written": 45036212,
+    "checkpoint_overhead_pct": 0.327,
+    "lost_work_units": 0,
+    "peak_disk_bytes": null,
+    "status": "pass"
+  },
+  "resources": {
+    "vram_requested_peak_bytes": 289540092,
+    "vram_live_bucket_peak_bytes": 303146496,
+    "vram_reserved_peak_bytes": 430798080,
+    "process_vram_peak_bytes": 809660416,
+    "process_vram_samples": 3,
+    "process_vram_method": "pdh_sampled",
+    "process_vram_is_lifetime_upper_bound": false,
+    "h2d_bytes": 16718632,
+    "d2h_bytes": 4094924,
+    "host_rss_bytes": {
+      "polyselect": null,
+      "fb": 19275776,
+      "collection": 178159616,
+      "import": 73531392,
+      "dedup": 679329792,
+      "filter": 729042944,
+      "la": 458887168,
+      "sqrt": 241950720
+    },
+    "overall_host_rss_peak_bytes": 729042944,
+    "disk_bytes": {
+      "polyselect": null,
+      "relation_dir_bytes": 3700417,
+      "imports_dir_bytes": null,
+      "imports_sqlite_bytes": 57167872,
+      "msieve_dir_bytes": 2764649756,
+      "work_dir_bytes": null,
+      "peak_disk_bytes": 13033899414
+    },
+    "peak_disk_bytes": 13033899414,
+    "queue_wait_seconds": 0.631406,
+    "staged_dataflow_queues": {
+      "mode": "tile",
+      "gpu_q_p95_ms": 0.05,
+      "verify_q_p95_ms": 0.0,
+      "store_q_p95_ms": 0.0,
+      "blocked_pushes": 0
+    },
+    "checkpoint_overhead_pct": 0.327
+  },
+  "gates": {
+    "issue_25": {
+      "status": "deferred",
+      "threshold_pct": 10.0,
+      "observed_gpu_idle_pct": 1.13,
+      "reason": "Observed GPU idle share 1.13% < 10.0% threshold."
+    },
+    "issue_34": {
+      "verdict": "defer_cpu_sufficient",
+      "threshold_pct": 20.0,
+      "la_e2e_share": 0.11623379818656009,
+      "la_e2e_pct": 11.623379818656009,
+      "syndrome_zero": true,
+      "product_verified": true,
+      "msieve_correctness_ok": true,
+      "la_host_rss_bytes": 458887168,
+      "host_ram_budget_bytes": 25769803776,
+      "la_ram_headroom_bytes": 25310916608,
+      "wddm_spmv_chunking": {
+        "spmv_chunking_required_under_wddm": true,
+        "wddm_dispatch_p99_budget_ms": 250.0,
+        "wddm_dispatch_max_budget_ms": 1000.0,
+        "observed_p99_upper_ms": 2.15433598,
+        "observed_max_ms": 2.15433598,
+        "observed_dispatch_within_budget": true,
+        "note": "Any future GPU GF(2) SpMV kernel must chunk row-blocks so every dispatch stays within WDDM #46 bounds (p99 <= 250 ms, max <= 1000 ms)."
+      },
+      "reasons": [
+        "la_e2e_share_below_20pct",
+        "msieve_correctness_verified",
+        "la_host_ram_within_budget"
+      ]
+    },
+    "issue_36": {
+      "status": "within_budget",
+      "vram_reserved_peak_bytes": 430798080,
+      "process_vram_peak_bytes": 809660416,
+      "vram_budget_bytes": 21474836480,
+      "utilization_pct": 2.0060598850250244
+    },
+    "issue_37": {
+      "gate_a_collection": {
+        "status": "deferred",
+        "threshold_pct": 70.0,
+        "collection_e2e_share": 0.4298270078470957,
+        "collection_e2e_pct": 42.98270078470957,
+        "collection_plus_fb_share": 0.42983958247090204
+      },
+      "gate_b_la_capacity": {
+        "status": "not_triggered",
+        "multi_gpu_allowed": false
+      }
+    }
+  },
+  "budget_compliance": {
+    "profile": "M1_single_gpu_e2e_24gib",
+    "verified_on_hardware": true,
+    "basis": "measured_rtx4090_24gib_windows11_wddm",
+    "partial_benchmark_only": false,
+    "compliant": true,
+    "all_checked_passed": true,
+    "measured_count": 8,
+    "failed_checks": [],
+    "checks": {
+      "vram_reserved_bytes": {
+        "status": "pass",
+        "observed": 430798080,
+        "limit": 21474836480,
+        "unit": "bytes"
+      },
+      "host_ram_peak_bytes": {
+        "status": "pass",
+        "observed": 729042944,
+        "limit": 25769803776,
+        "unit": "bytes"
+      },
+      "disk_peak_bytes": {
+        "status": "pass",
+        "observed": 13033899414,
+        "limit": 68719476736,
+        "unit": "bytes"
+      },
+      "measurement_overhead_pct": {
+        "status": "pass",
+        "observed": 2.6001735357115363,
+        "limit": 5.0,
+        "unit": "pct"
+      },
+      "checkpoint_overhead_pct": {
+        "status": "pass",
+        "observed": 0.327,
+        "limit": 2.0,
+        "unit": "pct"
+      },
+      "lost_work_units": {
+        "status": "pass",
+        "observed": 0,
+        "limit": 1,
+        "unit": "units"
+      },
+      "wddm_dispatch_p99_ms": {
+        "status": "pass",
+        "observed": 2.15433598,
+        "limit": 250.0,
+        "unit": "ms"
+      },
+      "wddm_dispatch_max_ms": {
+        "status": "pass",
+        "observed": 2.15433598,
+        "limit": 1000.0,
+        "unit": "ms"
+      }
+    }
+  }
+}

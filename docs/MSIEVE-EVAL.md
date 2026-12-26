@@ -189,3 +189,28 @@ bazel run //:postprocess_compare -- --relation-dir C:/absolute/path/rels --poly-
 比較はexit 0を全工程成功、exit 2を関係式不足とする。その他の例外でも
 `comparison.json`に`complete=false`とエラーを保存する。大量のrelationやDBはGitへ追加せず、
 metadataとfilterログだけを`validation/arch-through3/`へ保存した。CADOのRSSと取り込み工程のRSS内訳は未測定。
+
+
+## 10. c130 フル完走比較・同一行列 3 方式検証・実大規模 LA 中断再開（2026-12-26 JST）
+
+9 章の c130 同一入力・同一多項式（`validation/arch-through3/c130.poly`）について、最新ネイティブ収集器（PR #95 反映済み）で `q <= 6,000,000` まで追加収集（+203,499 タイル / +15,000,433 raw、11m10s・22,389 rels/s、ピーク VRAM 433.7 MB、ピーク RSS 178.2 MB）を行い、累計 **38,728,355 raw / 20,198,567 unique** 関係式で Msieve・CADO・Cognition の全工程比較を完走した。
+
+### 結果サマリー（証跡: `validation/arch-through3/c130-comparison-full.json`, `c130-la-resume.json`）
+
+1. **Msieve（Docker 不要ネイティブ、16 スレッド）**:
+   - Filter `-nc1`: **256.4 s** / Peak RSS **729.0 MB**（`msieve_duplicates = 0`、128-bit 座標キー修正後）→ 行列 `940,687 × 940,914`（nnz `87,746,191`, fill-in 比 0.817）。
+   - LA `-nc2`: **573.1 s** / Peak RSS **458.9 MB** → 独立 `Av = 0` 検証 PASS（`rank = 30`）。
+   - Sqrt `-nc3`: **164.2 s** / Peak RSS **242.0 MB** → `72534732491737853830050416469636886347858876021791201305812952577 × 78214124846612144770724876070570519548401039939509385248782516743 == N`。
+2. **CADO-NFS（Docker CPU 16 スレッド、同一 20,198,567 unique）**:
+   - Filter（makefb〜replay）198.1 s → 行列 `868,928 × 868,736`（sparse nnz `96.93M` + dense `10.91M`）、BWC 1,380.5 s、chars+sqrt 64.9 s、全体 **1,702.9 s** / Peak RSS **1,931.7 MB**、同一素因数で `prod == N`。
+3. **同一縮約行列（`940,735 × 940,914`, nnz `107.36M`）3 方式比較**:
+   - Msieve LA (`n=3`): 中央値 **518.3 s** `[517.8, 522.6]` / Peak RSS **432.6 MB**（`syndrome_zero = true, rank = 30`）
+   - CADO BWC (`n=3`): 中央値 **1,237.0 s** `[1,236.6, 1,241.3]` / Peak RSS **1,422.8 MB**（`syndrome_zero = true, rank = 64`、Msieve sqrt 492.4 s で `prod == N`）
+   - Cognition GPU BWC (`n=1`, RTX 4090): **151.2 s** / Peak RSS **1,373.4 MB**（`syndrome_zero = true, rank = 64`、Msieve sqrt 328.3 s で `prod == N`）
+4. **実大規模 LA 中断→`-ncr` 再開**:
+   - c130 行列を `iter = 3,164 (dim = 200,059)`（113.0 s）で中断し `job.dat.chk`（35.9 MiB）を生成、バイナリフレーミング＋マニフェスト検証後に `-ncr` で再開。ロスト反復 **0**、再開後 407.0 s（合計 **520.0 s**, オーバヘッド **+0.33%**）、独立 `Av = 0` および `-nc3` で `prod == N` を確認。
+5. **大座標・`lpb > 32`・非モニック平方根の自動回帰固定**:
+   - `//:msieve_coordinate_filter` で 37/27-bit 衝突ペア・`b >= 2^32`・`b >= 2^63`・`lpb 34..44` 素因子を実 Msieve `-nc1` で検証。
+   - `//:la_backend_unit` で同一実 GNFS 行列の `NativeGaussOracle` vs `MsieveLanczosBackend`、非モニック（`c3=3, Y1=2`）での `X^2 ≡ Y^2 (mod N)` 独立検証、および実 `-nc2` 中断→`-ncr` 再開を CPU CI へ組み込み済み。
+
+上記により #42・#32・#33・#35・#29 の受入条件を満たしたため、`docs/adr/0002-msieve-postprocessing.md` を正式採用として確定した（#43 ライセンスは引き続き保留）。
