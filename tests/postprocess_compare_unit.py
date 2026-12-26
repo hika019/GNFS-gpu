@@ -5,7 +5,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tools.postprocess_compare import cado_metrics, columns, export_matrix, verify_dependencies
+from tools import la_backend
+from tools.postprocess_compare import (
+    _summarize_la_runs,
+    cado_metrics,
+    columns,
+    export_matrix,
+    verify_dependencies,
+)
 
 
 class MatrixTest(unittest.TestCase):
@@ -84,6 +91,53 @@ class MatrixTest(unittest.TestCase):
                                                replay=dict(wall_seconds=0.3)))
         self.assertEqual({k:v for k,v in result['matrix'].items() if k != 'sha256'},
                          dict(rows=3, cols=2, nnz=4))
+
+    def test_cado_metrics_parses_dense_matrix_sidecars(self):
+        (self.root / 'finish.log').write_text('Total real time for replay: 0.3\n', encoding='utf-8')
+        work = self.root / 'cado'
+        work.mkdir()
+        (work / 'gnfs.sparse.bin').write_bytes(b'sparse')
+        (work / 'gnfs.sparse.rw.bin').write_bytes(struct.pack('<3I', 2, 1, 1))
+        (work / 'gnfs.sparse.cw.bin').write_bytes(struct.pack('<2I', 2, 2))
+        (work / 'gnfs.dense.bin').write_bytes(b'dense-payload')
+        (work / 'gnfs.dense.rw.bin').write_bytes(struct.pack('<3I', 1, 2, 0))
+        (work / 'gnfs.dense.cw.bin').write_bytes(struct.pack('<2I', 1, 2))
+        result = cado_metrics(self.root)
+        mat = result['matrix']
+        self.assertEqual(mat['nnz'], 4)
+        self.assertEqual(mat['total_nnz'], 7)
+        self.assertEqual(mat['dense']['rows'], 3)
+        self.assertEqual(mat['dense']['cols'], 2)
+        self.assertEqual(mat['dense']['nnz'], 3)
+        self.assertEqual(mat['dense']['bytes'], len(b'dense-payload'))
+
+    def test_native_gauss_oracle_and_gf2m_roundtrip(self):
+        rng = random.Random(123)
+        rows, dense, cols = 40, 12, 55
+        reference = [sorted(rng.sample(range(rows), rng.randrange(1, 12))) for _ in range(cols)]
+        mat = self.write_matrix(rows, dense, reference)
+        dep = self.root / 'oracle.dep'
+        res = la_backend.NativeGaussOracle(max_cols=256).solve(mat, dep)
+        self.assertTrue(res.syndrome_zero)
+        self.assertGreaterEqual(res.rank, cols - rows)
+        self.assertGreater(res.nonzero_vectors, 0)
+        self.assertEqual(res.rows, rows)
+        self.assertEqual(res.cols, cols)
+
+        gf2m = self.root / 'mat.gf2m'
+        exp = la_backend.export_gnfs_gf2m(mat, gf2m)
+        loaded = la_backend.read_gnfs_gf2m(gf2m)
+        self.assertEqual((loaded['rows'], loaded['cols'], loaded['nnz']), (rows, cols, exp['nnz']))
+
+    def test_summarize_la_runs_median_min_max(self):
+        runs = [
+            {'wall_seconds': 2.0, 'peak_rss_bytes': 1000},
+            {'wall_seconds': 5.0, 'peak_rss_bytes': 3000},
+            {'wall_seconds': 3.0, 'peak_rss_bytes': 2000},
+        ]
+        summary = _summarize_la_runs(runs)
+        self.assertEqual(summary['wall_seconds'], {'median': 3.0, 'min': 2.0, 'max': 5.0, 'n': 3})
+        self.assertEqual(summary['peak_rss_bytes'], {'median': 2000, 'min': 1000, 'max': 3000, 'n': 3})
 
 
 if __name__ == '__main__':

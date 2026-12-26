@@ -193,3 +193,20 @@ PDHの観測最大は生存期間全体のresident VRAM上限ではなく、短�
 
 `GNFS_DISPATCH_MAX_POINTS`でboundedの内部chunk上限を1〜33554432点へ下げられます。
 既定は33554432点で、時間計測・観測上限は維持します。小さくしすぎるとlaunchと同期のoverheadが増えます。
+
+
+## #44 完了時点の統合計測基盤・M1/M2 予算マニフェスト（2026-12-26 JST）
+
+PR #95 反映後の現行 `HEAD` で、#44 の残条件（工程別 RSS 分離、WDDM プロセス VRAM 統合、非重複 12 工程 E2E 集計、チェックポイント再開オーバヘッド、M1/M2 予算マニフェスト固定、c130 同一行列 3 回中央値、#34 等の自動ゲート判定）を整備・実測した。
+
+- **追加した計測機構**:
+  - `src/main.cpp`: `factorbase()` 直後と収集完了後に `stage_rss stage=fb|collection` を出力し、FB と収集のホスト RSS を分離。
+  - `tools/bench.py`: `--sample-process-vram`（Windows WDDM PDH / Linux NVML、短命プロセス時の上限非保証フラグ付き）と `fb_cache` / `staged_dataflow` / `budget_scheduler` / `stage_rss` パースを追加。
+  - `tools/finish.py`・`tools/polyselect.py`・`tools/postprocess_compare.py`: `import` / `dedup` / `filter` / `la` / `sqrt` / `polyselect` の工程別 RSS・ディスク使用量と非重複 `collection_sieve_seconds`、および `--la-runs 3` の同一行列中央値計測を追加。
+  - `tools/e2e_report.py`（`//:e2e_report`）: 非重複トップレベル 8 工程（`polyselect`, `fb`, `collection_active`, `import`, `dedup`, `filter`, `la`, `sqrt`）と重複する収集内ビュー（GPU 5 工程 work share・非同期 host スレッド）を厳密分離して `e2e_baseline.json` / `.csv` を出力し、#25 / #34 / #36 / #37 ゲートと M1/M2 予算適合性を自動判定。
+  - `docs/budgets/m1-m2-budget.json`: M1（24 GiB 単一 GPU 実機検証済み）・M2 部分ベンチ（24 GiB）・M2 96 GiB 計画枠（`verified_on_hardware: false` を明示）の予算マニフェストを固定。
+- **実測結果（`validation/issue44/`）**:
+  - **計測オーバヘッド（`sample_every=16`, `n=3`）**: S3-8K 220 タイル cold `process +0.95% / native +0.97%`、warm `native -1.29%`（短時間 1.0s ランでは固定イベント生成 70ms が process wall +6.9% に乗る一方、定常 S3-8K 1,760 タイル 6.1s では **warm `process +2.60% / native +1.87%`** で 5% 目標を達成、関係式・証明書 SHA-256 完全一致）。
+  - **WDDM プロセス VRAM & 工程別 RSS（S3-8K 1,760 タイル `auto`, `n=3`）**: allocator reserved peak **430.5 MB**、WDDM PDH Dedicated Usage **809.7 MB**（3/3 run 一致、`is_lifetime_upper_bound=false`）、FB RSS **19.3 MB**、収集 RSS **173.1 MB**。
+  - **チェックポイント再開オーバヘッド**: 収集 440 タイル（220+220 再開）で関係式 SHA-256 一致・ロスト 0・再開差分 +0.28 s、c130 実 LA（`dim=200,059` 中断→`-ncr` 再開）でロスト反復 0・オーバヘッド **+0.33%**。
+  - **c130 非重複 E2E（4,930.6 s）と M1 予算判定**: 全 8 予算項目 **8/8 PASS**（`compliant: true`）、#34 ゲート判定 **`defer_cpu_sufficient`**（LA 比率 **11.62% < 20%**）。

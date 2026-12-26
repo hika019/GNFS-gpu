@@ -1,0 +1,116 @@
+{
+  "schema_version": 1,
+  "document_purpose": "Versioned M1/M2 resource budgets, WDDM dispatch bounds, measurement/checkpoint overhead ceilings, and empirical decision gates for GNFS-gpu (Issues #44, #34, #36, #37, #38, #46).",
+  "stage_accounting_contract": {
+    "top_level_non_overlapping_stages": [
+      "polyselect",
+      "fb",
+      "collection_active",
+      "import",
+      "dedup",
+      "filter",
+      "la",
+      "sqrt"
+    ],
+    "overlapping_gpu_kernel_stages": [
+      "setup",
+      "sieve",
+      "resieve",
+      "cofactor",
+      "certificate"
+    ],
+    "overlapping_host_async_metrics": [
+      "verify_seconds",
+      "commit_seconds",
+      "queue_wait_seconds",
+      "host_other_seconds"
+    ],
+    "total_logical_stages": 12,
+    "overlap_rule": "Top-level sequential stages partition active E2E wall time without overlap. GPU kernel work shares and async host thread timings overlap across streams/threads and must NEVER be summed into E2E wall time.",
+    "wddm_process_vram_caveat": "On Windows WDDM, PDH Dedicated Usage is sampled periodically and is NOT an exact lifetime resident VRAM upper bound; short-lived processes may record 0 samples."
+  },
+  "stage_share_gates": {
+    "issue_25_gpu_idle_pct": 10.0,
+    "issue_34_la_e2e_pct": 20.0,
+    "issue_37_collection_e2e_pct": 70.0
+  },
+  "profiles": {
+    "M1_single_gpu_e2e_24gib": {
+      "description": "M1 single-GPU Docker-free E2E budget on RTX 4090 (24 GiB VRAM) / 32 GiB host RAM / Windows 11 WDDM.",
+      "verified_on_hardware": true,
+      "basis": "measured_rtx4090_24gib_windows11_wddm",
+      "partial_benchmark_only": false,
+      "target_hardware": {
+        "gpu": "NVIDIA GeForce RTX 4090 (24 GiB VRAM)",
+        "host_ram_bytes": 34359738368,
+        "os": "Windows 11 WDDM / Linux x86_64"
+      },
+      "vram_reserved_budget_bytes": 21474836480,
+      "host_ram_budget_bytes": 25769803776,
+      "disk_budget_bytes": 68719476736,
+      "wddm_dispatch_p99_ms": 250.0,
+      "wddm_dispatch_max_ms": 1000.0,
+      "measurement_overhead_max_pct": 5.0,
+      "checkpoint_overhead_max_pct": 2.0,
+      "max_lost_work_units": 1,
+      "reproducible_commands": {
+        "timing_study": "bazel run //:timing_study -- --out out/m1-study --runs 3 --sample-every 16 -- <gnfs_native> <N> --poly-file <poly> --relation-dir '{rels}'",
+        "bench_with_vram": "bazel run //:bench -- --out out/m1-bench --runs 3 --cache-state warm --kernel-timing on --sample-every 16 --sample-process-vram -- <gnfs_native> <N> --poly-file <poly> --relation-dir '{rels}'",
+        "e2e_finish": "bazel run //:gnfs -- <N> --poly-file <poly> --relation-dir out/m1-rels --work-dir out/m1-rels.work",
+        "e2e_report": "bazel run //:e2e_report -- --budget docs/budgets/m1-m2-budget.json --profile M1_single_gpu_e2e_24gib --timing-study out/m1-study/study.json --filtering out/m1-rels.work/filtering.json --out-json out/m1-report/e2e_baseline.json --out-csv out/m1-report/e2e_baseline.csv"
+      }
+    },
+    "M2_large_scale_24gib_partial": {
+      "description": "M2 large-scale partial benchmark envelope on a single 24 GiB GPU (distinguished from full factorization completion).",
+      "verified_on_hardware": true,
+      "basis": "partial_benchmark_rtx4090_24gib",
+      "partial_benchmark_only": true,
+      "target_hardware": {
+        "gpu": "NVIDIA GeForce RTX 4090 (24 GiB VRAM)",
+        "host_ram_bytes": 34359738368,
+        "os": "Windows 11 WDDM / Linux x86_64"
+      },
+      "vram_reserved_budget_bytes": 22548578304,
+      "host_ram_budget_bytes": 27917287424,
+      "disk_budget_bytes": 274877906944,
+      "wddm_dispatch_p99_ms": 250.0,
+      "wddm_dispatch_max_ms": 1000.0,
+      "measurement_overhead_max_pct": 5.0,
+      "checkpoint_overhead_max_pct": 2.0,
+      "max_lost_work_units": 1,
+      "reproducible_commands": {
+        "bench_partial": "bazel run //:bench -- --out out/m2-partial-bench --runs 3 --cache-state warm --kernel-timing on --sample-every 16 --sample-process-vram -- <gnfs_native> <N> --poly-file <poly> --gpu-memory-mib 21504 --relation-dir '{rels}'",
+        "e2e_report": "bazel run //:e2e_report -- --budget docs/budgets/m1-m2-budget.json --profile M2_large_scale_24gib_partial --bench out/m2-partial-bench/bench.json --out-json out/m2-partial/e2e_baseline.json --out-csv out/m2-partial/e2e_baseline.csv"
+      }
+    },
+    "M2_large_scale_96gib_envelope": {
+      "description": "M2 large-scale 96 GiB VRAM planning envelope derived from ADR-0006 bandwidth/memory models; NOT verified on 96 GiB hardware.",
+      "verified_on_hardware": false,
+      "basis": "model_extrapolation_adr_0006",
+      "partial_benchmark_only": false,
+      "target_hardware": {
+        "gpu": "96 GiB single-GPU planning envelope (unverified model target)",
+        "host_ram_bytes": 68719476736,
+        "os": "Linux x86_64 / Windows WDDM"
+      },
+      "vram_reserved_budget_bytes": 94489280512,
+      "host_ram_budget_bytes": 68719476736,
+      "disk_budget_bytes": 1099511627776,
+      "wddm_dispatch_p99_ms": 250.0,
+      "wddm_dispatch_max_ms": 1000.0,
+      "measurement_overhead_max_pct": 5.0,
+      "checkpoint_overhead_max_pct": 2.0,
+      "max_lost_work_units": 1,
+      "reproducible_commands": {
+        "bounded_matrix_model_test": "bazel test //:bounded_matrix_unit",
+        "e2e_report": "bazel run //:e2e_report -- --budget docs/budgets/m1-m2-budget.json --profile M2_large_scale_96gib_envelope --bench <bench.json> --filtering <filtering.json> --out-json out/m2-96g/e2e_baseline.json --out-csv out/m2-96g/e2e_baseline.csv"
+      }
+    }
+  },
+  "reproducible_command_templates": {
+    "timing_study": "bazel run //:timing_study -- --out <out_dir> --runs 3 --sample-every 16 -- <gnfs_native> <N> --poly-file <poly> --relation-dir '{rels}'",
+    "bench_with_vram": "bazel run //:bench -- --out <out_dir> --runs 3 --cache-state warm --kernel-timing on --sample-every 16 --sample-process-vram -- <gnfs_native> <N> --poly-file <poly> --relation-dir '{rels}'",
+    "postprocess_compare": "bazel run //:postprocess_compare -- --relation-dir <rels> --poly-file <poly> --output-dir <out_dir> --msieve-binary <msieve> --threads <t>",
+    "e2e_report": "bazel run //:e2e_report -- --budget docs/budgets/m1-m2-budget.json --profile <profile> --polyselect <selection.json> --timing-study <study.json> --filtering <filtering.json> --comparison <comparison.json> --checkpoint-overhead <ckpt.json> --out-json <e2e_baseline.json> --out-csv <e2e_baseline.csv>"
+  }
+}

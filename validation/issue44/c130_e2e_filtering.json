@@ -1,0 +1,68 @@
+{
+  "fb_setup_seconds": 0.062,
+  "collection_seconds": 2119.35,
+  "collection_sieve_seconds": 2119.29,
+  "shard_scan_seconds": 2.172,
+  "import_seconds": 137.114,
+  "dedup_seconds": 1535.2269999999999,
+  "phase_timings": {
+    "fb_setup_seconds": 0.062,
+    "collection_sieve_seconds": 2119.29,
+    "shard_scan_seconds": 2.172,
+    "import_seconds": 137.114,
+    "dedup_seconds": 1535.2269999999999
+  },
+  "phases": {
+    "filter": [
+      {
+        "exit_code": 0,
+        "seconds": 256.3840615000081,
+        "peak_rss_bytes": 729042944,
+        "flag": "-nc1",
+        "log": "<c130_eval>\\run\\msieve\\0001-filter.log"
+      }
+    ],
+    "la": [
+      {
+        "exit_code": 0,
+        "seconds": 573.0982969000033,
+        "peak_rss_bytes": 458887168,
+        "flag": "-nc2",
+        "log": "<c130_eval>\\run\\msieve\\0002-la.log"
+      }
+    ],
+    "sqrt": [
+      {
+        "exit_code": 0,
+        "seconds": 164.217639399998,
+        "peak_rss_bytes": 241950720,
+        "flag": "-nc3",
+        "log": "<c130_eval>\\run\\msieve\\0003-sqrt.log"
+      }
+    ]
+  },
+  "la_verification": {
+    "nonzero_vectors": 30,
+    "rank": 30,
+    "syndrome_zero": true,
+    "sha256": "cf0d23d7d68c1ed524606552ed0fca0c5441aebc0521e033e12ef3ad7bcbcd95"
+  },
+  "product_verified": true,
+  "stage_rss_bytes": {
+    "fb": 19361792,
+    "collection": 178159616,
+    "import": {
+      "peak_bytes": 73531392
+    },
+    "dedup": 679329792,
+    "filter": 729042944,
+    "la": 458887168,
+    "sqrt": 241950720
+  },
+  "stage_disk_bytes": {
+    "canonical_dat_bytes": 2387654006,
+    "imports_sqlite_bytes": 57167872,
+    "msieve_dir_bytes": 2764649756,
+    "peak_disk_bytes": 13033899414
+  }
+}

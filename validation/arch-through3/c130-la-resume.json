@@ -1,0 +1,32 @@
+{
+  "n": "5673240622824398920158407627532058554155495110359339129716003498017253788027031141492734976438144479212482275364929482713767496711",
+  "digits": 130,
+  "threads": 16,
+  "matrix_rows": 940735,
+  "matrix_cols": 940914,
+  "matrix_sha256": "7a8380479824bf0c3c0f3c31f885037646259a165064d2aed7f5bc1f1a3be179",
+  "interrupt_at_iterations": 3164,
+  "interrupt_at_dim": 200059,
+  "total_iterations": 14880,
+  "lost_iterations": 0,
+  "checkpoint_bytes": 37640420,
+  "checkpoint_framing_valid": true,
+  "checkpoint_manifest_valid": true,
+  "phase1_blanczos_seconds": 113.0,
+  "phase2_resume_blanczos_seconds": 407.0,
+  "total_resumed_blanczos_seconds": 520.0,
+  "uninterrupted_la_median_seconds": 518.306,
+  "resume_overhead_pct": 0.327,
+  "phase3_sqrt_seconds": 163.0,
+  "la_verification": {
+    "nonzero_vectors": 30,
+    "rank": 30,
+    "syndrome_zero": true,
+    "sha256": "302ad7904580bbfa0181eec034c39ca012a41b40b8ea2015bdef627ea827b12d"
+  },
+  "product_verified": true,
+  "factors": [
+    "72534732491737853830050416469636886347858876021791201305812952577",
+    "78214124846612144770724876070570519548401039939509385248782516743"
+  ]
+}

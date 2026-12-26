@@ -17,6 +17,14 @@ import time
 from .feedback import parse_msieve_filter_log
 from .finish import _replace_file, atomic_json, log_message
 from .bench import peak_rss
+try:
+    from . import checkpoint as _checkpoint
+except ImportError:
+    _checkpoint = None
+try:
+    from . import la_backend as _la_backend
+except ImportError:
+    _la_backend = None
 
 
 MAX_LINE_BYTES = 8191
@@ -45,6 +53,8 @@ def write_polynomial(path, job):
         raise ValueError('Msieve supports N of at most 1024 bits')
     if not 3 <= job['degree'] <= 8 or len(job['coefficients']) != job['degree'] + 1:
         raise ValueError('Msieve supports polynomial degree 3..8')
+    if job['coefficients'][-1] <= 0:
+        raise ValueError('Msieve requires positive leading algebraic coefficient')
     text = f'N {job["n"]}\nR0 {job["y0"]}\nR1 {job["y1"]}\n'
     text += ''.join(f'A{i} {c}\n' for i, c in enumerate(job['coefficients']))
     if path.exists():
@@ -497,6 +507,12 @@ def parse_output(text):
         result['matrix_rows'] = result['matrix']['rows']
         result['matrix_cols'] = result['matrix']['cols']
         result['matrix_nnz'] = result['matrix']['nnz']
+        initial_nnz = result['matrices'][0]['nnz']
+        reduced_nnz = result['matrices'][-1]['nnz']
+        result['initial_matrix_nnz'] = initial_nnz
+        result['reduced_matrix_nnz'] = reduced_nnz
+        if initial_nnz > 0:
+            result['fill_in_ratio'] = reduced_nnz / initial_nnz
     factors = [int(m[1]) for m in re.finditer(r'^p(?:rp)?\d+(?: factor)?:\s*(\d+)\s*$', text, re.M)]
     return factors, result
 
@@ -519,14 +535,122 @@ def file_hash(path):
         return hashlib.file_digest(source, 'sha256').hexdigest()
 
 
-def valid_checkpoint(directory):
-    """Check the pinned VBITS=64 checkpoint framing and matrix dimensions.
+def _file_size(path):
+    try:
+        return int(path.stat().st_size) if path.is_file() else 0
+    except OSError:
+        return 0
 
-    Provenance comes from the phase state: artifacts are removed before every
-    fresh filter, and that state is bound to the executable and exact input.
-    Msieve itself verifies the recovered vectors before continuing Lanczos.
+
+def _dir_size(root):
+    if not root.exists():
+        return 0
+    total = 0
+    for dirpath, _, filenames in os.walk(root):
+        for fn in filenames:
+            try:
+                total += (Path(dirpath) / fn).stat().st_size
+            except OSError:
+                pass
+    return total
+
+
+def _measure_disk_bytes(work, directory):
+    sqlite_bytes = (
+        _file_size(work / 'msieve.sqlite3') +
+        _file_size(work / 'msieve.sqlite3-wal') +
+        _file_size(work / 'msieve.sqlite3-shm')
+    )
+    return {
+        'msieve_sqlite_bytes': sqlite_bytes,
+        'job_dat_bytes': _file_size(directory / 'job.dat'),
+        'matrix_bytes': _file_size(directory / 'job.dat.mat'),
+        'checkpoint_bytes': _file_size(directory / 'job.dat.chk'),
+        'workdir_bytes': _dir_size(work),
+    }
+
+
+def _current_peak_rss():
+    value = peak_rss()
+    if value is not None:
+        return value
+    if _la_backend is not None:
+        return _la_backend.current_peak_rss_bytes()
+    return None
+
+
+def _env_positive_int(name):
+    raw = os.environ.get(name)
+    if not raw:
+        return None
+    try:
+        val = int(raw)
+        return val if val > 0 else None
+    except ValueError:
+        return None
+
+
+def _publish_la_checkpoint_manifest(directory, state):
+    mat_path = directory / 'job.dat.mat'
+    chk_path = directory / 'job.dat.chk'
+    if not mat_path.is_file() or not mat_path.stat().st_size:
+        return
+    mat_sha = file_hash(mat_path)
+    state['la_matrix_sha256'] = mat_sha
+    if not chk_path.is_file() or _checkpoint is None:
+        return
+    ok, _ = _checkpoint.validate_msieve_chk_binary_framing(chk_path, mat_path)
+    if not ok:
+        return
+    try:
+        with chk_path.open('rb') as source:
+            _, _, iteration, _ = struct.unpack('<4I', source.read(16))
+        _checkpoint.write_la_checkpoint_manifest(
+            directory,
+            stage='msieve_lanczos',
+            matrix_path=mat_path,
+            iteration=iteration,
+            total_iterations=0,
+            block_width=64,
+            random_seed=0,
+            vector_files=['job.dat.chk'],
+            expected_matrix_sha256=mat_sha,
+        )
+    except (OSError, ValueError, struct.error):
+        pass
+
+
+def valid_checkpoint(directory):
+    """Check VBITS=64 checkpoint framing, matrix hash binding, and LA manifest.
+
+    Provenance comes from the phase state and LA checkpoint manifest: artifacts
+    are removed before every fresh filter, and `-ncr` only resumes when matrix
+    dimensions, binary framing, and recorded `job.dat.mat` SHA-256 all match.
     """
     checkpoint, matrix = directory / 'job.dat.chk', directory / 'job.dat.mat'
+    if not checkpoint.is_file() or not matrix.is_file():
+        return False
+    state_path = directory / 'state.json'
+    if state_path.is_file():
+        try:
+            saved_state = json.loads(state_path.read_text(encoding='utf-8'))
+            expected_mat_sha = saved_state.get('la_matrix_sha256')
+            if expected_mat_sha and file_hash(matrix) != expected_mat_sha:
+                return False
+        except (OSError, ValueError):
+            pass
+    if _checkpoint is not None:
+        manifest_path = directory / _checkpoint.LA_MANIFEST_FILENAME
+        if manifest_path.is_file():
+            validation = _checkpoint.validate_la_checkpoint(
+                directory,
+                expected_stage='msieve_lanczos',
+                expected_matrix_path=matrix,
+                expected_block_width=64,
+            )
+            return validation.valid
+        ok, _ = _checkpoint.validate_msieve_chk_binary_framing(checkpoint, matrix)
+        return ok
     try:
         with checkpoint.open('rb') as source:
             n, solved, iteration, bits = struct.unpack('<4I', source.read(16))
@@ -562,10 +686,15 @@ def run_phase(command, directory, logfile, lock):
     return rc, time.perf_counter()-started, peak
 
 
-def postprocess(work, job, executable, threads, lock=None, prepare_only=False):
+def postprocess(work, job, executable, threads, lock=None, prepare_only=False,
+                *, chk_interval=None, chk_stop_after=None):
     directory = work / 'msieve'
     directory.mkdir(exist_ok=True)
     write_polynomial(directory / 'job.fb', job)
+    if chk_interval is None:
+        chk_interval = _env_positive_int('GNFS_MSIEVE_CHK_INTERVAL')
+    if chk_stop_after is None:
+        chk_stop_after = _env_positive_int('GNFS_MSIEVE_CHK_STOP_AFTER')
     began = time.perf_counter()
     store = ExactRelationStore(work, job['manifest'])
     try:
@@ -589,19 +718,24 @@ def postprocess(work, job, executable, threads, lock=None, prepare_only=False):
         if summary.get('identity') != identity:
             for key in ('matrix', 'matrices', 'excess', 'requested_additional', 'recommended_more',
                         'singletons', 'cliques', 'purge_relations', 'purge_ideals', 'purge_excess',
-                        'target_excess', 'matrix_rows', 'matrix_cols', 'matrix_nnz'):
+                        'target_excess', 'matrix_rows', 'matrix_cols', 'matrix_nnz',
+                        'initial_matrix_nnz', 'reduced_matrix_nnz', 'fill_in_ratio', 'la_verification'):
                 summary.pop(key, None)
         summary.update(counts, identity=identity, product_verified=False)
         if not state['phases'].get('filter'):
             # Publish invalidation before touching any backend input/artifacts.
             state['artifacts'] = {}
+            state.pop('la_matrix_sha256', None)
             atomic_json(state_path, state)
             for path in directory.glob('job.dat.*'):
                 path.unlink()
+            (directory / 'la_checkpoint_manifest.json').unlink(missing_ok=True)
             store.publish(directory / 'job.dat', job['n'], incremental=True)
         summary['dedup_seconds'] = summary.get('dedup_seconds', 0) + time.perf_counter()-began
-        # This is the controller's lifetime peak, not an isolated phase peak.
+        # Record isolated dedup/controller peak RSS and disk footprint.
+        summary['dedup_peak_rss_bytes'] = _current_peak_rss()
         summary['controller_peak_rss_bytes'] = peak_rss()
+        summary['disk_bytes'] = _measure_disk_bytes(work, directory)
         atomic_json(summary_path, summary)
         if prepare_only:
             return None, False
@@ -622,8 +756,17 @@ def postprocess(work, job, executable, threads, lock=None, prepare_only=False):
         log = directory / f'{state["attempts"]:04d}-{phase}.log'
         # -z bypasses trial division/rho/ECM before NFS. Those could otherwise
         # factor a small fixture at random without running the requested phase.
-        command = [str(executable), flag, '-z', '-s', 'job.dat', '-nf', 'job.fb', '-l', 'backend.log',
-                   '-t', str(threads), '-v', str(job['n'])]
+        command = [str(executable), flag]
+        if phase == 'la':
+            la_args = []
+            if chk_interval is not None and chk_interval > 0:
+                la_args.append(f'chk_interval={int(chk_interval)}')
+            if chk_stop_after is not None and chk_stop_after > 0:
+                la_args.append(f'chk_stop_after={int(chk_stop_after)}')
+            if la_args:
+                command.append(','.join(la_args))
+        command.extend(['-z', '-s', 'job.dat', '-nf', 'job.fb', '-l', 'backend.log',
+                        '-t', str(threads), '-v', str(job['n'])])
         log_message(f'Msieve phase={phase} flag={flag} threads={threads} log={log}')
         rc, seconds, peak = run_phase(command, directory, log, lock)
         text = log.read_text(encoding='utf-8')
@@ -633,6 +776,10 @@ def postprocess(work, job, executable, threads, lock=None, prepare_only=False):
             summary['needs_more_relations'] = parsed['needs_more_relations']
         record = dict(exit_code=rc, seconds=seconds, peak_rss_bytes=peak, flag=flag, log=str(log))
         summary['phases'].setdefault(phase, []).append(record)
+        summary['disk_bytes'] = _measure_disk_bytes(work, directory)
+        if phase == 'la':
+            _publish_la_checkpoint_manifest(directory, state)
+            atomic_json(state_path, state)
         atomic_json(summary_path, summary)
         fatal = re.search(r'skipped \d+ relations|error[: ].*(?:reading relation|relation product is incorrect)',
                           text, re.I)
@@ -654,11 +801,26 @@ def postprocess(work, job, executable, threads, lock=None, prepare_only=False):
             path = directory / artifact
             if not path.is_file() or not path.stat().st_size:
                 raise RuntimeError(f'Msieve {phase} produced no {artifact}; see {log}')
+            if phase == 'la' and _la_backend is not None:
+                mat_path = directory / 'job.dat.mat'
+                if mat_path.is_file() and mat_path.stat().st_size:
+                    try:
+                        la_ver = _la_backend.verify_gf2_dependencies(mat_path, path)
+                    except ValueError as error:
+                        raise RuntimeError(
+                            f'Msieve LA dependency GF(2) verification failed: {error}; see {log}'
+                        ) from error
+                    if not la_ver.get('syndrome_zero') or la_ver.get('nonzero_vectors', 0) <= 0:
+                        raise RuntimeError(
+                            f'Msieve LA produced invalid/zero dependencies: {la_ver}; see {log}'
+                        )
+                    summary['la_verification'] = la_ver
+                    atomic_json(summary_path, summary)
             # LA rewrites cycles while building/reducing the matrix.
-            for name in ('job.dat', 'job.dat.cyc', 'job.dat.dep'):
-                path = directory / name
-                if path.exists():
-                    state['artifacts'][name] = file_hash(path)
+            for name in ('job.dat', 'job.dat.cyc', 'job.dat.mat', 'job.dat.dep'):
+                artifact_path = directory / name
+                if artifact_path.exists():
+                    state['artifacts'][name] = file_hash(artifact_path)
             state['phases'][phase] = True
             atomic_json(state_path, state)
         else:
@@ -666,6 +828,7 @@ def postprocess(work, job, executable, threads, lock=None, prepare_only=False):
             if not verified_factors(factors, job['n']):
                 raise RuntimeError(f'Msieve returned no product-verified factors; see {log}')
             summary.update(product_verified=True, needs_more_relations=False)
+            summary['disk_bytes'] = _measure_disk_bytes(work, directory)
             atomic_json(summary_path, summary)
             return factors, False
     raise RuntimeError('Msieve state has no unfinished phase')

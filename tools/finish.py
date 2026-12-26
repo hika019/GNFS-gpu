@@ -21,7 +21,7 @@ import tempfile
 import time
 import uuid
 
-from .bench import peak_rss
+from .bench import peak_rss, process_rss_bytes
 from .feedback import (
     FeedbackPolicy,
     FeedbackStore,
@@ -47,6 +47,52 @@ _FB_LOG_RE = re.compile(
 _FB_LOG_LEGACY_RE = re.compile(
     r'factor base:.*\bseconds=([0-9.eE+-]+)'
 )
+_STAGE_RSS_RE = re.compile(
+    r'\bstage_rss\s+stage=(\S+)\s+current_rss_bytes=(\d+)\s+peak_rss_bytes=(\d+)'
+)
+
+
+def _measure_dir_bytes(path):
+    """Lightweight recursive byte counter (matches tools/checkpoint.py:measure_dir_bytes)."""
+    root = Path(path)
+    if not root.exists():
+        return 0
+    if root.is_file():
+        try:
+            return root.stat().st_size
+        except OSError:
+            return 0
+    total = 0
+    for dirpath, _, filenames in os.walk(root):
+        for fn in filenames:
+            try:
+                total += (Path(dirpath) / fn).stat().st_size
+            except OSError:
+                pass
+    return total
+
+
+def _measure_sqlite_bytes(work, basename):
+    total = 0
+    for suffix in ('', '-wal', '-shm'):
+        p = Path(work) / (basename + suffix)
+        if p.is_file():
+            try:
+                total += p.stat().st_size
+            except OSError:
+                pass
+    return total
+
+
+def _max_phase_peak_rss(phases, name):
+    if not isinstance(phases, dict):
+        return None
+    peaks = [
+        int(r['peak_rss_bytes'])
+        for r in (phases.get(name) or [])
+        if isinstance(r, dict) and isinstance(r.get('peak_rss_bytes'), int) and r['peak_rss_bytes'] > 0
+    ]
+    return max(peaks) if peaks else None
 
 
 def parse_fb_log_line(line):
@@ -65,7 +111,7 @@ def parse_fb_log_line(line):
     return None
 
 
-def _tee_collector_stderr(stream):
+def _tee_collector_stderr(stream, stage_rss=None):
     fb_info = {}
     if stream is None or not hasattr(stream, '__iter__'):
         return fb_info
@@ -77,6 +123,17 @@ def _tee_collector_stderr(stream):
         parsed = parse_fb_log_line(line)
         if parsed is not None:
             fb_info = parsed
+        if stage_rss is not None:
+            m_rss = _STAGE_RSS_RE.search(line)
+            if m_rss:
+                stage_name = m_rss.group(1)
+                cur_b = int(m_rss.group(2))
+                pk_b = int(m_rss.group(3))
+                prev = stage_rss.get(stage_name) or {}
+                stage_rss[stage_name] = {
+                    'current_rss_bytes': cur_b,
+                    'peak_rss_bytes': max(int(prev.get('peak_rss_bytes') or 0), pk_b),
+                }
     return fb_info
 
 
@@ -1201,11 +1258,12 @@ def collect(args, job, target, relation_count=0):
             cmd += ['--' + key.replace('_', '-'), str(value)]
     cmd += list(getattr(args, 'native_options', ()))
     lock = getattr(args, 'work_lock', None)
+    stage_rss = getattr(args, 'collector_stage_rss', None)
     popen_opts = dict(stderr=subprocess.PIPE, text=True, encoding='utf-8', errors='replace')
     if lock is None:
         proc = subprocess.Popen(cmd, **popen_opts)
         try:
-            fb_info = _tee_collector_stderr(getattr(proc, 'stderr', None))
+            fb_info = _tee_collector_stderr(getattr(proc, 'stderr', None), stage_rss=stage_rss)
             rc = proc.wait()
             if rc:
                 raise subprocess.CalledProcessError(rc, cmd)
@@ -1221,7 +1279,7 @@ def collect(args, job, target, relation_count=0):
                 stderr_stream.close()
     proc = lock.popen(cmd, **popen_opts)
     try:
-        fb_info = _tee_collector_stderr(getattr(proc, 'stderr', None))
+        fb_info = _tee_collector_stderr(getattr(proc, 'stderr', None), stage_rss=stage_rss)
         rc = proc.wait()
         if rc:
             raise subprocess.CalledProcessError(rc, cmd)
@@ -1342,6 +1400,34 @@ def main(argv=None, native_options=(), msieve_executable=None, collection_second
             'last': prev_fb_cache.get('last'),
         }
         round_timings = list(previous_metrics.get('round_timings') or [])
+        prev_stage_rss = (
+            previous_metrics.get('stage_rss_bytes')
+            if isinstance(previous_metrics.get('stage_rss_bytes'), dict)
+            else {}
+        )
+        prev_stage_disk = (
+            previous_metrics.get('stage_disk_bytes')
+            if isinstance(previous_metrics.get('stage_disk_bytes'), dict)
+            else {}
+        )
+        args.collector_stage_rss = {}
+        if isinstance(prev_stage_rss.get('fb'), int):
+            args.collector_stage_rss['fb'] = {'peak_rss_bytes': prev_stage_rss['fb']}
+        if isinstance(prev_stage_rss.get('collection'), int):
+            args.collector_stage_rss['collection'] = {'peak_rss_bytes': prev_stage_rss['collection']}
+        prev_import_rss = (
+            dict(prev_stage_rss['import'])
+            if isinstance(prev_stage_rss.get('import'), dict)
+            else {}
+        )
+        import_rss_state = {
+            'before_current_bytes': prev_import_rss.get('before_current_bytes'),
+            'before_peak_bytes': prev_import_rss.get('before_peak_bytes'),
+            'after_current_bytes': prev_import_rss.get('after_current_bytes'),
+            'after_peak_bytes': prev_import_rss.get('after_peak_bytes'),
+            'peak_bytes': prev_import_rss.get('peak_bytes'),
+        }
+        peak_disk_bytes = int(prev_stage_disk.get('peak_disk_bytes') or 0)
 
         def record_fb_stats(stats):
             nonlocal fb_setup_seconds
@@ -1374,20 +1460,61 @@ def main(argv=None, native_options=(), msieve_executable=None, collection_second
             return 'cold'
 
         def apply_metrics(summary):
+            nonlocal peak_disk_bytes
             phases = summary.get('phases') or {}
             dedup_seconds = float(summary.get('dedup_seconds', 0.0) or 0.0)
             filter_seconds = _sum_phase_seconds(phases, 'filter')
             la_seconds = _sum_phase_seconds(phases, 'la')
             sqrt_seconds = _sum_phase_seconds(phases, 'sqrt')
+            collection_sieve_seconds = max(0.0, float(collection_seconds) - float(fb_setup_seconds))
+
+            rel_bytes = _measure_dir_bytes(args.relation_dir)
+            imports_bytes = _measure_dir_bytes(args.work_dir / 'imports')
+            imports_sqlite_bytes = _measure_sqlite_bytes(args.work_dir, 'imports.sqlite3')
+            msieve_dir_bytes = _measure_dir_bytes(args.work_dir / 'msieve')
+            work_bytes = _measure_dir_bytes(args.work_dir)
+            try:
+                if args.work_dir.is_relative_to(args.relation_dir):
+                    current_disk_total = rel_bytes
+                elif args.relation_dir.is_relative_to(args.work_dir):
+                    current_disk_total = work_bytes
+                else:
+                    current_disk_total = rel_bytes + work_bytes
+            except AttributeError:
+                current_disk_total = rel_bytes + work_bytes
+            peak_disk_bytes = max(peak_disk_bytes, current_disk_total)
+
+            fb_stage_peak = (args.collector_stage_rss.get('fb') or {}).get('peak_rss_bytes')
+            coll_stage_peak = (args.collector_stage_rss.get('collection') or {}).get('peak_rss_bytes')
+            coll_candidates = [v for v in (coll_stage_peak, args.collection_peak_rss_bytes) if v]
+            stage_rss_bytes = {
+                'fb': int(fb_stage_peak) if fb_stage_peak else None,
+                'collection': int(max(coll_candidates)) if coll_candidates else None,
+                'import': dict(import_rss_state),
+                'dedup': summary.get('controller_peak_rss_bytes'),
+                'filter': _max_phase_peak_rss(phases, 'filter'),
+                'la': _max_phase_peak_rss(phases, 'la'),
+                'sqrt': _max_phase_peak_rss(phases, 'sqrt'),
+            }
+            stage_disk_bytes = {
+                'relation_dir_bytes': rel_bytes,
+                'imports_dir_bytes': imports_bytes,
+                'imports_sqlite_bytes': imports_sqlite_bytes,
+                'msieve_dir_bytes': msieve_dir_bytes,
+                'work_dir_bytes': work_bytes,
+                'peak_disk_bytes': peak_disk_bytes,
+            }
             summary.update(
                 run_mode=resolve_run_mode(),
                 collection_seconds=collection_seconds,
+                collection_sieve_seconds=collection_sieve_seconds,
                 fb_setup_seconds=fb_setup_seconds,
                 shard_scan_seconds=shard_scan_seconds,
                 import_seconds=import_seconds,
                 fb_cache=dict(fb_cache_counts),
                 phase_timings={
                     'fb_setup_seconds': fb_setup_seconds,
+                    'collection_sieve_seconds': collection_sieve_seconds,
                     'shard_scan_seconds': shard_scan_seconds,
                     'import_seconds': import_seconds,
                     'dedup_seconds': dedup_seconds,
@@ -1397,6 +1524,8 @@ def main(argv=None, native_options=(), msieve_executable=None, collection_second
                 },
                 round_timings=list(round_timings),
                 collection_peak_rss_bytes=args.collection_peak_rss_bytes or None,
+                stage_rss_bytes=stage_rss_bytes,
+                stage_disk_bytes=stage_disk_bytes,
             )
             return summary
 
@@ -1417,6 +1546,7 @@ def main(argv=None, native_options=(), msieve_executable=None, collection_second
                               round_fb_cache=None, round_fb_seconds=0.0):
             nonlocal shard_scan_seconds, import_seconds
             prep_timings = {}
+            before_cur, before_peak = process_rss_bytes()
             prep_started = time.perf_counter()
             res_total, res_qnext = _invoke_prepare(
                 args.relation_dir, args.work_dir, job, args.threads,
@@ -1425,6 +1555,24 @@ def main(argv=None, native_options=(), msieve_executable=None, collection_second
                 timings=prep_timings,
             )
             elapsed = time.perf_counter() - prep_started
+            after_cur, after_peak = process_rss_bytes()
+            if before_cur is not None:
+                import_rss_state['before_current_bytes'] = before_cur
+            if before_peak is not None:
+                import_rss_state['before_peak_bytes'] = before_peak
+            if after_cur is not None:
+                import_rss_state['after_current_bytes'] = after_cur
+            if after_peak is not None:
+                prev_ap = import_rss_state.get('after_peak_bytes') or 0
+                import_rss_state['after_peak_bytes'] = max(prev_ap, after_peak)
+            peak_vals = [
+                v for v in (
+                    import_rss_state.get('peak_bytes'),
+                    import_rss_state.get('after_peak_bytes'),
+                    after_cur,
+                ) if isinstance(v, int) and v > 0
+            ]
+            import_rss_state['peak_bytes'] = max(peak_vals) if peak_vals else None
             r_scan = float(prep_timings.get('shard_scan_seconds', 0.0))
             r_imp = float(prep_timings.get('import_seconds', elapsed))
             shard_scan_seconds += r_scan

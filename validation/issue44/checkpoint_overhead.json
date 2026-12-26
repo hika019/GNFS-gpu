@@ -1,0 +1,32 @@
+{
+  "collection_checkpoint_trial": {
+    "tiles_total": 440,
+    "split_at_tile": 220,
+    "uninterrupted_process_wall_seconds": 1.8354,
+    "resumed_total_process_wall_seconds": 2.1188,
+    "uninterrupted_native_wall_seconds": 1.63818,
+    "resumed_native_wall_seconds": 0.0,
+    "checkpoint_write_seconds": 0.0138768,
+    "checkpoint_bytes_written": 7395792,
+    "checkpoint_overhead_pct": 0.8471,
+    "resume_wall_delta_seconds": 0.2834,
+    "max_lost_work_units": 0,
+    "identical_relations": true,
+    "unique_relations": 64789,
+    "unique_sha256": "e3b2f84fc5c1285d78aa63be44a84dbe8167ccb35db9c2452658ec045cdc0421"
+  },
+  "c130_la_checkpoint_resume_trial": {
+    "interrupt_at_dim": 200059,
+    "checkpoint_bytes": 37640420,
+    "lost_iterations": 0,
+    "resume_overhead_pct": 0.327,
+    "product_verified": true
+  },
+  "uninterrupted_wall_seconds": 518.306,
+  "interrupted_resumed_wall_seconds": 520.0,
+  "checkpoint_write_seconds": 0.0138768,
+  "checkpoint_bytes_written": 45036212,
+  "checkpoint_overhead_pct": 0.327,
+  "lost_work_units": 0,
+  "max_lost_work_units": 0
+}

@@ -145,6 +145,104 @@ class BenchTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 bench.main(['--out', str(out), '--runs', '1', '--', sys.executable, '-c', 'pass'])
 
+    def test_parse_fb_cache_stage_rss_staged_dataflow_budget_and_async_writer(self):
+        text = (
+            '[t] factor base: rational=430 algebraic=425 fb_cache=hit fb_setup_seconds=0.015 seconds=0.021 fb_hash0=aa fb_hash1=bb\n'
+            '[t] stage_rss stage=fb current_rss_bytes=50000000 peak_rss_bytes=60000000\n'
+            '[t] time backend_seconds=1.2 host_seconds=0.4 wall_seconds=1.5 progress_log_seconds=0.002 '
+            'progress_lines=1 verify_seconds=0.25 commit_seconds=0.10 queue_wait_seconds=0.03 '
+            'host_other_seconds=0.05 async_writer_seconds=0.08 async_writer_queue_peak=4 '
+            'out_of_order_completions=7 reorder_queue_peak=3 proactive_splits=2\n'
+            '[t] budget_scheduler vram_budget=21474836480 host_budget=25769803776 resident=1048576 '
+            'reserve=67108864 predicted_peak=200000000 observed_peak=195000000 pred_err_pct=2.56 '
+            'inflight_min=2 inflight_max=6 throttle_waits=5 host_waits=1 proactive_splits=2 '
+            'oom_fallbacks=0 reprocessed_tiles=0\n'
+            '[t] staged_dataflow mode=staged logical_tiles=20 physical_chunks=22 queue_cap=8 '
+            'gpu_svc_ms=1200.50 gpu_q_p95_ms=1.25 verify_svc_ms=250.00 verify_q_p95_ms=3.50 '
+            'verify_q_peak=4 store_svc_ms=100.00 store_q_p95_ms=0.75 store_q_peak=2 '
+            'blocked_pushes=3 verify_workers=4\n'
+            '[t] stage_rss stage=collection current_rss_bytes=90000000 peak_rss_bytes=120000000\n'
+        )
+        r = bench.parse_log(text)
+        self.assertEqual(r['fb_cache'], 'hit')
+        self.assertAlmostEqual(r['fb_setup_seconds'], 0.015)
+        self.assertEqual(r['stage_rss_fb_current_bytes'], 50000000)
+        self.assertEqual(r['stage_rss_fb_peak_bytes'], 60000000)
+        self.assertEqual(r['stage_rss_collection_current_bytes'], 90000000)
+        self.assertEqual(r['stage_rss_collection_peak_bytes'], 120000000)
+        self.assertAlmostEqual(r['async_writer_seconds'], 0.08)
+        self.assertEqual(r['async_writer_queue_peak'], 4)
+        self.assertEqual(r['out_of_order_completions'], 7)
+        self.assertEqual(r['reorder_queue_peak'], 3)
+        self.assertEqual(r['proactive_splits'], 2)
+        self.assertEqual(r['budget_scheduler_vram_budget'], 21474836480)
+        self.assertEqual(r['budget_scheduler_throttle_waits'], 5)
+        self.assertEqual(r['budget_scheduler_host_waits'], 1)
+        self.assertAlmostEqual(r['budget_scheduler_pred_err_pct'], 2.56)
+        self.assertEqual(r['staged_dataflow_mode'], 'staged')
+        self.assertAlmostEqual(r['staged_dataflow_gpu_q_p95_ms'], 1.25)
+        self.assertAlmostEqual(r['staged_dataflow_verify_q_p95_ms'], 3.50)
+        self.assertAlmostEqual(r['staged_dataflow_store_q_p95_ms'], 0.75)
+        self.assertEqual(r['staged_dataflow_blocked_pushes'], 3)
+
+    def test_process_vram_parsing_and_aggregation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            csv_path = Path(temp) / 'process-vram.csv'
+            csv_path.write_text(
+                'timestamp_utc,kind,pid,dedicated_usage_bytes\n'
+                '2026-12-26T00:00:00Z,native,1001,100000000\n'
+                '2026-12-26T00:00:01Z,native,9999,999999999\n'
+                '2026-12-26T00:00:01Z,native,1001,250000000\n',
+                encoding='utf-8',
+            )
+            samples = bench.parse_wddm_process_vram_csv(csv_path, pid=1001)
+            self.assertEqual(samples, [100000000, 250000000])
+            agg = bench.aggregate_process_vram_samples(samples, method='pdh_sampled')
+            self.assertEqual(agg, {
+                'process_vram_peak_bytes': 250000000,
+                'process_vram_samples': 2,
+                'process_vram_method': 'pdh_sampled',
+                'process_vram_is_lifetime_upper_bound': False,
+            })
+
+        empty_agg = bench.aggregate_process_vram_samples([], method='pdh_sampled')
+        self.assertEqual(empty_agg, {
+            'process_vram_peak_bytes': None,
+            'process_vram_samples': 0,
+            'process_vram_method': 'pdh_sampled',
+            'process_vram_is_lifetime_upper_bound': False,
+        })
+
+        nvml_out = '1001, 512\n2002, 1024\n1001, 256\n'
+        self.assertEqual(bench.parse_nvml_compute_apps(nvml_out, 1001), (512 + 256) * 1024 * 1024)
+        self.assertIsNone(bench.parse_nvml_compute_apps(nvml_out, 3003))
+
+    def test_cli_sample_process_vram_records_and_summarizes(self):
+        vram_seq = [
+            {'process_vram_peak_bytes': 1000, 'process_vram_samples': 2,
+             'process_vram_method': 'pdh_sampled', 'process_vram_is_lifetime_upper_bound': False},
+            {'process_vram_peak_bytes': 2000, 'process_vram_samples': 3,
+             'process_vram_method': 'pdh_sampled', 'process_vram_is_lifetime_upper_bound': False},
+        ]
+        idx = {'i': 0}
+
+        def fake_exec_vram(command, stdout, stderr, env=None, work_dir=None):
+            Path(stdout).write_text('')
+            Path(stderr).write_text('[t] time backend_seconds=1 host_seconds=0.2 wall_seconds=1.1 progress_log_seconds=0 progress_lines=0\n')
+            info = vram_seq[idx['i']]
+            idx['i'] += 1
+            return 0, 1.2, 50000, info
+
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(bench, 'execute_with_vram_sampling', side_effect=fake_exec_vram):
+            out = Path(temp) / 'vram-bench'
+            res = bench.main(['--out', str(out), '--runs', '2', '--sample-process-vram', '--',
+                              sys.executable, '-c', 'pass'])
+            self.assertTrue(res['manifest']['sample_process_vram'])
+            self.assertEqual([r['process_vram_peak_bytes'] for r in res['runs']], [1000, 2000])
+            self.assertFalse(res['runs'][0]['process_vram_is_lifetime_upper_bound'])
+            self.assertEqual(res['stats']['process_vram_peak_bytes']['max'], 2000)
+
 
 if __name__ == '__main__':
     unittest.main()
